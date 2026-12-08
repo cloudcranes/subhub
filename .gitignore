@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Runtime secrets and state
+.env
+.env.*
+!.env.example
+access_token.txt
+pan123_token.json
+.pan123_token.json
+aliyun_token.json
+jiaofu_cookies*.json
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.log
+*.log.lock
+
+# Runtime data and generated artifacts
+app/data/
+data/
+reports/
+*.fpk
+*.fpk.*.bak
+*.bak
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

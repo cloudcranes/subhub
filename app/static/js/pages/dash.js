@@ -1,0 +1,86 @@
+/* dash.js — 仪表盘真实 KPI 与最近任务 */
+function kpi(label, value, sub, cls, act) {
+  // T-44：第 5 参数 act 为点击动作表达式，传入则卡片可下钻（键盘可达）
+  const _attr = act
+    ? ` class="kpi ${cls || ''} click" role="button" tabindex="0" onclick="${act}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();${act}}"`
+    : ` class="kpi ${cls || ''}"`;
+  return `<div${_attr}><div class="kl">${esc(label)}</div><div class="kv">${esc(value)}</div><div class="ks">${esc(sub || '')}</div></div>`;
+}
+async function loadDash() {
+  const _c = Cache.get('dash', 600000), _cm = Cache.get('metrics', 600000);
+  if (_c) { try { renderDash(_c, _cm); } catch (e) {} }
+  try {
+    const r = await api('/api/dashboard');
+    Cache.set('dash', r);
+    let m = null;
+    try { m = await api('/api/metrics'); if (m) Cache.set('metrics', m); } catch (e) { /* 指标为可选增强 */ }
+    renderDash(r, m);
+  } catch (e) {
+    if (!_c) {
+      toast('仪表盘加载失败：' + e.message, 'err');
+      stateView('#dashgrid', {error: e, retry: loadDash, text: '仪表盘加载失败：' + e.message});
+    }
+  }
+}
+function renderDash(r, m) {
+  const s = (r && r.stats) || {}, o = (r && r.overview) || {};
+  const subs = o.pan_subs != null ? o.pan_subs : (s.subs_count || 0);
+  // P1-12：待处理 = 后端 subs_todo（异常+待补，口径同订阅页「需处理」）；未返回时 subs_broken + subs_pending 兜底
+  const _todo = (s.subs_todo != null) ? s.subs_todo : ((s.subs_broken || 0) + (s.subs_pending || 0));
+  if ($('#dashgrid')) {
+    const _h = (s.health != null ? s.health : 100);
+    $('#dashgrid').innerHTML =
+      kpi('订阅总数', subs, `${s.subs_enabled || 0} 启用 · 健康度 ${_h}%`, 'gold', "_drillSubs('all')") +
+      kpi('运行中', s.subs_running || 0, s.subs_running ? '任务正在执行' : '当前空闲', s.subs_running ? 'run' : '', "_drillTasks('running')") +
+      kpi('待处理', _todo, _todo ? '异常 / 待补订阅，将自动重试' : '没有待处理订阅', _todo ? 'warn' : 'ok', "_drillSubs('attention')") +
+      kpi('今日完成', s.done_today || 0, `失败 ${s.fail_today || 0} · 累计失败 ${s.job_fail || 0}`, s.fail_today ? 'warn' : 'ok', "_drillTasks('done')");
+  }
+  if ($('#dashstamp')) $('#dashstamp').textContent = '更新于 ' + fmtTime(s.generated_at || new Date().toISOString());
+  if (m && $('#dashmetrics')) {
+    const rv = m.review || {}, js = m.jobs_stage || {}, fs = m.fast || {};
+    // T-44：有待人工复核项时自动展开「运行可观测」details
+    if ($('#obsDetails') && (rv.count || 0) > 0) $('#obsDetails').open = true;
+    const active = (js.running || 0) + (js.organizing || 0) + (js.queued || 0);
+    $('#dashmetrics').innerHTML =
+      kpi('编排进行中', active, `排队${js.queued || 0}·运行${js.running || 0}·整理${js.organizing || 0}`, (js.running || 0) + (js.organizing || 0) > 0 ? 'run' : '') +
+      kpi('待人工复核', rv.count || 0, (rv.count || 0) ? '命名不确定，需人工确认' : '无待复核项', (rv.count || 0) ? 'warn' : 'ok', "_drillTasks('review')") +
+      kpi('秒传命中', (fs.reuse || 0) + ' / ' + ((fs.reuse || 0) + (fs.miss || 0)), `命中率 ${fs.reuse_rate || 0}% · 检测 ${fs.checks || 0} 次`, (fs.reuse || 0) > 0 ? 'ok' : '');
+  }
+  if ($('#dashtrend')) {
+    const tr = s.trend || [];
+    $('#dashtrend').innerHTML = trendChart(tr);
+    if ($('#trendstamp')) $('#trendstamp').textContent = '新增 ' + tr.reduce((a, b) => a + (b.moved || 0), 0) + ' 集 · 失败 ' + tr.reduce((a, b) => a + (b.fail || 0), 0) + ' 次';
+  }
+  if ($('#dashjobs')) {
+    const js2 = o.recent_jobs || [];
+    $('#dashjobs').innerHTML = jobsTable(js2.slice(0, 8));
+  }
+}
+function trendChart(tr) {
+  if (!tr || !tr.length) return '<div class="empty small">暂无趋势数据</div>';
+  const _tot = tr.reduce((a, b) => a + (b.moved || 0) + (b.fail || 0), 0);
+  if (!_tot) return '<div class="trend-empty small">近 7 日暂无转存 / 失败记录</div>';
+  const W = 300, H = 64, pad = 6;
+  const max = Math.max(1, ...tr.map(x => Math.max(x.moved || 0, x.fail || 0)));
+  const n = tr.length, bw = (W - pad * 2) / n;
+  let bars = '', dots = '', labels = '';
+  tr.forEach((x, i) => {
+    const mv = x.moved || 0, fl = x.fail || 0;
+    const bh = Math.max(1, Math.round((mv / max) * (H - 20)));
+    const bx = pad + i * bw + bw * 0.15, by = H - 14 - bh, bwd = bw * 0.7;
+    bars += '<rect x="' + bx.toFixed(1) + '" y="' + by.toFixed(1) + '" width="' + bwd.toFixed(1) + '" height="' + bh + '" rx="2" fill="var(--gold)" opacity="0.85"><title>' + x.label + ' 新增 ' + mv + ' 集</title></rect>';
+    if (fl > 0) { const cy = H - 14 - Math.max(2, Math.round((fl / max) * (H - 20))); dots += '<circle cx="' + (bx + bwd / 2).toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="2.6" fill="#f47272"><title>' + x.label + ' 失败 ' + fl + '</title></circle>'; }
+    labels += '<text x="' + (bx + bwd / 2).toFixed(1) + '" y="' + (H - 3) + '" font-size="8" fill="var(--mut2)" text-anchor="middle">' + esc(String(x.label).slice(3)) + '</text>';
+  });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="' + H + '" role="img" aria-label="近7日新增集数与失败趋势">' + bars + dots + labels + '</svg><div class="trend-legend small">▮ 新增集数　● 失败次数</div>';
+}
+
+/* T-44：KPI 下钻——跳转到对应页面并应用筛选 */
+function _drillTasks(f) {
+  try { goPage('tasks'); } catch (e) {}
+  setTimeout(function () { try { var c = document.querySelector('#taskfilters .chip[data-s="' + f + '"]'); setTaskFilter(f, c); } catch (e) {} }, 0);
+}
+function _drillSubs(f) {
+  try { goPage('subs'); } catch (e) {}
+  setTimeout(function () { try { var c = document.querySelector('#subchips .chip[data-f="' + f + '"]'); setSubFilter(f, c); } catch (e) {} }, 0);
+}

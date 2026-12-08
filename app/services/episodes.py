@@ -1,0 +1,494 @@
+"""追更补缺集：比对库中已有集，算出候选分享里缺哪些集（按 季+集 判定，只转缺的）。"""
+import json
+import os
+import re
+import threading
+import time
+
+from core import config
+from core.state import VIDEO_EXTS, STRM_ROOT
+from core.cache import LRUDict
+from integrations import pan123
+from services import normalize
+
+_EMPTY_SEASONS = (None, "")
+_SEASON_RE = re.compile(r"(第\s*[一二三四五六七八九十\d]+\s*季)|((?:^|[^a-z])S\d{1,2}(?:[^0-9]|$))|(season\s*\d{1,2})", re.I)
+
+# 内置别名组：同一剧在不同来源/TMDB 下常见不同中文名，用于目录匹配。
+_BUILTIN_ALIASES = [
+    ["你的友好邻居蜘蛛侠", "你的好邻居蜘蛛侠", "Your Friendly Neighborhood Spider-Man"],
+    ["校园之外", "校外", "Off Campus"],
+    ["綠箭俠", "绿箭侠", "Arrow"],
+    ["Onmyouji: Heian Monogatari", "Onmyouji Heian Monogatari", "阴阳师·平安物语", "阴阳师平安物语"],
+    ["摆出讨厌的表情露出胖次", "一脸嫌弃表情的妹子给你看胖次"],
+    ["重生之道", "东京复仇者", "Tokyo Revengers"],
+    ["大主宰", "大主宰之万古之王"],
+]
+
+
+def _has_season(name):
+    return bool(_SEASON_RE.search(name or ""))
+
+
+_RANGE_RE = re.compile(r"S(\d+)E(\d+)\s*(?:[-~&]\s*E?(\d+)|E(\d+))", re.I)
+_EP_RE = re.compile(r"S(\d+)E(\d+)", re.I)
+
+
+def eps_from_filename(fn):
+    """从文件名解析 [(季, 集), ...]，支持联播集 S03E21-E22 / S00E02-E03 / S03E01E02 / S03E21-22。"""
+    out = []
+    fn = fn or ""
+    spans = []
+    for m in _RANGE_RE.finditer(fn):
+        try:
+            s = int(m.group(1)); a = int(m.group(2))
+            b = int(m.group(3) or m.group(4) or a)
+        except Exception:
+            continue
+        if b < a or b - a > 60:  # 明显不合理，退回单集
+            b = a
+        for e in range(a, b + 1):
+            out.append((s, e))
+        spans.append((m.start(), m.end()))
+    for m in _EP_RE.finditer(fn):
+        st, en = m.span()
+        if any(sp <= st < ep or sp <= en <= ep for sp, ep in spans):
+            continue
+        out.append((int(m.group(1)), int(m.group(2))))
+    return out
+
+
+def _norm_key(name):
+    """归一化标题：去掉空格/标点/括号年份，用于宽松目录匹配。"""
+    s = re.sub(r"\s*[（(]\s*\d{4}\s*[)）]\s*$", "", str(name or ""))
+    s = re.sub(r"[^\w一-鿿]+", "", s.lower())
+    return s
+
+
+def _catpath(category):
+    from core import categories
+    return categories.base(category)
+
+
+def _list_show_dirs(category):
+    try:
+        from core import categories as _categories
+        cat_id = pan123.ensure_folder_path(config.g("EMBY_CID", "6543013"), _categories.rel(category))
+        files = pan123._list_dir(cat_id)
+    except Exception:
+        files = []
+    return {f.get("FileName") or "": str(f.get("FileId"))
+            for f in files if int(f.get("Type") or 0) == 1}
+
+
+def _alias_groups():
+    """内置别名组 + 配置 TITLE_ALIASES（JSON: [["别名A","别名B"], ...]）。"""
+    groups = [list(g) for g in _BUILTIN_ALIASES]
+    raw = str(config.g("TITLE_ALIASES", "") or "")
+    if raw:
+        try:
+            data = json.loads(raw)
+            if isinstance(data, list):
+                for g in data:
+                    if isinstance(g, list) and len(g) >= 2:
+                        groups.append([str(x) for x in g])
+        except Exception:
+            pass
+    return groups
+
+
+def _alias_expand(names):
+    """把每个名称展开成 [原名, 别名...]，用于目录匹配。"""
+    out = []
+    groups = _alias_groups()
+    for n in list(names or []):
+        n = str(n or "").strip()
+        if not n or n in out:
+            continue
+        out.append(n)
+        for g in groups:
+            if n in g:
+                for x in g:
+                    if x not in out:
+                        out.append(x)
+    return out
+
+
+def resolve_show_dir_multi(category, names):
+    """List the category once and match several title aliases against it.
+
+    命中多个候选目录时选择「实际集数最多」的那个，避免空壳目录（0 集）
+    遮蔽真实目录导致误判缺集 / 重复转存。
+    """
+    dirs = _list_show_dirs(category)
+    cleaned = []
+    for target_name in _alias_expand(list(names or [])):
+        tn = re.sub(r'[\/:*?"<>|]', "_", (target_name or "").strip())
+        if tn and tn not in cleaned:
+            cleaned.append(tn)
+    cands = []
+    seen = set()
+    for tn in cleaned:
+        if tn in dirs and dirs[tn] not in seen:
+            seen.add(dirs[tn])
+            cands.append((dirs[tn], tn))
+        base = re.sub(r"\s*[（(]\s*\d{4}\s*[)）]\s*$", "", tn).strip()
+        base_key = _norm_key(base)
+        for nm, fid in dirs.items():
+            if fid in seen:
+                continue
+            if base and (nm == base or nm.startswith(base + " ") or nm.startswith(base + "(")
+                         or nm.startswith(base + "（")):
+                seen.add(fid)
+                cands.append((fid, nm))
+                continue
+            # 归一化匹配：忽略空格/标点/分隔符差异，例如
+            # 「克雷瓦提斯」 vs 「克雷瓦提斯-魔兽之王与婴儿与尸之勇者- (2025)」
+            if base_key and _norm_key(nm).startswith(base_key):
+                seen.add(fid)
+                cands.append((fid, nm))
+    if not cands:
+        return None, (cleaned[0] if cleaned else "")
+    if len(cands) == 1:
+        return cands[0]
+    best = None
+    for fid, nm in cands:
+        cnt = len(_scan_eps(fid))
+        if best is None or cnt > best[0]:
+            best = (cnt, fid, nm)
+    return best[1], best[2]
+
+
+def resolve_show_dir(category, target_name):
+    """在分类目录里按「同名 / 去括号年份前缀」匹配已有剧集目录，返回 (folder_id|None, 实际名)。"""
+    return resolve_show_dir_multi(category, [target_name])
+
+
+def _add(eps, name, fb_season=1):
+    nm = name or ""
+    ext = nm.rsplit(".", 1)[-1].lower() if "." in nm else ""
+    if ext not in VIDEO_EXTS:
+        return
+    pairs = eps_from_filename(nm)
+    if not pairs:
+        e = normalize._parse_episode(nm)
+        if e is None:
+            return
+        pairs = [(None, e)]
+    if _has_season(nm):
+        s0 = normalize._parse_season(nm)
+    else:
+        # fb_season=0 是合法的特别篇季号，不能用 `or 1` 兜底
+        s0 = fb_season if fb_season is not None else 1
+    for s, e in pairs:
+        eps.add((int(s if s is not None else s0), int(e)))
+
+
+def _scan_eps(folder_id, _depth=0, _season=None, _seen=None):
+    """递归扫描目录收集剧集号（D-21：支持季目录内多级子目录，如
+    「Season 1/Extras/」或 「第一季/分卷/」）。带深度上限与 seen 防环，季节名向下继承。"""
+    eps = set()
+    if _seen is None:
+        _seen = set()
+    try:
+        fid = int(folder_id)
+    except (TypeError, ValueError):
+        fid = folder_id
+    if fid in _seen or _depth > 6:
+        return eps
+    _seen.add(fid)
+    try:
+        fs = pan123._list_dir(folder_id)
+    except Exception:
+        fs = []
+    for f in fs:
+        nm = f.get("FileName") or ""
+        try:
+            is_dir = int(f.get("Type") or 0) == 1
+        except (TypeError, ValueError):
+            is_dir = False
+        if is_dir:
+            # `_parse_season` 永不返回 None，`or _season or 1` 会把 Season 0 吞成
+            # 继承值/1，也会让 Extras/SPs 这类无季号目录覆盖掉继承季号。
+            _s = normalize._season_or_none(nm)
+            s = _s if _s is not None else (_season if _season is not None else 1)
+            eps |= _scan_eps(f.get("FileId"), _depth + 1, s, _seen)
+        else:
+            _add(eps, nm, _season if _season is not None else 1)
+    return eps
+
+
+_PLAN_CTX = threading.local()
+
+
+def set_plan_season(season):
+    """设定当前线程的补全季范围（0 = 全部季）。供 transfer 在执行订阅前设置。"""
+    try:
+        _PLAN_CTX.season = int(season or 0)
+    except Exception:
+        _PLAN_CTX.season = 0
+
+
+def plan_season():
+    try:
+        return int(getattr(_PLAN_CTX, "season", 0) or 0)
+    except Exception:
+        return 0
+
+
+def _scan_eps_strict(folder_id):
+    """扫描目录；顶层列举失败会抛异常（用于区分「目录为空」与「请求失败」）。"""
+    fs = pan123._list_dir(folder_id)  # 顶层失败向上抛，不吞成空集
+    eps = set()
+    for f in fs:
+        if int(f.get("Type") or 0) == 1:
+            _s = normalize._season_or_none(f.get("FileName") or "")
+            s = _s if _s is not None else 1
+            try:
+                sf = pan123._list_dir(f.get("FileId"))
+            except Exception:
+                sf = []
+            for x in sf:
+                if int(x.get("Type") or 0) == 0:
+                    _add(eps, x.get("FileName"), s)
+        else:
+            _add(eps, f.get("FileName"), 1)
+    return eps
+
+
+def existing_episodes(category, target_name):
+    p, _ = resolve_show_dir(category, target_name)
+    if not p:
+        return set()
+    # 123 列表 API 偶发返回截断/空页：重扫一次取较大集合，
+    # 避免把整部剧误判成全缺而重复转存。
+    best = set()
+    for attempt in range(2):
+        try:
+            ex = _scan_eps_strict(p)
+        except Exception:
+            ex = set()
+        # 取两次扫描并集：避免首次返回被截断的非空页时按截断集合误判缺集（R-08）
+        best |= ex
+        if attempt == 0:
+            time.sleep(0.3)
+    eps = best
+    sn = plan_season()
+    if sn > 0:
+        eps = {(a, b) for (a, b) in eps if int(a) == sn}
+    return eps
+
+
+def _label(se):
+    s, e = se
+    return "S%02dE%02d" % (int(s), int(e))
+
+
+def plan_missing(tree, category, target_name):
+    """根据预览树算缺集。返回 (picks[rel], missing_labels[sorted], existing_labels[sorted])。"""
+    ex = existing_episodes(category, target_name)
+    picks, missing = [], []
+    for node in (tree or []):
+        if node.get("isDir"):
+            continue
+        name = node.get("name") or ""
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        if ext not in VIDEO_EXTS:
+            continue
+        e = normalize._parse_episode(name)
+        if e is None:
+            continue
+        if _has_season(name):
+            s = normalize._parse_season(name)
+        else:
+            rel = node.get("rel") or ""
+            s = normalize._parse_season(rel) if _has_season(rel) else 1
+        key = (int(s), int(e))
+        if plan_season() > 0 and int(s) != plan_season():
+            continue
+        if key in ex:
+            continue
+        picks.append(node.get("rel") or name)
+        missing.append(key)
+    return picks, [_label(k) for k in sorted(set(missing))], [_label(k) for k in sorted(ex)]
+
+
+def _leaf_key(node):
+    if node.get("isDir"):
+        return None
+    name = node.get("name") or ""
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if ext not in VIDEO_EXTS:
+        return None
+    e = normalize._parse_episode(name)
+    if e is None:
+        return None
+    if _has_season(name):
+        s = normalize._parse_season(name)
+    else:
+        rel = node.get("rel") or ""
+        s = normalize._parse_season(rel) if _has_season(rel) else 1
+    return (int(s), int(e))
+
+
+def tree_has_episode(tree):
+    """预览树中是否存在可识别集号的视频文件。
+
+    用于把“电影合集/单部电影”从 TV 订阅候选中剔除；空树或只有目录也返回 False。
+    """
+    for node in (tree or []):
+        if _leaf_key(node) is not None:
+            return True
+    return False
+
+
+def plan_puzzle(trees, category, target_name):
+    """拼图式：跨多个候选树按(季,集)聚合，每集择优，返回每分享的 picks + 覆盖/仍缺。
+    返回 {existing[], covered[], still_missing[], picks_by_share:[{shareCode,receiveCode,picks[],episodes[]}]}"""
+    from services import ranking
+    ex = existing_episodes(category, target_name)
+    best = {}
+    seen = set()
+    for t in (trees or []):
+        sc = t.get("shareCode"); rc = t.get("receiveCode", "")
+        for node in (t.get("tree") or []):
+            k = _leaf_key(node)
+            if k is None:
+                continue
+            if plan_season() > 0 and int(k[0]) != plan_season():
+                continue
+            seen.add(k)
+            if k in ex:
+                continue
+            q = normalize._parse_quality(node.get("name") or "")
+            qs = ranking._qs(q) if q else 0
+            cur = best.get(k)
+            if cur is None or qs > cur[0]:
+                best[k] = (qs, sc, rc, node.get("rel") or node.get("name"))
+    groups = {}
+    for k, (qs, sc, rc, rel) in best.items():
+        g = groups.setdefault(sc, {"shareCode": sc, "receiveCode": rc, "picks": [], "episodes": []})
+        g["picks"].append(rel)
+        g["episodes"].append(_label(k))
+    for g in groups.values():
+        # 必须保持 picks 与 episodes 一一对应：下游按 max_episodes_per_run 截断时
+        # 是 `picks[:_n]` / `episodes[:_n]` 成对切片，并把 `episodes[_n:]` 记回
+        # still_missing。旧实现只 sorted(set(episodes))，picks 仍是遍历序，
+        # 两者错位 → 报告"已取"的集与实际取的文件不一致，still_missing 被写错，
+        # 下一轮会把已经入库的集再抓一遍。
+        _pair = {}
+        for _e, _p in zip(g["episodes"], g["picks"]):
+            _pair.setdefault(_e, _p)          # 同一集重复出现时保留首个文件
+        g["episodes"] = sorted(_pair)
+        g["picks"] = [_pair[_e] for _e in g["episodes"]]
+    still = sorted(seen - ex - set(best.keys()))
+    return {"existing": [_label(k) for k in sorted(ex)],
+            "covered": [_label(k) for k in sorted(best.keys())],
+            "still_missing": [_label(k) for k in still],
+            "picks_by_share": list(groups.values())}
+
+
+# ---- 本地 strm 快照 & 差异告警（执行判缺加速，v2.16.1） ----
+_DIFF_SEEN = LRUDict(1024)  # M-14：有界化，避免长跑无界增长
+
+
+def local_strm_existing(category, names):
+    """扫描本地 strm 目录，返回已有集集合 {(s,e)}；目录不存在或无 strm 返回 None。"""
+    root = config.g("STRM_ROOT", STRM_ROOT)
+    cat = str(category or "").strip("/")
+    cdir = os.path.join(root, cat)
+    try:
+        entries = os.listdir(cdir)
+    except Exception:
+        return None
+
+    def _base(n):
+        return re.sub(r"\s*[（(]\s*\d{4}\s*[)）]\s*$", "", str(n or "")).strip()
+
+    cand = set()
+    for nm in names or []:
+        nm = str(nm or "").strip()
+        if not nm:
+            continue
+        if nm in entries:
+            cand.add(nm)
+        b = _base(nm)
+        if not b:
+            continue
+        for e in entries:
+            if e == b or e.startswith(b + " ") or e.startswith(b + "(") or e.startswith(b + "（"):
+                cand.add(e)
+    if not cand:
+        return None
+    best, best_n = None, 0
+    for name in cand:
+        d = os.path.join(cdir, name)
+        if not os.path.isdir(d):
+            continue
+        eps = set()
+        for _dp, _dn, files in os.walk(d):
+            for fn in files:
+                if fn.lower().endswith(".strm"):
+                    for pair in eps_from_filename(fn):
+                        eps.add(pair)
+        if len(eps) > best_n:
+            best_n, best = len(eps), eps
+    return best if best_n > 0 else None
+
+
+def _alert_strm_diff(category, target_name, miss_on_strm, extra_on_strm):
+    key = (str(category), str(target_name))
+    now = int(time.time())
+    if now - _DIFF_SEEN.get(key, 0) < 600:
+        return
+    _DIFF_SEEN[key] = now
+    try:
+        from core import db
+        db.add_notif(
+            "warn",
+            "STRM 与 123 不一致：%s / %s（strm 缺 %d 集、strm 多 %d 集）" %
+            (category, target_name, len(miss_on_strm), len(extra_on_strm)),
+            kind="strm_diff", target=target_name)
+    except Exception:
+        pass
+
+
+def existing_fast(category, target_name, names=None, file_names=None):
+    """执行判缺用的已有集：优先本地 strm 快照；与 123 目录一致则直接用（省一次 123 扫描），
+    不一致则回源 existing_episodes 全量校验并写差异告警（123 为权威，避免漏补/重复）。
+
+    names: 剧名别名（定位本地 strm 目录），默认 [target_name]
+    file_names: 已列出的 123 目标目录文件名集合；None 才回源 existing_episodes
+    """
+    names = list(dict.fromkeys([str(n) for n in (names or [target_name]) if str(n or "").strip()]))
+    strs = local_strm_existing(category, names)
+    if file_names is not None:
+        drive, drive_known = set(), True
+        for fn in file_names:
+            for k in eps_from_filename(fn):
+                drive.add(k)
+    else:
+        drive, drive_known = set(), False
+
+    if strs is None:
+        # 本地无 strm：以 123 为准
+        if drive_known:
+            return drive if drive else set(existing_episodes(category, target_name))
+        return set(existing_episodes(category, target_name))
+
+    if drive_known and drive:
+        if strs == drive:
+            return strs  # 两源一致 → 直接信任快照，省掉回源扫描
+        _alert_strm_diff(category, target_name, sorted(drive - strs), sorted(strs - drive))
+        return set(existing_episodes(category, target_name))
+
+    # 123 目录为空/未知：回源一次确认，防止 strm 滞后误判
+    full = set(existing_episodes(category, target_name))
+    if full and full != strs:
+        _alert_strm_diff(category, target_name, sorted(full - strs), sorted(strs - full))
+        return full
+    if full:
+        return full
+    if strs:
+        _alert_strm_diff(category, target_name, [], sorted(strs))
+    return full  # 123 权威为空 → 视为缺失

@@ -1,0 +1,8 @@
+[common]
+displayName = SubHub
+desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
+changelog = 1.0.0 initial release
+
+[entry]
+title = SubHub
+desc = Open the unified subscription console

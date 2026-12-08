@@ -1,0 +1,273 @@
+"""本地热缓存清理（migrate.py）API。"""
+
+import json
+import os
+import threading
+import time
+
+from core import config, db, log
+from services.reap import _run_migrate
+
+
+def _mgmt_denied(h):
+    """A-01：handler 内兜底管理面鉴权（直接调用 handler、绕过 _dispatch 时）。"""
+    try:
+        from app import handler_mgmt_denied
+        return handler_mgmt_denied(h)
+    except Exception:
+        return False
+
+
+def _audit(h, action, **kv):
+    """A-24：破坏性/敏感操作审计日志（操作者 IP、动作、路径、参数）。"""
+    try:
+        ca = getattr(h, "client_address", None)
+        ip = ""
+        if isinstance(ca, (tuple, list)):
+            ip = str(ca[0] or "")
+        elif ca:
+            ip = str(ca)
+        parts = ["ip=%s" % (ip or "-"), "action=%s" % action]
+        for k, v in kv.items():
+            parts.append("%s=%r" % (k, v))
+        log.info("audit.reap", " ".join(parts))
+    except Exception:
+        pass
+
+
+def _spawn_reap_job(jid, argv, timeout, fail_title, kind, target):
+    """M-08 / A-34：把会阻塞数分钟的 migrate 清理/扫描放到后台线程执行，job 先行标记 running。
+
+    完成后把 job 置 done/fail 并写入结果摘要；结果文本按行存入内存结果表，
+    可用 /api/reap/result 分页读取（避免超大输出一次性回传导致浏览器超时）。
+    """
+    def _run():
+        try:
+            r = _run_migrate(argv, timeout=timeout)
+        except Exception as e:
+            r = {"ok": False, "error": str(e), "out": ""}
+        ok = bool(r.get("ok"))
+        nlines = _store_result(jid, ok, r.get("out"), r.get("error"))
+        # 先补失败通知，再落定 job 状态，确保观察到 status=fail 时通知已存在（避免竞态）
+        if not ok:
+            try:
+                db.add_notif("err", "%s · %s" % (fail_title, (r.get("error") or r.get("out") or "")[:120]),
+                             kind=kind, target=target)
+            except Exception:
+                pass
+        try:
+            db.update_job(jid, "done" if ok else "fail",
+                          (r.get("out") or r.get("error") or "")[-300:],
+                          detail={"ok": ok, "result_lines": nlines,
+                                  "error": (r.get("error") or "")[:200]})
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, name="reap-%s-%s" % (kind, jid), daemon=True).start()
+
+
+# A-34：后台扫描/预览结果的内存分页表（按 job id 索引，带 TTL 与条数上限）
+_RESULT_LOCK = threading.Lock()
+_RESULTS = {}
+_RESULTS_MAX = 200
+_RESULTS_TTL = 3600
+
+
+def _store_result(jid, ok, out, error):
+    """把后台 migrate 的文本输出按行存入结果表，返回行数。"""
+    try:
+        lines = str(out or "").splitlines()
+        now_ts = time.time()
+        with _RESULT_LOCK:
+            _RESULTS[int(jid)] = {"ok": bool(ok), "error": str(error or ""),
+                                  "lines": lines, "ts": now_ts}
+            expired = [k for k, v in _RESULTS.items() if now_ts - v.get("ts", 0) > _RESULTS_TTL]
+            for k in expired:
+                _RESULTS.pop(k, None)
+            while len(_RESULTS) > _RESULTS_MAX:
+                oldest = min(_RESULTS, key=lambda k: _RESULTS[k].get("ts", 0))
+                _RESULTS.pop(oldest, None)
+        return len(lines)
+    except Exception:
+        return 0
+
+
+def _int_param(body, q, name, default):
+    """A-34：从 body 或 query 取整数参数，安全兜底。"""
+    v = None
+    try:
+        if isinstance(body, dict) and body.get(name) is not None:
+            v = body.get(name)
+        elif q:
+            v = (q.get(name) or [None])[0]
+        if v is None or v == "":
+            return int(default)
+        return int(float(str(v)))
+    except Exception:
+        return int(default)
+
+
+_ALLOWED_ROOT_PREFIXES = ("deploy:", "cd2:", "strm-orphans:")
+
+
+def _root_allowed(root):
+    """A-01：reap --root 通道白名单。
+
+    仅放行显式白名单前缀（deploy: / cd2: / strm-orphans:），其余前缀（xl:/dbscan:/strm*/py: 等）
+    一律拒绝。strm-orphans: 用于把「云端已不存在的分类目录」整棵隔离到 STRM/_orphans/，
+    只移动不删除；/api/reap/apply 仍需 confirm=true 才会执行。
+    其中 `py:` 会以 root 执行任意 Python（cmd_py），属最高危通道：默认始终拒绝，仅当显式
+    设置 SUBHUB_ALLOW_PY=1/true/yes/on 时才单独放开。
+    """
+    r = str(root or "").strip()
+    if not r:
+        return True
+    low = r.lower()
+    if low.startswith("py:"):
+        v = ""
+        try:
+            v = str(config.g("SUBHUB_ALLOW_PY", "") or os.environ.get("SUBHUB_ALLOW_PY", "") or "").strip().lower()
+        except Exception:
+            v = str(os.environ.get("SUBHUB_ALLOW_PY", "") or "").strip().lower()
+        return v in ("1", "true", "yes", "on")
+    return low.startswith(_ALLOWED_ROOT_PREFIXES)
+
+
+def _num_ok(v, lo, hi):
+    """A-24：范围校验——数值参数必须为数字且落在 [lo,hi]，否则 False。"""
+    if v is None or v == "":
+        return True
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return False
+    return lo <= x <= hi
+
+
+def _reap_argv_ok(b):
+    """A-24：校验 reap 相关数值参数范围，返回 (ok, error)。"""
+    if not _num_ok(b.get("min_age_days"), 0, 36500):
+        return False, "min_age_days 越界(0-36500)"
+    if not _num_ok(b.get("hot_days"), 0, 36500):
+        return False, "hot_days 越界(0-36500)"
+    if not _num_ok(b.get("limit_gb"), 0, 1000000):
+        return False, "limit_gb 越界(0-1000000)"
+    if not _num_ok(b.get("older_days"), 0, 36500):
+        return False, "older_days 越界(0-36500)"
+    return True, ""
+
+
+def handle(h, path, method, q, body):
+    # A-24：scan 收敛为 POST-only（前端 reap.js 由前端任务同步改为 POST）。
+    if path == "/api/reap/scan" and method == "POST":
+        if _mgmt_denied(h):
+            h._json(403, {"ok": False, "error": "forbidden"})
+            return True
+        _audit(h, "reap_scan")
+        # A-34：大目录扫盘异步化——立即返回 job_id，结果经 /api/reap/result 分页读取
+        jid = db.add_job("reap_scan", "scan", "running", "后台扫描热缓存执行中…")
+        _spawn_reap_job(jid, ["scan"], 1800, "扫描热缓存失败", "reap_scan", "scan")
+        h._json(200, {"ok": True, "async": True, "job": jid, "status": "running",
+                      "out": "已提交后台扫描任务(job %s)，可在任务列表查看进度，结果用 /api/reap/result 分页读取" % jid})
+        return True
+    if path == "/api/reap/result" and method in ("GET", "POST"):
+        if _mgmt_denied(h):
+            h._json(403, {"ok": False, "error": "forbidden"})
+            return True
+        jid = _int_param(body, q, "job", 0)
+        off = max(0, _int_param(body, q, "offset", 0))
+        lim = _int_param(body, q, "limit", 200)
+        lim = 1 if lim < 1 else (2000 if lim > 2000 else lim)
+        if jid <= 0:
+            h._json(200, {"ok": False, "error": "bad job"})
+            return True
+        with _RESULT_LOCK:
+            rec = _RESULTS.get(jid)
+        if not rec:
+            j = db.get_job(jid)
+            pending = bool(j and j.get("status") == "running")
+            h._json(200, {"ok": bool(j and j.get("status") == "done"), "job": jid,
+                          "pending": pending, "status": (j or {}).get("status"),
+                          "total": 0, "offset": off, "limit": lim, "lines": []})
+            return True
+        lines = rec.get("lines") or []
+        total = len(lines)
+        h._json(200, {"ok": rec.get("ok", False), "job": jid, "total": total,
+                      "offset": off, "limit": lim,
+                      "lines": lines[off:off + lim], "error": rec.get("error", "")})
+        return True
+    if path == "/api/reap/preview" and method == "POST":
+        if _mgmt_denied(h):
+            h._json(403, {"ok": False, "error": "forbidden"})
+            return True
+        b = body or {}
+        _ok, _err = _reap_argv_ok(b)
+        if not _ok:
+            h._json(200, {"ok": False, "error": _err})
+            return True
+        if b.get("root") is not None and not _root_allowed(b.get("root")):
+            h._json(200, {"ok": False, "error": "py channel disabled"})
+            return True
+        a = ["reap"]
+        if b.get("root"): a += ["--root", str(b["root"])]
+        if b.get("min_age_days") is not None: a += ["--min-age-days", str(b["min_age_days"])]
+        if b.get("hot_days") is not None: a += ["--hot-days", str(b["hot_days"])]
+        if b.get("limit_gb"): a += ["--limit-GB", str(b["limit_gb"])]
+        _audit(h, "reap_preview", root=b.get("root"), min_age_days=b.get("min_age_days"),
+               hot_days=b.get("hot_days"), limit_gb=b.get("limit_gb"))
+        # A-34：预览扫盘异步化——立即返回 job_id，结果经 /api/reap/result 分页读取
+        jid = db.add_job("reap_preview", "preview", "running", "后台预览热缓存执行中…")
+        _spawn_reap_job(jid, a, 1800, "预览热缓存失败", "reap_preview", "preview")
+        h._json(200, {"ok": True, "async": True, "job": jid, "status": "running",
+                      "out": "已提交后台预览任务(job %s)，可在任务列表查看进度，结果用 /api/reap/result 分页读取" % jid})
+        return True
+    if path == "/api/reap/apply" and method == "POST":
+        if _mgmt_denied(h):
+            h._json(403, {"ok": False, "error": "forbidden"})
+            return True
+        b = body or {}
+        if not b.get("confirm"):
+            h._json(200, {"ok": False, "error": "need confirm"})
+            return True
+        _ok, _err = _reap_argv_ok(b)
+        if not _ok:
+            h._json(200, {"ok": False, "error": _err})
+            return True
+        if b.get("root") is not None and not _root_allowed(b.get("root")):
+            h._json(200, {"ok": False, "error": "py channel disabled"})
+            return True
+        a = ["reap", "--apply"]
+        if b.get("root"): a += ["--root", str(b["root"])]
+        if b.get("min_age_days") is not None: a += ["--min-age-days", str(b["min_age_days"])]
+        if b.get("hot_days") is not None: a += ["--hot-days", str(b["hot_days"])]
+        if b.get("limit_gb"): a += ["--limit-GB", str(b["limit_gb"])]
+        # M-08：异步化——先建 running job，再后台线程执行 migrate
+        jid = db.add_job("reap_apply", "reap", "running", "后台热缓存清理执行中…")
+        _audit(h, "reap_apply", root=b.get("root"), min_age_days=b.get("min_age_days"),
+               hot_days=b.get("hot_days"), limit_gb=b.get("limit_gb"), job=jid)
+        _spawn_reap_job(jid, a, 1800, "热缓存清理失败", "reap_apply", "reap")
+        h._json(200, {"ok": True, "async": True, "job": jid, "status": "running",
+                      "out": "已提交后台清理任务(job %s)，可在任务列表查看进度" % jid})
+        return True
+    if path == "/api/reap/trash" and method == "POST":
+        if _mgmt_denied(h):
+            h._json(403, {"ok": False, "error": "forbidden"})
+            return True
+        b = body or {}
+        if not b.get("confirm"):
+            h._json(200, {"ok": False, "error": "need confirm"})
+            return True
+        _ok, _err = _reap_argv_ok(b)
+        if not _ok:
+            h._json(200, {"ok": False, "error": _err})
+            return True
+        a = ["purge-trash"]
+        if b.get("older_days") is not None: a += ["--trash-older-days", str(b["older_days"])]
+        # M-08：异步化——先建 running job，再后台线程执行 purge
+        jid = db.add_job("reap_purge", "trash", "running", "后台回收站清理执行中…")
+        _audit(h, "reap_trash", older_days=b.get("older_days"), job=jid)
+        _spawn_reap_job(jid, a, 1800, "回收站清理失败", "reap_purge", "trash")
+        h._json(200, {"ok": True, "async": True, "job": jid, "status": "running",
+                      "out": "已提交后台清理任务(job %s)，可在任务列表查看进度" % jid})
+        return True
+    return False

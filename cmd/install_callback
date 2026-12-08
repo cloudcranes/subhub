@@ -1,0 +1,28 @@
+#!/bin/bash
+# Called after install: prepare data dir and seed config, ensure app runs.
+APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/subhub}"
+PKGVAR="${TRIM_PKGVAR:-/vol1/@appdata/subhub}"
+mkdir -p "${PKGVAR}" 2>/dev/null
+# 只从安全种子 .env.example 生成 .env；绝不复制包内开发 .env（其中可能含真实密钥）。
+if [ ! -f "${PKGVAR}/.env" ]; then
+    if [ -f "${APPDEST}/.env.example" ]; then
+        cp -f "${APPDEST}/.env.example" "${PKGVAR}/.env" 2>/dev/null
+    else
+        # .env.example 缺失时的最小安全兜底：无任何密钥/账号，仅回环监听 + 认证开启。
+        cat > "${PKGVAR}/.env" 2>/dev/null <<'EOF'
+# SubHub 最小安全配置（安装包未带 .env.example 时的兜底）
+PAN_TRANSFER_SOURCES=123
+PAN_XL=0
+XUNLEI_LOCAL_DOWNLOAD_ENABLED=0
+CD2_OFFLINE_ENABLED=0
+QBT_VPS_ENABLED=0
+SUBHUB_REQUIRE_AUTH=1
+SUBHUB_BIND=127.0.0.1
+EOF
+    fi
+    chmod 600 "${PKGVAR}/.env" 2>/dev/null || true
+fi
+# 尝试启动（fnOS 安装完成后通常也会调用 main start，这里不强制失败）
+"${APPDEST}/cmd/main" start >/dev/null 2>&1 || true
+
+exit 0

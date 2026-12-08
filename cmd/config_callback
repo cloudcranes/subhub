@@ -1,0 +1,7 @@
+#!/bin/bash
+# Called after environment variables are changed: restart to apply.
+APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/subhub}"
+if [ -x "${APPDEST}/cmd/main" ]; then
+    "${APPDEST}/cmd/main" restart >/dev/null 2>&1 || true
+fi
+exit 0

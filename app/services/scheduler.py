@@ -1,0 +1,173 @@
+"""定时调度（P1）：每 60s 检查到期订阅；支持每订阅独立「间隔小时」或 cron；
+并发执行（线程池+上限）；失败指数退避（next_retry 未到则跳过）。AUTO=1 才自动执行。
+
+调度公平性：按 last_run 最早优先，而不是按 id 倒序；每轮只在有空闲 worker 时
+提交新任务，避免一次把全部积压订阅塞进队列。运行租约用于跨进程防重复。
+"""
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from core import config, db, quota, log
+from core.state import AUTO_STATE, HERE
+from services import transfer, schedule, guards
+
+try:
+    _MAX = max(1, int(config.g("SCHED_MAX_WORKERS", "3") or 3))
+except Exception:
+    _MAX = 3
+_EXEC = ThreadPoolExecutor(max_workers=_MAX)
+_RUNNING = set()
+
+
+def _log(msg):
+    """A-26：调度层日志统一走 core.log（同一轮转/跨进程锁），禁止直接 open app.log。"""
+    try:
+        log.info("sched", msg)
+    except Exception:
+        pass
+    try:
+        print("sched " + str(msg), flush=True)
+    except Exception:
+        pass
+
+
+def _tick_seconds():
+    try:
+        return max(10, int(config.g("SCHED_TICK_SECONDS", "60") or 60))
+    except Exception:
+        return 60
+
+
+def refresh_workers():
+    global _EXEC, _MAX
+    try:
+        new = max(1, int(config.g("SCHED_MAX_WORKERS", "3") or 3))
+    except Exception:
+        return
+    if new == _MAX:
+        return
+    running_before = len(_RUNNING)
+    old_max = _MAX
+    old_exec = _EXEC
+    _EXEC = ThreadPoolExecutor(max_workers=new)
+    _MAX = new
+    # A-25：调小并发时旧池若 wait=True 会阻塞调用方（如 /api/settings 保存）直到所有长任务结束。
+    # 改为 wait=False + cancel_futures：立即返回；丢弃尚未启动的排队任务（取消排队，避免与新池叠加超发），
+    # 运行中的旧任务继续在旧池自然结束；_submit 用 len(_RUNNING)>=_MAX 判限，仍在跑的旧任务计入 _RUNNING，
+    # 因此新旧池不会叠加超发。调用方（/api/settings）不再被长任务阻塞。
+    try:
+        old_exec.shutdown(wait=False, cancel_futures=True)
+    except TypeError:
+        # Python 3.8 及以下无 cancel_futures 参数，退化为非阻塞关闭（排队任务无法主动取消）。
+        try:
+            old_exec.shutdown(wait=False)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    _log("refresh_workers %d->%d running_before=%d running_after=%d"
+         % (old_max, new, running_before, len(_RUNNING)))
+
+
+def _submit(sid):
+    if sid in _RUNNING or len(_RUNNING) >= _MAX:
+        return False
+    # （M-07）与 api/subs 共用活跃集判重：同一订阅已由手动/批量执行占位则跳过，
+    # 避免调度与 API 在同一窗口对同一订阅双投递，导致一方预建 queued 行永久卡住。
+    if not transfer.claim_active(sid):
+        return False
+    _RUNNING.add(sid)
+
+    def _wrap():
+        _t0 = time.time()
+        # （M-06）先占进程级全局运行槽，避免调度与 API 手动执行叠加把系统打满。
+        if not quota.acquire(timeout=0):
+            _log("global slot acquire failed sid=%s, skip this round" % sid)
+            _RUNNING.discard(sid)
+            transfer.release_active(sid)
+            return
+        try:
+            transfer._run_pan(sid, True)
+        except Exception as e:
+            _log("run error sid=%s: %r" % (sid, e))
+        finally:
+            try:
+                quota.release()
+            except Exception:
+                pass
+            # （M-03）记录派发总耗时并按上限告警：一次卡死/超长的运行会占用并发槽，
+            # 这里把耗时暴露到指标，便于面板观察最长运行与超时趋势。
+            try:
+                _dur = (time.time() - _t0) * 1000.0
+                try:
+                    from core import metrics
+                    metrics.observe("run_dispatch_ms", _dur)
+                except Exception:
+                    pass
+                try:
+                    _lim = transfer.run_max_seconds()
+                except Exception:
+                    _lim = 5400
+                if _dur > _lim * 1000:
+                    _log("run over limit sid=%s dur=%.0fms limit=%ss" % (sid, _dur, _lim))
+            except Exception:
+                pass
+            _RUNNING.discard(sid)
+            transfer.release_active(sid)
+
+    try:
+        _EXEC.submit(_wrap)
+        return True
+    except Exception as e:
+        _RUNNING.discard(sid)  # 提交失败必须回滚占位，否则该 sid 永久卡在 _RUNNING
+        transfer.release_active(sid)
+        _log("submit failed sid=%s: %r" % (sid, e))
+        return False
+
+
+def _scheduler():
+    try:
+        guards.ttl_cleanup()
+    except Exception:
+        pass
+    _tick = 0
+    while True:
+        try:
+            _tick += 1
+            if _tick % 10 == 1:  # 约每 10 分钟清理一次过期临时目录
+                try:
+                    guards.ttl_cleanup()
+                except Exception:
+                    pass
+
+            if AUTO_STATE["auto"]:
+                now = time.time()
+                # 最早未运行优先；没有 last_run 的排在最前，避免新订阅饿死老订阅。
+                for s in db.list_pan_subs(order="COALESCE(last_run,'') ASC, id ASC"):
+                    if len(_RUNNING) >= _MAX:
+                        break
+                    if not s.get("enabled"):
+                        continue
+                    if int(s.get("archived") or 0):
+                        # 归档 = 用户/自动归档已完结，不该再被调度（防御性：正常路径
+                        # 归档时也会置 enabled=0，这里兜住"手工改库/旧数据"的组合）。
+                        continue
+                    try:
+                        # 失败退避：未到 next_retry 直接跳过
+                        nr = s.get("next_retry")
+                        if nr:
+                            try:
+                                if time.mktime(time.strptime(nr, "%Y-%m-%d %H:%M:%S")) > now:
+                                    continue
+                            except Exception:
+                                pass
+                        due, _reason = schedule.is_due(s, now)
+                        if due:
+                            _submit(s["id"])
+                    except Exception as e:
+                        # 单条订阅出错只跳过这一条，不能中断当轮其余订阅
+                        _log("tick error sid=%s: %r" % (s.get("id"), e))
+        except Exception as e:
+            _log("loop error: %r" % (e,))
+        time.sleep(_tick_seconds())

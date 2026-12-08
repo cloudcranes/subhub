@@ -1,0 +1,242 @@
+/* media.js — 飞牛影视媒体库 + 123 云盘文件浏览（只读展示优先） */
+let MEDIA_MODE = 'feiniu';
+let FEINIU_LIBS = [];
+let FEINIU_LIB = null;
+let FEINIU_ITEMS = [];
+let FEINIU_TOTAL = 0;
+let FEINIU_OFF = 0;
+const FEINIU_PAGE = 80;
+let LIB_REQ = 0, LIB_CTRL = null, ITEM_REQ = 0, ITEM_CTRL = null;
+let CLOUD_REQ = 0, CLOUD_CTRL = null;
+
+function setMediaMode(mode, el) {
+  MEDIA_MODE = mode === 'cloud' ? 'cloud' : 'feiniu';
+  $$('#mediaModes .chip').forEach(x => x.classList.toggle('on', x.dataset.mode === MEDIA_MODE));
+  const fv = $('#feiniuView'), cv = $('#cloudView');
+  if (fv) fv.classList.toggle('hidden', MEDIA_MODE !== 'feiniu');
+  if (cv) cv.classList.toggle('hidden', MEDIA_MODE !== 'cloud');
+  const tools = $('#feiniuTools');
+  if (tools) tools.classList.toggle('hidden', MEDIA_MODE !== 'feiniu');
+  const sub = $('#mediaSub');
+  if (sub) sub.textContent = MEDIA_MODE === 'feiniu'
+    ? '飞牛影视媒体库 · 只读展示，数据来自本机飞牛影视'
+    : '通过 CloudDrive2 加速浏览 123 云盘 EMBY 目录，支持重命名与 strm 触发';
+  if (MEDIA_MODE === 'feiniu') loadFeiniuLibs(); else loadCloud();
+}
+
+function loadMedia() {
+  if (MEDIA_MODE === 'cloud') return loadCloud();
+  return loadFeiniuLibs();
+}
+
+async function loadFeiniuLibs() {
+  const box = $('#flibchips');
+  if (!box) return;
+  const my = ++LIB_REQ;
+  if (LIB_CTRL) LIB_CTRL.abort();
+  if (ITEM_CTRL) ITEM_CTRL.abort();
+  ITEM_REQ++;
+  LIB_CTRL = new AbortController();
+  box.innerHTML = '<span class="small">正在读取飞牛影视媒体库…</span>';
+  if ($('#fitemgrid')) $('#fitemgrid').innerHTML = '';
+  if ($('#fmore')) $('#fmore').classList.add('hidden');
+  FEINIU_LIB = null; FEINIU_ITEMS = []; FEINIU_TOTAL = 0; FEINIU_OFF = 0;
+  try {
+    const r = await api('/api/feiniu/libraries', {signal: LIB_CTRL.signal, timeout: 20000});
+    if (my !== LIB_REQ) return;
+    FEINIU_LIBS = r.libraries || [];
+    if (!FEINIU_LIBS.length) { stateView(box, {empty: '飞牛影视暂无媒体库'}); return; }
+    const total = FEINIU_LIBS.reduce((n, x) => n + (x.count || (x.tv_count || 0) + (x.movie_count || 0)), 0);
+    box.innerHTML = `<button class="chip on" data-guid="all" onclick="openFeiniuLib('all','全部',this)">全部 <b>${total}</b></button>` +
+      FEINIU_LIBS.map(x => `<button class="chip" data-guid="${esc(x.guid)}" data-title="${esc(x.title)}" onclick="openFeiniuLib(this.dataset.guid,this.dataset.title,this)">${esc(x.title)} <b>${x.count || (x.tv_count || 0) + (x.movie_count || 0)}</b></button>`).join('');
+    openFeiniuLib('all', '全部', box.querySelector('.chip'));
+  } catch (e) {
+    if (e.name === 'AbortError') return;
+    if (my !== LIB_REQ) return;
+    stateView(box, {error: e.message, retry: () => loadFeiniuLibs()});
+    toast('飞牛媒体库加载失败：' + e.message, 'err');
+  }
+}
+
+function openFeiniuLib(guid, title, el) {
+  FEINIU_LIB = { guid: guid || 'all', title: title || '全部' };
+  FEINIU_ITEMS = []; FEINIU_TOTAL = 0; FEINIU_OFF = 0;
+  if (ITEM_CTRL) { ITEM_CTRL.abort(); ITEM_CTRL = null; }
+  ITEM_REQ++;
+  $$('#flibchips .chip').forEach(x => x.classList.toggle('on', x.dataset.guid === FEINIU_LIB.guid));
+  if (el) el.classList.add('on');
+  if ($('#fitemgrid')) $('#fitemgrid').innerHTML = '';
+  if ($('#fitemhead')) $('#fitemhead').classList.remove('hidden');
+  loadFeiniuItems(false);
+}
+
+function backToLibs() { openFeiniuLib('all', '全部'); }
+
+async function loadFeiniuItems(more) {
+  if (!FEINIU_LIB) FEINIU_LIB = { guid: 'all', title: '全部' };
+  const box = $('#fitemgrid');
+  if (!box) return;
+  const lib = FEINIU_LIB;
+  const my = ++ITEM_REQ;
+  if (ITEM_CTRL) ITEM_CTRL.abort();
+  ITEM_CTRL = new AbortController();
+  const offset = more ? FEINIU_OFF : 0;
+  let _cacheHit = false;
+  if (!more && !FEINIU_ITEMS.length) {
+    try {
+      const _c = Cache.get('media', 3600000);
+      if (_c && Array.isArray(_c.items) && _c.items.length) {
+        FEINIU_ITEMS = _c.items; FEINIU_TOTAL = _c.total || _c.items.length; FEINIU_OFF = FEINIU_ITEMS.length;
+        box.innerHTML = FEINIU_ITEMS.map(feiniuCard).join('');
+        if ($('#fmore')) $('#fmore').classList.toggle('hidden', FEINIU_OFF >= FEINIU_TOTAL);
+        if ($('#fitemtitle')) $('#fitemtitle').textContent = (lib.title || '') + ' · ' + FEINIU_TOTAL + ' 条';
+        _cacheHit = true;
+      }
+    } catch (e) {}
+  }
+  if (!more && !_cacheHit) { FEINIU_OFF = 0; box.innerHTML = '<div class="loading-block">正在读取媒体条目…</div>'; }
+  const q = ($('#fq') && $('#fq').value.trim()) || '';
+  try {
+    const r = await api('/api/feiniu/items?library=' + encodeURIComponent(lib.guid) +
+      '&offset=' + offset + '&limit=' + FEINIU_PAGE + '&q=' + encodeURIComponent(q), {signal: ITEM_CTRL.signal, timeout: 30000});
+    if (my !== ITEM_REQ || lib !== FEINIU_LIB) return;
+    FEINIU_TOTAL = r.total || 0;
+    const rows = r.items || [];
+    const prevLen = FEINIU_ITEMS.length;
+    if (!more) FEINIU_ITEMS = rows; else FEINIU_ITEMS = FEINIU_ITEMS.concat(rows);
+    FEINIU_OFF = FEINIU_ITEMS.length;
+    if (!more) { try { Cache.set('media', {items: FEINIU_ITEMS, total: FEINIU_TOTAL}); } catch (e) {} }
+    if (!FEINIU_ITEMS.length) {
+      stateView(box, {empty: q ? ('没有匹配「' + q + '」的媒体条目') : '没有匹配的媒体条目'});
+    } else if (more && prevLen > 0) {
+      box.insertAdjacentHTML('beforeend', FEINIU_ITEMS.slice(prevLen).map((x, i) => feiniuCard(x, prevLen + i)).join(''));
+    } else {
+      box.innerHTML = FEINIU_ITEMS.map(feiniuCard).join('');
+    }
+    if ($('#fmore')) $('#fmore').classList.toggle('hidden', FEINIU_OFF >= FEINIU_TOTAL);
+    if ($('#fitemtitle')) $('#fitemtitle').textContent = (lib.title || '') + ' · ' + FEINIU_TOTAL + ' 条';
+  } catch (e) {
+    if (e.name === 'AbortError') return;
+    if (my !== ITEM_REQ || lib !== FEINIU_LIB) return;
+    if (!more) stateView(box, {error: e.message, retry: () => loadFeiniuItems(more)});
+    toast('媒体条目加载失败：' + e.message, 'err');
+  }
+}
+
+function feiniuName(x) {
+  const t = (x.title || '').trim(), o = (x.original_title || '').trim();
+  return (o && /[\u4e00-\u9fa5]/.test(o) && !/[\u4e00-\u9fa5]/.test(t)) ? o : (t || o || '未命名');
+}
+
+function feiniuSize(n) {
+  return n && n > 1024 * 1024 ? fmtSize(n) : '';
+}
+
+function feiniuCard(x, i) {
+  const name = feiniuName(x);
+  const initial = esc(name.slice(0, 1));
+  const img = x.poster ? `<img src="${esc(x.poster)}" alt="${esc(name)}" loading="lazy" onerror="this.remove()">` : '';
+  return `<button class="fitem" onclick="openFeiniuItem('${esc(x.guid)}')">
+    <div class="fposter"><span class="fph">${initial}</span>${img}</div>
+    <div class="fname">${esc(name)}</div>
+    <div class="fmeta">${esc(x.kind || '')}${x.year ? ' · ' + esc(x.year) : ''}${x.type === 'TV' && x.number_of_seasons ? ' · ' + x.number_of_seasons + ' 季' : ''}${x.type === 'TV' && int(x.number_of_episodes) ? ' · ' + int(x.number_of_episodes) + ' 集' : ''}</div>
+  </button>`;
+}
+
+async function openFeiniuItem(guid) {
+  try {
+    const d = await api('/api/feiniu/item?guid=' + encodeURIComponent(guid), {timeout: 30000});
+    const epNow = int(d.number_of_episodes) || 0;
+    const epText = (d.type === 'TV' && d.number_of_seasons)
+      ? (' · ' + d.number_of_seasons + ' 季 ' + epNow + ' 集')
+      : '';
+    let html = `<div class="fdhead">${d.poster ? `<img class="fdposter" src="${esc(d.poster)}" alt="">` : ''}
+      <div><h3>${esc(feiniuName(d))}</h3><div class="small">${esc(d.kind || '')}${d.year ? ' · ' + esc(d.year) : ''}${epText}</div>
+      ${d.overview ? `<p class="small fdov">${esc(d.overview)}</p>` : ''}</div></div>`;
+    if (d.seasons && d.seasons.length) {
+      html += '<div class="ep-list">' + d.seasons.map(s => `<details class="season" ${s.season === 1 ? 'open' : ''}><summary>${esc(s.title)} · ${s.episode_count} 集</summary>` +
+        s.episodes.map(e => `<div class="ep-row"><span class="epno">S${String(e.season || s.season || 0).padStart(2,'0')}E${String(e.episode || 0).padStart(2,'0')}</span><span class="ept">${esc(e.title || '')}</span><span class="eps">${feiniuSize(e.size)}</span></div>`).join('') + '</details>').join('') + '</div>';
+    } else if (d.files && d.files.length) {
+      html += '<div class="ep-list">' + d.files.map(f => `<div class="ep-row"><span class="ept mono">${esc(f.path || '')}</span><span class="eps">${feiniuSize(f.size)}</span></div>`).join('') + '</div>';
+    } else {
+      html += '<div class="small">没有可显示的文件</div>';
+    }
+    openDrawer('飞牛影视 · ' + feiniuName(d), html, {sub: '只读媒体信息'});
+  } catch (e) { toast('条目详情加载失败：' + e.message, 'err'); }
+}
+
+/* ---- 123 云盘文件浏览（保留原功能） ---- */
+let CLOUD_ITEMS = [];
+let CLOUD_PATH = '/123云盘/EMBY';
+
+function cloudIcon(isDir) { return isDir ? '📁' : '🎬'; }
+function cloudRow(x, i) {
+  return `<tr><td data-label="类型">${cloudIcon(x.isDir)} ${x.isDir ? '文件夹' : '文件'}</td><td data-label="名称" class="mono" style="max-width:520px;word-break:break-all">${esc(x.name)}</td><td data-label="大小">${x.isDir ? '—' : fmtSize(x.size)}</td><td data-label="操作"><div class="table-actions">${x.isDir ? `<button class="btn-mini" onclick="openDirAt(${i})">打开</button>` : ''}<button class="btn-mini" onclick="cloudRename(${i})">重命名</button><button class="btn-mini" onclick="cloudDel(${i})">删除</button></div></td></tr>`;
+}
+async function loadCloud() {
+  const p = ($('#cpath') && $('#cpath').value.trim()) || '/123云盘/EMBY';
+  CLOUD_PATH = p;
+  const my = ++CLOUD_REQ;
+  if (CLOUD_CTRL) CLOUD_CTRL.abort();
+  CLOUD_CTRL = new AbortController();
+  if ($('#cpath')) $('#cpath').value = p;
+  if ($('#cloudlist')) $('#cloudlist').innerHTML = Array.from({ length: 5 }).map(() => '<tr class="skeleton"><td colspan="4"><span class="sk-line"></span></td></tr>').join('');
+  try {
+    const r = await api('/api/cloud/list?path=' + encodeURIComponent(p), {signal: CLOUD_CTRL.signal, timeout: 30000});
+    if (my !== CLOUD_REQ) return;
+    if (!r.success) throw new Error(r.error || '列目录失败');
+    CLOUD_ITEMS = r.items || [];
+    if ($('#cloudlist')) $('#cloudlist').innerHTML = CLOUD_ITEMS.length ? CLOUD_ITEMS.map(cloudRow).join('') : '<tr><td colspan="4" class="small">目录为空</td></tr>';
+    if ($('#cpath')) $('#cpath').value = r.path || p;
+  } catch (e) {
+    if (e.name === 'AbortError') return;
+    if (my !== CLOUD_REQ) return;
+    if ($('#cloudlist')) $('#cloudlist').innerHTML = `<tr><td colspan="4" class="small">${esc(e.message)} <button class="btn-mini" onclick="loadCloud()">重试</button></td></tr>`;
+    toast('媒体库加载失败：' + e.message, 'err');
+  }
+}
+function openDirAt(i) { const x = CLOUD_ITEMS[i]; if (!x || !x.isDir) return; $('#cpath').value = x.path; loadCloud(); }
+function cloudUp() {
+  const p = (($('#cpath') && $('#cpath').value) || CLOUD_PATH).replace(/\/+$/, '');
+  const a = p.split('/'); a.pop();
+  $('#cpath').value = a.join('/') || '/123云盘/EMBY'; loadCloud();
+}
+async function cloudMkdir() {
+  const name = ($('#cnm').value || '').trim(); if (!name) { toast('请输入文件夹名', 'err'); return; }
+  try {
+    const r = await api('/api/cloud/mkdir', {method: 'POST', body: JSON.stringify({parent: CLOUD_PATH, name}), timeout: 30000});
+    if (!r.success) throw new Error(r.error || '新建失败');
+    $('#cnm').value = ''; toast('已新建文件夹', 'ok'); loadCloud();
+  } catch (e) { toast('新建失败：' + e.message, 'err'); }
+}
+async function cloudRename(i) {
+  const x = CLOUD_ITEMS[i]; if (!x) return;
+  const nn = await promptDialog('新名称', x.name, {title:'重命名'});
+  if (nn == null || !nn.trim() || nn === x.name) return;
+  try {
+    const r = await api('/api/cloud/rename', {method: 'POST', body: JSON.stringify({path: x.path, new_name: nn.trim()}), timeout: 30000});
+    if (!r.success) throw new Error(r.error || '重命名失败');
+    const _strmFail = (r && r.strm === 'failed');
+    toast('已重命名' + (_strmFail ? '（strm 刷新失败，稍后会自动重试）' : ''), _strmFail ? 'warn' : 'ok');
+    loadCloud();
+  } catch (e) { toast('重命名失败：' + e.message, 'err'); }
+}
+async function cloudDel(i) {
+  const x = CLOUD_ITEMS[i]; if (!x) return;
+  if (!(await confirmDialog('将「' + x.name + '」移入 123 云盘回收站？\n可在 123 云盘恢复，但请确认不是正在播放的目录。', {confirmText:'删除', danger:true}))) return;
+  try {
+    const r = await api('/api/cloud/delete', {method: 'POST', body: JSON.stringify({path: x.path}), timeout: 30000});
+    if (!r.success) throw new Error(r.error || '删除失败');
+    toast('已移入回收站', 'ok'); loadCloud();
+  } catch (e) { toast('删除失败：' + e.message, 'err'); }
+}
+async function strmRun(btn) {
+  if (!btn && typeof event !== 'undefined' && event) btn = event.currentTarget || event.target;
+  if (btn && btn.tagName === 'BUTTON') setBusy(btn, true, '触发中…');
+  try {
+    const r = await api('/api/strm/run', {method: 'POST', body: '{}'});
+    if (!r.ok) throw new Error(r.error || '触发失败');
+    toast('已触发 SmartStrm 任务', 'ok');
+  } catch (e) { toast('触发失败：' + e.message, 'err'); }
+  finally { if (btn && btn.tagName === 'BUTTON') setBusy(btn, false); }
+}

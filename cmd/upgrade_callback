@@ -1,0 +1,7 @@
+#!/bin/bash
+# Called after upgrade: restart the service.
+APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/subhub}"
+if [ -x "${APPDEST}/cmd/main" ]; then
+    "${APPDEST}/cmd/main" start >/dev/null 2>&1 || true
+fi
+exit 0

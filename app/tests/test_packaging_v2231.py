@@ -1,0 +1,177 @@
+"""v2.24.1 Phase11b 打包净化回归测试。
+
+覆盖：
+  - build_clean.select_files() 排除 .env/token/cookie/db/log/cache/tests/data，
+    保留 app.py/manifest/static/.env.example；
+  - build_clean.check() 对缺失 .env.example 的树返回失败；
+  - 真实 fpk/app/.env.example 不含 TOKEN=/PASSWORD=/SECRET/公网 IP；
+  - install_callback 从 .env.example 播种，不再复制 app 内开发 .env；
+  - verify_artifact() 能识别产物中的 .env 泄漏。
+"""
+import importlib.util
+import io
+import os
+import re
+import tarfile
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parents[1]          # fpk/app
+FPK_DIR = APP_DIR.parent                               # fpk
+REPO = FPK_DIR.parent                                  # movies
+
+
+def _load_build_clean():
+    path = FPK_DIR / "build_clean.py"
+    spec = importlib.util.spec_from_file_location("subhub_build_clean", str(path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+bc = _load_build_clean()
+
+
+def _mk(p, data=b"x"):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+
+
+def _fake_tree(root):
+    """构造一棵包含所有敏感项的假 fpk 树。"""
+    _mk(root / "manifest", b"appname = subhub\n")
+    _mk(root / "cmd" / "install_callback", b"#!/bin/bash\n")
+    _mk(root / "app" / "app.py", b"print(1)\n")
+    _mk(root / "app" / ".env.example", b"PAN_XL=0\n")
+    _mk(root / "app" / "static" / "index.html", b"<html></html>")
+    # 必须排除的敏感/垃圾项
+    _mk(root / "app" / ".env", b"SECRET=1\n")
+    _mk(root / "app" / "pan123_token.json", b"{}")
+    _mk(root / "app" / ".pan123_token.json", b"{}")
+    _mk(root / "app" / "access_token.txt", b"t")
+    _mk(root / "app" / "aliyun_token.json", b"{}")
+    _mk(root / "app" / "jiaofu_cookies.json", b"{}")
+    _mk(root / "app" / "subhub.db", b"db")
+    _mk(root / "app" / "app.log", b"log")
+    _mk(root / "app" / "app.log.lock", b"")
+    _mk(root / "app" / "tests" / "test_x.py", b"def test_x(): pass\n")
+    _mk(root / "app" / "data" / "cache.json", b"{}")
+    _mk(root / "app" / "__pycache__" / "x.pyc", b"pyc")
+    _mk(root / "app" / ".pytest_cache" / "v" / "cache", b"c")
+
+
+def test_select_files_excludes_secrets_and_caches(tmp_path):
+    _fake_tree(tmp_path)
+    included, excluded = bc.select_files(str(tmp_path))
+    inc = set(included)
+    exc = set(excluded)
+
+    for keep in ("manifest", "cmd/install_callback", "app/app.py",
+                 "app/.env.example", "app/static/index.html"):
+        assert keep in inc, keep
+    # 文件级排除
+    for drop in ("app/.env", "app/pan123_token.json", "app/.pan123_token.json",
+                 "app/access_token.txt", "app/aliyun_token.json",
+                 "app/jiaofu_cookies.json", "app/subhub.db", "app/app.log",
+                 "app/app.log.lock"):
+        assert drop in exc, drop
+    # 目录级整目录排除（tests/data/__pycache__/.pytest_cache）
+    for drop_dir in ("app/tests/", "app/data/", "app/__pycache__/",
+                     "app/.pytest_cache/"):
+        assert drop_dir in exc, drop_dir
+    for p in ("app/tests/test_x.py", "app/data/cache.json",
+              "app/__pycache__/x.pyc", "app/.pytest_cache/v/cache"):
+        assert p not in inc, p
+    # 入选清单自身不得含任何禁用项
+    assert [p for p in included if bc.exclusion_reason(p)] == []
+
+
+def test_check_ok_on_clean_tree_and_fails_without_seed(tmp_path):
+    _fake_tree(tmp_path)
+    rc, report = bc.check(str(tmp_path))
+    assert rc == 0, report["problems"]
+    assert not report["problems"]
+
+    (tmp_path / "app" / ".env.example").unlink()
+    rc2, report2 = bc.check(str(tmp_path))
+    assert rc2 != 0
+    assert any(".env.example" in p for p in report2["problems"])
+
+
+def test_real_fpk_tree_passes_check():
+    rc, report = bc.check(str(FPK_DIR))
+    assert rc == 0, report["problems"]
+    inc = set(report["included"])
+    assert "app/.env.example" in inc
+    assert "app/.env" not in inc
+    assert "app/.pan123_token.json" not in inc
+    assert "app/subhub.db" not in inc
+
+
+def test_env_example_has_only_safe_defaults():
+    text = (APP_DIR / ".env.example").read_text(encoding="utf-8")
+    upper = text.upper()
+    for bad in ("TOKEN=", "PASSWORD=", "SECRET", "COOKIE=", "APIKEY=", "API_KEY="):
+        assert bad not in upper, bad
+    # 不得出现公网 IP（回环/未指定地址除外）
+    ips = re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text)
+    for ip in ips:
+        assert ip in ("127.0.0.1", "0.0.0.0"), ip
+    for key in ("PAN_TRANSFER_SOURCES=123", "PAN_XL=0", "CD2_OFFLINE_ENABLED=0",
+                "QBT_VPS_ENABLED=0", "XUNLEI_LOCAL_DOWNLOAD_ENABLED=0",
+                "SUBHUB_REQUIRE_AUTH=1", "SUBHUB_BIND=127.0.0.1"):
+        assert key in text, key
+
+
+def test_install_callback_seeds_from_env_example():
+    text = (FPK_DIR / "cmd" / "install_callback").read_text(encoding="utf-8")
+    assert ".env.example" in text
+    # 不得再复制包内开发 .env
+    assert 'cp -f "${APPDEST}/.env"' not in text
+    # 兜底分支存在且不含真实密钥
+    assert "SUBHUB_BIND=127.0.0.1" in text
+    for bad in ("SECRET=", "PASSWORD="):
+        assert bad not in text.upper()
+
+
+def _make_fpk(path, app_members):
+    """把 app_members 打进 app.tgz，再放进外层 subhub.fpk。"""
+    inner = io.BytesIO()
+    with tarfile.open(fileobj=inner, mode="w:gz") as it:
+        for name in app_members:
+            data = b"x"
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            it.addfile(ti, io.BytesIO(data))
+    payload = inner.getvalue()
+    with tarfile.open(path, "w:gz") as ot:
+        ti = tarfile.TarInfo("app.tgz")
+        ti.size = len(payload)
+        ot.addfile(ti, io.BytesIO(payload))
+
+
+def test_verify_artifact_rejects_env_leak(tmp_path):
+    dirty = tmp_path / "dirty.fpk"
+    _make_fpk(dirty, [".env.example", "app.py", ".env"])
+    try:
+        bc.verify_artifact(str(dirty))
+    except RuntimeError as e:
+        assert ".env" in str(e)
+    else:
+        raise AssertionError("verify_artifact 未拦截 .env 泄漏")
+
+    clean = tmp_path / "clean.fpk"
+    _make_fpk(clean, [".env.example", "app.py", "static/index.html"])
+    assert bc.verify_artifact(str(clean)) == 3
+
+
+def test_verify_artifact_rejects_token_and_db(tmp_path):
+    for bad in ("pan123_token.json", "subhub.db", "app.log",
+                "__pycache__/a.pyc", "tests/test_x.py", "data/c.json"):
+        p = tmp_path / ("bad_" + bad.replace("/", "_") + ".fpk")
+        _make_fpk(p, [".env.example", "app.py", bad])
+        try:
+            bc.verify_artifact(str(p))
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("verify_artifact 未拦截 %s" % bad)

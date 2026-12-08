@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SubHub · 统一订阅控制台</title>
+<!-- T-06 迁移说明：夸克下载队列前端脚本（pages/downloads 页面）已随夸克接入下线并从仓库删除，本页不加载该脚本、无 #dllist/#dlstats 容器；boot.js 仍将 'downloads' 路由重定向至资源页。如需恢复，请重建独立 section 与挂载点，并与后端确认 api/downloads 注册 -->
+<script>
+(function(){
+  var p = location.pathname.indexOf('/app/')===0 ? location.pathname.replace(/\/$/,'') : '';
+  window.__P = p;
+  try { var _tm = localStorage.getItem('subhub.theme'); var _lt = _tm === 'light' || (_tm === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches); if (_lt) { document.documentElement.classList.add('light'); } } catch (e) {}
+  var V='2.32.0'; window.V=V;
+  /* 令牌层必须先于 app.css：app.css 不再声明任何自定义属性，所有 token 与材质开关都来自 tokens.css */
+  var tk=document.createElement('link'); tk.rel='stylesheet'; tk.href=p+'/static/css/tokens.css?v='+V; document.head.appendChild(tk);
+  var l=document.createElement('link'); l.rel='stylesheet'; l.href=p+'/static/css/app.css?v='+V; document.head.appendChild(l);
+  function boot(){
+    ['js/cache.js','js/api.js','js/ui.js','js/pages/dash.js','js/pages/subs.js','js/pages/search.js','js/pages/media.js','js/pages/organize.js','js/pages/tasks.js','js/pages/reap.js','js/pages/settings.js','js/boot.js'].forEach(function(s){
+      var e=document.createElement('script'); e.src=p+'/static/'+s+'?v='+V; e.async=false; document.body.appendChild(e);
+    });
+  }
+  if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',boot);}else{boot();}
+})();
+</script>
+</head>
+<body>
+<a class="skip-link" href="#main">跳到主内容</a>
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="logo">S</div>
+      <div><div class="bname">SubHub</div><div class="bsub">统一订阅控制台</div></div>
+    </div>
+    <nav aria-label="主导航">
+      <div class="ng">内容</div>
+      <button class="active" data-t="dash"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span class="lbl">仪表盘</span></button>
+      <button data-t="subs"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span class="lbl">订阅</span></button>
+      <button data-t="search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span class="lbl">资源</span></button>
+      <button data-t="discover"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M15 9l-2 5-5 2 2-5Z"/></svg><span class="lbl">发现</span></button>
+      <div class="ng">媒体</div>
+      <button data-t="media"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span class="lbl">媒体库</span></button>
+      <button data-t="organize"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h7"/><path d="m17 15 3 3-3 3"/></svg><span class="lbl">库整理</span></button>
+      <div class="ng">运行</div>
+      <button data-t="tasks"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span class="lbl">任务</span></button>
+      <div class="ng">系统</div>
+      <button data-t="reap"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg><span class="lbl">本地清理</span></button>
+      <button data-t="set"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/></svg><span class="lbl">设置</span></button>
+    </nav>
+    <div class="sidefoot"><span class="dot" id="sideDot"></span><span id="sideTxt">服务运行中</span></div>
+  </aside>
+
+  <div class="content">
+    <header class="topbar">
+      <div class="tb-left">
+        <div class="tb-title"><button class="menu-toggle" id="menuToggle" aria-label="打开菜单">☰</button><h1 id="pagetitle">仪表盘</h1></div>
+        <span class="tb-sub" id="pagesub">订阅与任务总览</span>
+      </div>
+      <div class="tb-right">
+        <button class="ghost tb-search" onclick="goPage('search')" aria-label="打开资源搜索">搜索资源</button>
+        <button class="ghost" id="cmdkBtn" onclick="openCmdk()" title="命令面板 (Ctrl/⌘+K)" aria-label="命令面板">⌘K</button>
+        <button class="ghost bellbtn rel" id="notifBell" onclick="toggleNotif()" aria-label="通知中心" title="通知中心"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 19a2 2 0 0 0 4 0"/></svg><span class="notifdot hidden" id="notifDot"></span></button>
+        <button class="ghost themebtn" id="themeBtn" onclick="toggleTheme()" aria-label="切换深色/浅色" title="切换深色/浅色">🌙</button>
+        <span class="pill" id="svcPill"><span class="dot" id="svcDot"></span><span id="svcTxt">服务在线</span></span>
+        <button class="pill hidden" id="runPill" onclick="goPage('tasks')" title="查看任务"><span class="dot"></span><span id="runTxt">运行中 0</span></button>
+      </div>
+    </header>
+
+    <main id="main">
+      <section id="dash" class="show">
+        <div class="section-head"><div><p class="small">123 云盘优先 · VPS aria2-pro 磁力补充（迅雷云盘链路已停用）</p></div><span id="dashstamp" class="small"></span></div>
+        <div class="kpi-grid" id="dashgrid"></div>
+        <details class="card obs mt-3" id="obsDetails">
+          <summary><h2>运行可观测</h2><span class="small">本次启动以来 · 展开查看</span></summary>
+          <div class="kpi-grid" id="dashmetrics"></div>
+          <div class="trend-head small">近 7 日趋势 <span id="trendstamp" class="small"></span></div>
+          <div id="dashtrend" class="trendwrap"></div>
+        </details>
+        <div class="quick-grid">
+          <button class="quick" onclick="goPage('subs')"><b>管理订阅</b><span>查看/新增/预演</span></button>
+          <button class="quick" onclick="goPage('search')"><b>资源搜索</b><span>搜索 123 分享</span></button>
+          <button class="quick" onclick="goPage('tasks')"><b>任务中心</b><span>运行日志与详情</span></button>
+          <button class="quick" onclick="goReview()"><b>待复核</b><span>处理命名/集号异常</span></button>
+          <button class="quick" onclick="goPage('media')"><b>媒体库</b><span>浏览媒体墙</span></button>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>最近任务</h2><a href="#/tasks" class="small">查看全部 →</a></div>
+          <div id="dashjobs"></div>
+        </div>
+      </section>
+
+      <section id="subs">
+        <div class="section-head"><div><p class="small">管理搜索关键词、转存计划和命名规则</p></div><span class="small" id="subcount"></span></div>
+        <button class="fab" id="addSubFab" onclick="openAddSub()" aria-label="新增订阅" title="新增订阅">＋</button>
+        <div class="toolbar sub-toolbar">
+          <div class="tb-row tb-filters">
+            <div class="chips" id="subchips">
+              <button type="button" class="chip on" data-f="all" onclick="setSubFilter('all',this)">全部</button>
+              <button type="button" class="chip" data-f="tv" onclick="setSubFilter('tv',this)">剧集</button>
+              <button type="button" class="chip" data-f="movie" onclick="setSubFilter('movie',this)">电影</button>
+              <button type="button" class="chip" data-f="attention" onclick="setSubFilter('attention',this)">需处理</button>
+              <button type="button" class="chip" data-f="done" onclick="setSubFilter('done',this)">已完成</button>
+              <button type="button" class="chip" data-f="archived" onclick="setSubFilter('archived',this)">已归档</button>
+              <button type="button" class="chip" data-f="disabled" onclick="setSubFilter('disabled',this)">已停用</button>
+            </div>
+            <div class="view-switch"><button class="ghost vwbtn on" id="svwCard" onclick="setSubView('card')">卡片</button><button class="ghost vwbtn" id="svwList" onclick="setSubView('table')">列表</button></div>
+          </div>
+          <div class="tb-row tb-subsearch">
+            <input id="subq" class="grow-sm sub-q" placeholder="搜索订阅名称 / 关键词 / TMDB" aria-label="搜索订阅" oninput="onSubSearch(this.value)">
+            <button class="ghost" onclick="loadSubs()" title="刷新订阅">刷新</button>
+            <span class="small autostate" id="autobar"></span>
+          </div>
+          <div class="tb-row tb-actions">
+            <div class="ta-left">
+              <label class="chk-all small" title="选择当前筛选下所有订阅"><input type="checkbox" id="subSelAll" onclick="selectAllSubs(this.checked)">全选</label>
+              <select id="subSort" class="ghost sel-sm" onchange="subSortChange(this.value)" aria-label="排序">
+                <option value="default">默认排序</option>
+                <option value="missing">缺集从多到少</option>
+                <option value="progress">完成度从低到高</option>
+                <option value="recent">最近运行</option>
+                <option value="name">名称</option>
+              </select>
+              <details class="more-wrap">
+                <summary class="ghost">更多 ▾</summary>
+                <div class="more-menu">
+                  <button class="ghost" onclick="toggleCatGroup(this)">分组折叠</button>
+                  <button class="ghost" onclick="exportSubs()">导出</button>
+                  <button class="ghost" onclick="importSubs(this)">导入</button>
+                  <input type="file" id="subImportFile" accept="application/json,.json" hidden onchange="importSubsFile(this)">
+                </div>
+              </details>
+            </div>
+            <div class="ta-right">
+              <button class="ghost" id="selModeBtn" onclick="toggleSelMode()">选择</button>
+            </div>
+          </div>
+          <div class="tb-row bulkbar hidden" id="subBulkbar">
+            <span class="small bulk-count" id="subBulkCount">未选择订阅</span>
+            <button class="ghost" id="batchPlanBtn" onclick="batchPlan(this)">批量预演</button>
+            <button class="act danger" onclick="batchRun(this)">批量执行</button>
+            <button class="ghost" onclick="batchEnable(this)">批量启用</button>
+            <button class="ghost" onclick="batchDisable(this)">批量停用</button>
+            <button class="ghost danger" onclick="batchDelete(this)">批量删除</button>
+          </div>
+        </div>
+        <div id="subcards" class="subgrid subcards-grid"></div>
+        <!-- display:none 必须保留为内联：js/pages/subs.js:239 直接写 table.style.display 切换，换成 .hidden 会被 !important 压住 -->
+        <div id="subtableWrap" class="table-wrap" style="display:none"><table class="sub-table"><thead><tr><th>名称</th><th>关键词</th><th>分类</th><th>计划</th><th>状态</th><th>上次运行</th><th>操作</th></tr></thead><tbody id="suball"></tbody></table></div>
+        <div id="submenu"></div>
+      </section>
+
+      <section id="search">
+        <div class="section-head"><div><p class="small">搜索 123 云盘分享 / 粘贴 123 分享或 magnet 链接解析 · 任务自动刷新</p></div></div>
+        <div class="searchbar"><input id="q" placeholder="输入片名 / 关键词" aria-label="搜索关键词" onkeydown="if(event.key==='Enter')doSearch()"><button class="act" id="searchBtn" onclick="doSearch(this)">搜索</button><button class="ghost" id="searchDirectBtn" onclick="searchDirect(this)" title="跳过 TMDB 直接搜索 123 分享">直接搜 123</button><select id="srCols" class="ghost sel-sm sel-inline" onchange="setSrCols(this.value)" aria-label="每行列数"><option value="5">5 列</option><option value="6">6 列</option><option value="7">7 列</option></select></div>
+        <div id="tmdbres" class="tmdbres"></div>
+        <div class="card mt-3">
+          <div class="searchbar m-0">
+            <input id="mq" placeholder="磁力搜索：片名 / 关键词（教父）" class="grow" aria-label="磁力搜索关键词" onkeydown="if(event.key==='Enter')searchMagnet()">
+            <button class="act" id="magnetBtn" onclick="searchMagnet(this)">搜索磁力</button>
+          </div>
+          <div class="small mt-2">磁力结果在 VPS 上用 aria2-pro 下载并直传 123 云盘；成功后自动移动到对应分类并生成 strm，不占用家庭宽带。</div>
+        </div>
+        <div id="magnetres"></div>
+        <div class="card mt-3">
+          <div class="searchbar m-0">
+            <input id="mshare" placeholder="粘贴 123 分享链接，或 magnet / ed2k 链接" class="grow" aria-label="分享链接">
+            <select id="mcat" class="grow-sm" aria-label="手动分享分类"></select>
+            <button class="ghost" id="mshareBtn" onclick="manualShare(this)">解析分享</button>
+          </div>
+          <div class="small mt-2">123 分享：预览/转存，不自动建订阅；magnet / ed2k：VPS aria2-pro 下载 → 直传 123 → 自动入库。</div>
+        </div>
+        <div id="searchres"></div>
+
+      </section>
+
+      <section id="discover">
+    <div class="card mt-4">
+      <div class="card-head"><h2>发现榜单</h2><span class="small">TMDB 实时榜单 · 一键订阅</span></div>
+      <div class="toolbar toolbar-wrap-lg">
+        <div class="chips flex-none" id="discTypes">
+          <button type="button" class="chip on" data-m="all" onclick="setDiscoverMedia('all',this)">全部</button>
+          <button type="button" class="chip" data-m="movie" onclick="setDiscoverMedia('movie',this)">电影</button>
+          <button type="button" class="chip" data-m="tv" onclick="setDiscoverMedia('tv',this)">剧集</button>
+        </div>
+        <div class="chips flex-auto" id="discTabs">
+          <button type="button" class="chip on" data-k="trending" onclick="setDiscoverKind('trending',this)">本周热门</button>
+          <button type="button" class="chip" data-k="on_the_air" onclick="setDiscoverKind('on_the_air',this)">正在播出</button>
+          <button type="button" class="chip" data-k="popular" onclick="setDiscoverKind('popular',this)">最多人看</button>
+        </div>
+        <button class="ghost" onclick="loadDiscover(true)" aria-label="刷新榜单">刷新</button>
+      </div>
+      <div id="discoverGrid" class="srgrid"></div>
+      <div id="discoverMore" class="load-more hidden"><button class="ghost" onclick="loadDiscover(true)">加载更多</button></div>
+    </div>
+      </section>
+
+      <section id="media">
+        <div class="section-head"><div><p id="mediaSub" class="small">飞牛影视媒体库 · 只读展示，数据来自本机飞牛影视</p></div></div>
+        <div class="toolbar media-toolbar">
+          <div class="chips" id="mediaModes">
+            <button type="button" class="chip on" data-mode="feiniu" onclick="setMediaMode('feiniu',this)">飞牛影视</button>
+            <button type="button" class="chip" data-mode="cloud" onclick="setMediaMode('cloud',this)">123 云盘文件</button>
+          </div>
+          <div id="feiniuTools" class="media-tools">
+            <input id="fq" placeholder="搜索飞牛影视媒体..." class="grow" aria-label="搜索飞牛影视媒体" onkeydown="if(event.key==='Enter')loadFeiniuItems()">
+            <button class="act" onclick="loadFeiniuItems()">搜索</button>
+            <button class="ghost" onclick="loadFeiniuLibs()">刷新</button>
+          </div>
+        </div>
+        <div id="feiniuView">
+          <div id="flibchips" class="chips feiniu-chips"></div>
+          <div id="fitemhead" class="toolbar"><span id="fitemtitle" class="small"></span></div>
+          <div id="fitemgrid" class="fitemgrid"></div>
+          <div id="fmore" class="load-more hidden"><button class="ghost" onclick="loadFeiniuItems(true)">加载更多</button></div>
+        </div>
+        <div id="cloudView" class="hidden">
+          <div class="card">
+            <div class="media-toolbar2">
+              <div class="toolbar media-toolbar-row">
+                <input id="cpath" value="/123云盘/EMBY" class="mono grow" aria-label="当前路径">
+                <button class="act" onclick="loadCloud()">打开</button>
+                <button class="ghost" onclick="cloudUp()">↑ 上一级</button>
+              </div>
+              <div class="toolbar media-toolbar-row">
+                <input id="cnm" placeholder="新建文件夹名" class="grow-sm" aria-label="新建文件夹名">
+                <button class="ghost" onclick="cloudMkdir()">新建</button>
+                <button class="ghost" onclick="strmRun()">触发 strm 生成</button>
+              </div>
+            </div>
+            <div class="table-wrap"><table class="media-table"><thead><tr><th>类型</th><th>名称</th><th>大小</th><th>操作</th></tr></thead><tbody id="cloudlist"></tbody></table></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="organize">
+        <div class="section-head"><div><p class="small">按 TMDB 审计 123 /EMBY：目录名、年份、分类、季集结构、重复副本与缺集；默认只读，执行前逐条预演。</p></div></div>
+        <div class="card" id="orgSummary"></div>
+        <div class="toolbar toolbar-wrap">
+          <select id="orgCat" class="w-max-160" aria-label="分类筛选" onchange="orgSetCat(this.value)">
+            <option value="">全部分类</option>
+            <option>国产剧</option><option>国漫</option><option>日番</option><option>欧美剧</option><option>日韩剧</option><option>纪录片</option><option>华语电影</option><option>外语电影</option><option>动画电影</option>
+          </select>
+          <input id="orgQ" class="grow-sm" placeholder="搜索当前名 / TMDB 名…" aria-label="搜索库条目" oninput="orgSearch(this.value)">
+          <label class="small inline-check"><input type="checkbox" id="orgOnlyIssues" checked onchange="orgSetIssues(this.checked)"> 只看问题</label>
+          <button class="act" onclick="loadOrganize(true)">扫描全库</button>
+          <a class="ghost btn-mini" href="/api/library/audit/export?format=csv" target="_blank" rel="noopener">导出 CSV</a>
+          <span id="orgJob" class="small"></span>
+        </div>
+        <div id="orgBar" class="toolbar toolbar-wrap"></div>
+        <div class="table-wrap"><table class="org-table"><thead><tr><th class="th-narrow"></th><th>当前目录</th><th>TMDB 目标</th><th>问题</th><th>完整度</th><th>操作</th></tr></thead><tbody id="orglist"></tbody></table></div>
+        <div class="card mt-4" id="orgManifests"></div>
+      </section>
+
+      <section id="tasks">
+        <div class="section-head"><div><p class="small">任务状态自动刷新；点击任意任务查看完整日志</p></div></div>
+        <div class="toolbar"><div class="chips" id="taskfilters">
+          <button type="button" class="chip on" data-s="all" onclick="setTaskFilter('all',this)">全部</button>
+          <button type="button" class="chip" data-s="running" onclick="setTaskFilter('running',this)">运行中</button>
+          <button type="button" class="chip" data-s="queued" onclick="setTaskFilter('queued',this)">排队中</button>
+          <button type="button" class="chip" data-s="fail" onclick="setTaskFilter('fail',this)">失败/异常</button>
+          <button type="button" class="chip" data-s="skip" onclick="setTaskFilter('skip',this)">跳过/无源</button>
+          <button type="button" class="chip" data-s="stopped" onclick="setTaskFilter('stopped',this)">已停止</button>
+          <button type="button" class="chip" data-s="partial" onclick="setTaskFilter('partial',this)">部分完成</button>
+          <button type="button" class="chip" data-s="done" onclick="setTaskFilter('done',this)">已完成</button>
+          <button type="button" class="chip" data-s="review" onclick="setTaskFilter('review',this)">待复核</button>
+        </div><div class="toolbar-actions"><details class="more-wrap"><summary class="ghost danger">危险操作 ▾</summary><div class="more-menu"><button class="ghost danger" onclick="stopAllTransfer(this)">停止全部转存</button></div></details></div></div>
+        <div class="card"><div id="joblist"></div></div>
+      </section>
+
+      <section id="reap">
+        <div class="section-head"><div><p class="small">本地热缓存可随时清理；云端和 strm 是备份</p></div></div>
+        <div class="card">
+          <div class="form-grid compact">
+            <label class="field"><span>最小年龄（天）</span><input id="rp_age" type="number" value="7" min="0"></label>
+            <label class="field"><span>热度保留（天，0 不限）</span><input id="rp_hot" type="number" value="0" min="0"></label>
+            <label class="field"><span>限量（GB，0 不限）</span><input id="rp_gb" type="number" value="0" min="0"></label>
+          </div>
+          <div class="notice warn">预演只统计；执行会真删本地文件，删除不可恢复。请先预演确认。</div>
+          <div class="form-actions reap-actions"><button class="ghost" onclick="reapScan()">扫描</button><button class="ghost" onclick="reapPreview()">预演清理</button></div>
+          <div class="danger-zone"><span class="small danger-label">⚠ 危险操作</span><button class="act danger" onclick="reapApply()">执行清理</button><button class="ghost danger" onclick="reapPurge()">清空回收站</button></div>
+          <div id="reapstats" class="reapstats"></div>
+          <pre id="reapout" class="mono output-box">点「扫描」查看当前本地热缓存概况。</pre>
+        </div>
+      </section>
+
+      <section id="set"><div id="setbody"></div></section>
+    </main>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<nav class="mobile-nav" id="mobileNav" aria-label="移动导航">
+  <button data-t="dash" onclick="goPage('dash')"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7"/><path d="M5 10v9h14v-9"/></svg>首页</button>
+  <button data-t="subs" onclick="goPage('subs')"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M8 3l4 3 4-3"/></svg>订阅</button>
+  <button data-t="search" onclick="goPage('search')"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>资源</button>
+  <button data-t="tasks" onclick="goPage('tasks')"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>任务</button>
+  <button data-t="more" onclick="moreMenu()"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>更多</button>
+</nav>
+<div id="undoBar" class="undo-bar hidden"></div>
+<div id="cmdk" class="cmdk hidden" onclick="if(event.target===this)closeCmdk()">
+  <div class="cmdk-box">
+    <input id="cmdkInput" class="cmdk-input" placeholder="搜索订阅 / 页面，或输入动作…" autocomplete="off" oninput="cmdkFilter(this.value)" onkeydown="cmdkKey(event)">
+    <div id="cmdkList" class="cmdk-list"></div>
+    <div class="cmdk-foot small">↑↓ 选择 · Enter 打开 · Esc 关闭 · Ctrl/⌘+K 唤出</div>
+  </div>
+</div>
+<div id="notifPanel" class="notif-panel hidden" onclick="event.stopPropagation()"></div>
+</body>
+</html>

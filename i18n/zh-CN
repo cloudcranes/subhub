@@ -1,0 +1,8 @@
+[common]
+displayName = SubHub 统一订阅
+desc = 影视统一订阅控制台：MoviePilot(PT/BT) + 网盘(搜索/转存) + CloudDrive2 + SmartStrm + 飞牛影视 一体化编排
+changelog = 1.0.0 初始版本
+
+[entry]
+title = SubHub 统一订阅
+desc = 打开影视统一订阅控制台

@@ -1,0 +1,167 @@
+/* api.js — 通用工具：API / 转义 / 格式化 / 状态 */
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const CATS = ["国漫","日番","国产剧","欧美剧","日韩剧","纪录片","演唱会","华语电影","外语电影","动画电影"];
+
+const BASE = location.pathname.startsWith('/app/') ? location.pathname.replace(/\/$/,'') : '';
+const API_TIMEOUT = 20000;
+
+function abortError(message) {
+  const e = new Error(message || '请求已取消');
+  e.name = 'AbortError';
+  return e;
+}
+
+/* 统一请求：超时、手动取消、HTTP 错误、非 JSON、空响应都给出可读错误 */
+async function api(path, opt) {
+  opt = opt || {};
+  const headers = Object.assign({'Accept':'application/json'}, opt.headers || {});
+  if (opt.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  const external = opt.signal || null;
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timeout = opt.timeout == null ? API_TIMEOUT : Number(opt.timeout);
+  const timer = timeout > 0 ? setTimeout(() => { timedOut = true; ctrl.abort(); }, timeout) : 0;
+  const abortExternal = () => ctrl.abort();
+  if (external) {
+    if (external.aborted) ctrl.abort();
+    else external.addEventListener('abort', abortExternal, {once:true});
+  }
+  const fetchOpt = Object.assign({}, opt, {headers, signal: ctrl.signal});
+  delete fetchOpt.timeout;
+  let res;
+  try {
+    res = await fetch(BASE + path, fetchOpt);
+  } catch (e) {
+    if (e && e.name === 'AbortError') {
+      if (timedOut) throw new Error('请求超时（' + Math.round(timeout / 1000) + ' 秒）');
+      throw abortError();
+    }
+    throw new Error('网络连接失败：' + e.message);
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (external) external.removeEventListener('abort', abortExternal);
+  }
+  let text;
+  try { text = await res.text(); }
+  catch (e) {
+    if (e && e.name === 'AbortError') throw abortError();
+    throw new Error('读取响应失败：' + e.message);
+  }
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch (e) {
+      throw new Error('接口返回不是 JSON（HTTP ' + res.status + '）：' + text.slice(0, 160));
+    }
+  }
+  if (!res.ok) {
+    const msg = (data && (data.error || data.message)) || ('HTTP ' + res.status);
+    throw new Error(msg);
+  }
+  return data;
+}
+
+function toast(msg, type) {
+  const t = $('#toast');
+  if (!t) return;
+  t.textContent = String(msg == null ? '' : msg);
+  t.className = 'toast show' + (type ? ' ' + type : '');
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => t.classList.remove('show'), 3200);
+}
+
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+const attr = esc;
+
+function clip(s, n) {
+  s = String(s == null ? '' : s);
+  n = n || 80;
+  return s.length > n ? s.slice(0, n) + '…' : s;
+}
+function int(v) {
+  const n = parseInt(v, 10);
+  return isFinite(n) ? n : 0;
+}
+
+const STATUS_LABEL = {
+  done:'完成', ok:'成功', uptodate:'已最新', running:'运行中', dry:'预演',
+  stopping:'停止中', stopped:'已停止', interrupted:'已中断',
+  skip:'跳过', nosource:'无可用源', no_reuse:'无 123 哈希', no_episode:'未识别集号',
+  noreuse:'无 123 哈希', noepisode:'未识别集号', partial:'部分完成',
+  fail:'失败', error:'异常', pending:'待运行', queued:'排队中', timeout:'超时'
+};
+const STATUS_CLASS = {
+  done:'b-ok', ok:'b-ok', uptodate:'b-ok', running:'b-r', dry:'b-r',
+  stopping:'b-r', stopped:'b-w', interrupted:'b-x',
+  skip:'b-r', nosource:'b-w', no_reuse:'b-w', no_episode:'b-w',
+  noreuse:'b-w', noepisode:'b-w', partial:'b-w', fail:'b-x', error:'b-x', timeout:'b-x',
+  pending:'b-r', queued:'b-r'
+};
+function normStatus(s) {
+  s = String(s == null ? '' : s).trim();
+  if (s === 'no_reuse') return 'noreuse';
+  if (s === 'no_episode') return 'noepisode';
+  return s;
+}
+function statusLabel(s) { s = normStatus(s); return STATUS_LABEL[s] || s || '未知'; }
+function statusClass(s) { return STATUS_CLASS[normStatus(s)] || ''; }
+function badge(s) {
+  s = normStatus(s);
+  return `<span class="badge ${statusClass(s)}">${esc(statusLabel(s))}</span>`;
+}
+
+function fmtSize(n) {
+  n = Number(n || 0);
+  if (n >= 1099511627776) return (n / 1099511627776).toFixed(2) + ' TB';
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return n + ' B';
+}
+function fmtTime(s) {
+  if (!s) return '—';
+  return String(s).replace('T',' ').replace(/\.\d+$/,'').slice(0,19);
+}
+function ago(s) {
+  if (!s) return '—';
+  const t = new Date(String(s).replace(' ','T')).getTime();
+  if (!isFinite(t)) return String(s);
+  const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+  if (sec < 60) return sec + ' 秒前';
+  if (sec < 3600) return Math.floor(sec / 60) + ' 分钟前';
+  if (sec < 86400) return Math.floor(sec / 3600) + ' 小时前';
+  return Math.floor(sec / 86400) + ' 天前';
+}
+
+function jobsTable(js, opts) {
+  opts = opts || {};
+  if (!js || !js.length) return '<div class="empty">暂无任务</div>';
+  return `<div class="table-wrap"><table class="jobs-table"><thead><tr><th>时间</th><th>类型</th><th>目标</th><th>状态</th><th>信息</th></tr></thead><tbody>` +
+    js.map(j => `<tr data-job="${esc(j.id)}" class="job-row" tabindex="0" role="button" onclick="openJobDetail(${Number(j.id)})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openJobDetail(${Number(j.id)});}">
+      <td class="mono nowrap" data-label="时间">${esc(fmtTime(j.ts))}</td>
+      <td data-label="类型"><span class="tag">${esc(j.kind || '')}</span></td>
+      <td class="ellipsis" data-label="目标">${esc(j.target || '')}</td>
+      <td data-label="状态">${badge(j.status)}</td>
+      <td class="small ellipsis" data-label="信息">${esc(clip(j.message, 90))}</td>
+    </tr>`).join('') + `</tbody></table></div>`;
+}
+
+function setBusy(btn, busy, text) {
+  if (!btn) return;
+  if (busy) {
+    btn._html = btn.innerHTML;
+    btn.disabled = true;
+    btn.classList.add('is-loading');
+    btn.setAttribute('aria-busy', 'true');
+    if (text) btn.textContent = text;
+  } else {
+    btn.disabled = false;
+    btn.classList.remove('is-loading');
+    btn.removeAttribute('aria-busy');
+    if (btn._html != null) btn.innerHTML = btn._html;
+  }
+}

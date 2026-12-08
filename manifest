@@ -1,0 +1,16 @@
+appname               = subhub
+version = 2.31.25
+display_name          = SubHub 统一订阅
+desc                  = 影视统一订阅控制台：MoviePilot(PT/BT) + 123 云盘(搜/转存/教父磁力 aria2 直传) + SmartStrm webhook + 飞牛影视 一体化编排
+platform              = all
+source                = thirdparty
+maintainer            = Alanmaster
+maintainer_url        = 
+distributor           = Alanmaster
+helpurl               = 
+os_min_version        = 1.2.0401
+desktop_uidir         = ui
+desktop_applaunchname = subhub.Application
+install_type          = 
+checkport             = false
+disable_authorization_path = false

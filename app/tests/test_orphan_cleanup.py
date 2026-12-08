@@ -1,0 +1,73 @@
+"""task-10 ③-2：崩溃孤儿清理 cleanup_orphan_runs() 故障注入。
+
+在临时库上构造四类行，验证清理语义：
+- 无租约停在 running（run_started_at NULL）          → 复位为 interrupted
+- 无租约停在 stopping（run_started_at NULL）        → 复位为空 ''
+- 有租约且持有进程存活（run_owner=本进程）          → 保持不动
+- 上次进程遗留的 running job                         → 置 interrupted
+"""
+import pytest
+
+
+def _new_sub(db, name):
+    return db.add_pan_sub(name, "kw_" + name, "日番", "tv", 12,
+                          None, None, None, None, "2160p", 0, 0, 0, 0, "")
+
+
+def _set(db, sid, last_status, run_started_at, run_owner):
+    with db.connx() as c:
+        c.execute("UPDATE pan_sub SET last_status=?, run_started_at=?, run_owner=? WHERE id=?",
+                  (last_status, run_started_at, run_owner, int(sid)))
+
+
+def _get(db, sid):
+    with db.connx() as c:
+        r = c.execute("SELECT last_status, run_started_at, run_owner FROM pan_sub WHERE id=?",
+                      (int(sid),)).fetchone()
+    return dict(r) if r else None
+
+
+def test_orphan_cleanup(fresh_db):
+    db = fresh_db
+    a = _new_sub(db, "a")   # 无租约 running
+    b = _new_sub(db, "b")   # 无租约 stopping
+    c = _new_sub(db, "c")   # 有租约·持有者存活
+
+    _set(db, a, "running", None, None)
+    _set(db, b, "stopping", None, None)
+    _set(db, c, "running", 1000.0, db.current_owner())  # 本进程存活
+
+    jid = db.add_job("pan_run", "tg", "running", "遗留任务")
+
+    db.cleanup_orphan_runs()
+
+    ra = _get(db, a)
+    rb = _get(db, b)
+    rc = _get(db, c)
+    assert ra["last_status"] == "interrupted", ra
+    assert rb["last_status"] == "", rb
+    # 存活租约不动
+    assert rc["last_status"] == "running", rc
+    assert rc["run_started_at"] is not None, rc
+    assert rc["run_owner"] == db.current_owner()
+
+    # job running → interrupted
+    with db.connx() as conn:
+        jr = conn.execute("SELECT status FROM job WHERE id=?", (int(jid),)).fetchone()
+    assert jr["status"] == "interrupted", dict(jr)
+
+
+def test_orphan_cleanup_dead_owner(fresh_db):
+    """run_started_at 非空但 run_owner 指向已不存在的进程 → 释放租约并置 interrupted。"""
+    db = fresh_db
+    d = _new_sub(db, "d")
+    _set(db, d, "running", 1000.0, "pid:999999:0")  # 不存在的 pid
+    db.cleanup_orphan_runs()
+    rd = _get(db, d)
+    assert rd["run_started_at"] is None, rd
+    assert rd["run_owner"] is None, rd
+    assert rd["last_status"] == "interrupted", rd
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-q"])

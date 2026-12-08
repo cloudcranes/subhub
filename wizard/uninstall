@@ -1,0 +1,18 @@
+[
+  {
+    "stepTitle": "卸载选项",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_data_action",
+        "label": "是否保留数据",
+        "helpText": "保留可保留下次安装时的配置(.env)与数据库(subhub.db)；删除将一并清除。",
+        "initValue": "keep",
+        "options": [
+          { "label": "保留数据", "value": "keep" },
+          { "label": "删除全部数据", "value": "delete" }
+        ]
+      }
+    ]
+  }
+]

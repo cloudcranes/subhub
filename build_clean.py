@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""SubHub fpk 干净打包器。
+
+问题背景：`fnpack build -d fpk` 会原样打包 `fpk/app`，把开发环境的 `.env`（真实
+token/密码）、`.pan123_token.json`、`pan123_token.json`、`access_token.txt`、
+`aliyun_token.json`、`jiaofu_cookies.json`、`subhub.db`、`app.log*`、`.pytest_cache`、
+`__pycache__`、`tests/`、`data/` 一并塞进 `subhub.fpk` 的 `app.tgz`，干净安装会
+种下开发/废弃迅雷配置并泄露密钥。
+
+本脚本把 `fpk` 复制到临时 staging 目录（源目录只读、绝不修改），按排除清单剔除
+敏感/无用文件后调用 `fnpack build`，校验产物内确实没有禁用文件，再把生成的
+`subhub.fpk` 原子替换回 `fpk/subhub.fpk`。
+
+用法：
+  python3 fpk/build_clean.py --check      # 只打印选择清单与断言，不打包
+  python3 fpk/build_clean.py              # staging 构建 + 产物校验 + 原子替换
+  python3 fpk/build_clean.py --root DIR   # 指定 fpk 目录（默认脚本所在目录）
+  python3 fpk/build_clean.py --no-verify  # 跳过产物内容校验（不推荐）
+"""
+import argparse
+import fnmatch
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+# 任意层级都整目录排除
+def _is_excluded_dir(name):
+    """目录级排除：命中 EXCLUDE_DIRS，或是 data 的派生目录（data.root.bak 这类备份）。"""
+    return name in EXCLUDE_DIRS or name == "data" or name.startswith("data.")
+
+
+EXCLUDE_DIRS = {
+    "__pycache__",
+    ".pytest_cache",
+    ".git",
+    ".idea",
+    ".vscode",
+    "tests",
+    "data",
+    "node_modules",
+}
+
+# 按 basename 匹配排除（大小写敏感）；注意只排除 ".env" 本身，
+# ".env.example" 必须保留，安装回调用它生成安全 .env。
+EXCLUDE_FILE_PATTERNS = [
+    ".env",
+    # 注意：不能只写 "*.token.json"——".pan123_token.json" 里是 "_token.json"，
+    # 不含 ".token.json" 子串，会漏网，所以统一用 "*token*.json"。
+    "*token*.json",
+    "*cookie*.json",
+    "pan123_token.json",
+    "access_token.txt",
+    "aliyun_token.json",
+    "jiaofu_cookies.json",
+    "subhub.db",
+    "*.db",
+    "*.sqlite",
+    "*.sqlite3",
+    "app.log*",
+    "*.log",
+    "*.log.lock",
+    "*.pyc",
+    "*.pyo",
+    "*.fpk",
+    "*.fpk.*",
+    "*.bak",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "id_rsa*",
+]
+
+# 打包产物中绝不允许出现的 basename 模式（校验用，比排除清单更严格）
+FORBIDDEN_IN_ARTIFACT = [
+    ".env",
+    "*token*.json",
+    "*cookie*.json",
+    "pan123_token.json",
+    "access_token.txt",
+    "aliyun_token.json",
+    "jiaofu_cookies.json",
+    "subhub.db",
+    "*.db",
+    "*.sqlite",
+    "*.sqlite3",
+    "app.log*",
+    "*.log",
+    "*.log.lock",
+    "*.pyc",
+    "*.pyo",
+]
+
+# 打包产物中绝不允许出现的目录名（任意层级）
+FORBIDDEN_DIRS_IN_ARTIFACT = {"__pycache__", ".pytest_cache", "tests", "data"}
+
+# 产物中必须存在的安全种子
+REQUIRED_IN_ARTIFACT = [".env.example"]
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_ROOT = HERE
+FPK_NAME = "subhub.fpk"
+
+
+def _rel(root, path):
+    return os.path.relpath(path, root).replace(os.sep, "/")
+
+
+def exclusion_reason(rel_path):
+    """返回排除原因；不排除则返回空串。rel_path 用 / 分隔（目录以 / 结尾）。"""
+    if rel_path.endswith("/"):
+        return "dir:" + rel_path.rstrip("/").split("/")[-1]
+    parts = rel_path.split("/")
+    for seg in parts[:-1]:
+        if _is_excluded_dir(seg):
+            return "dir:" + seg
+    base = parts[-1]
+    for pat in EXCLUDE_FILE_PATTERNS:
+        if fnmatch.fnmatch(base, pat):
+            return "file:" + pat
+    return ""
+
+
+def select_files(root):
+    """遍历 root，返回 (included, excluded)。
+
+    included: 相对路径列表（/ 分隔），已排除敏感/缓存/测试文件
+    excluded: 相对路径列表
+    不读取文件内容，不修改任何东西。
+    """
+    included, excluded = [], []
+    for dirpath, dirnames, filenames in os.walk(root):
+        for d in sorted(dirnames):
+            if _is_excluded_dir(d):
+                # 整目录剪枝，记一条目录级排除便于 --check 审计
+                excluded.append(_rel(root, os.path.join(dirpath, d)) + "/")
+        dirnames[:] = sorted(d for d in dirnames if not _is_excluded_dir(d))
+        for fn in sorted(filenames):
+            rel = _rel(root, os.path.join(dirpath, fn))
+            if exclusion_reason(rel):
+                excluded.append(rel)
+            else:
+                included.append(rel)
+    return included, excluded
+
+
+def _check_required_seed(root):
+    seed = os.path.join(root, "app", ".env.example")
+    if not os.path.isfile(seed):
+        return ["缺少安全种子 app/.env.example"]
+    return []
+
+
+def check(root):
+    """只做文件选择与断言，不打包。返回 (rc, report_dict)。"""
+    included, excluded = select_files(root)
+    problems = _check_required_seed(root)
+    leaks = [p for p in included if exclusion_reason(p)]
+    if leaks:
+        problems.append("入选清单含禁用文件: %s" % ", ".join(leaks[:10]))
+    # 关键目录/文件必须入选
+    for must in ("manifest", "app/app.py", "cmd/install_callback"):
+        if must not in included:
+            problems.append("缺少必需文件: %s" % must)
+    report = {
+        "root": root,
+        "included": included,
+        "excluded": excluded,
+        "problems": problems,
+    }
+    return (0 if not problems else 2), report
+
+
+def _print_check(report):
+    inc, exc = report["included"], report["excluded"]
+    print("[build_clean] root=%s" % report["root"])
+    print("[build_clean] 入选 %d 个文件，排除 %d 个文件" % (len(inc), len(exc)))
+    print("[build_clean] 排除清单：")
+    for rel in exc:
+        print("  - %-52s <- %s" % (rel, exclusion_reason(rel)))
+    print("[build_clean] 断言：入选清单不含任何禁用项 ... %s"
+          % ("OK" if not [p for p in inc if exclusion_reason(p)] else "FAIL"))
+    for p in report["problems"]:
+        print("[build_clean] PROBLEM: %s" % p)
+    print("[build_clean] CHECK %s" % ("OK" if not report["problems"] else "FAILED"))
+
+
+def _copy_selected(root, stage_root):
+    """按 select_files 的同一规则复制到 staging，保留权限。"""
+    os.makedirs(stage_root, exist_ok=True)
+    count = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if not _is_excluded_dir(d))
+        for fn in sorted(filenames):
+            src = os.path.join(dirpath, fn)
+            rel = _rel(root, src)
+            if exclusion_reason(rel):
+                continue
+            dst = os.path.join(stage_root, *rel.split("/"))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(src, dst)
+            count += 1
+    return count
+
+
+def _artifact_members(fp):
+    """打开 subhub.fpk（tar.gz），解出 app.tgz 并返回其成员名列表。"""
+    with tarfile.open(fp, "r:*") as outer:
+        member = None
+        for m in outer.getmembers():
+            if m.name.rstrip("/").endswith("app.tgz"):
+                member = m
+                break
+        if member is None:
+            raise RuntimeError("产物中未找到 app.tgz")
+        f = outer.extractfile(member)
+        if f is None:
+            raise RuntimeError("无法读取 app.tgz")
+        data = f.read()
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as inner:
+        return [m.name for m in inner.getmembers()]
+
+
+def verify_artifact(fp):
+    """校验产物不含密钥/数据库/日志/缓存/测试，且包含 .env.example。"""
+    names = _artifact_members(fp)
+    problems = []
+    for name in names:
+        parts = name.rstrip("/").split("/")
+        if any(seg in FORBIDDEN_DIRS_IN_ARTIFACT for seg in parts[:-1]):
+            problems.append("禁用目录: %s" % name)
+            continue
+        base = parts[-1]
+        for pat in FORBIDDEN_IN_ARTIFACT:
+            if fnmatch.fnmatch(base, pat):
+                problems.append("禁用文件: %s" % name)
+                break
+    for need in REQUIRED_IN_ARTIFACT:
+        if not any(n.rstrip("/").split("/")[-1] == need for n in names):
+            problems.append("缺少必需文件: %s" % need)
+    if problems:
+        raise RuntimeError("产物校验失败（%d 项）:\n  %s"
+                           % (len(problems), "\n  ".join(problems[:30])))
+    return len(names)
+
+
+def build(root, out=None, fnpack="fnpack", verify=True):
+    """staging 构建，源目录只读；成功后原子替换 out（默认 root/subhub.fpk）。"""
+    out = out or os.path.join(root, FPK_NAME)
+    rc, report = check(root)
+    if rc != 0:
+        _print_check(report)
+        raise RuntimeError("文件选择检查未通过，拒绝打包")
+    staging = tempfile.mkdtemp(prefix="subhub-fpk-build-")
+    try:
+        stage_root = os.path.join(staging, "fpk")
+        copied = _copy_selected(root, stage_root)
+        print("[build_clean] staging=%s 已复制 %d 个文件（源目录未修改）"
+              % (stage_root, copied))
+        # fnpack 把 subhub.fpk 写到「工作目录」而非 -d 指定目录，故 cwd 也设为 staging。
+        proc = subprocess.run([fnpack, "build", "-d", stage_root],
+                              cwd=stage_root, capture_output=True, text=True)
+        sys.stdout.write(proc.stdout or "")
+        sys.stderr.write(proc.stderr or "")
+        if proc.returncode != 0:
+            raise RuntimeError("fnpack build 失败 rc=%d" % proc.returncode)
+        built = os.path.join(stage_root, FPK_NAME)
+        if not os.path.isfile(built):
+            raise RuntimeError("fnpack 未生成 %s" % FPK_NAME)
+        if verify:
+            n = verify_artifact(built)
+            print("[build_clean] 产物校验 OK：app.tgz 共 %d 项，无 .env/token/db/log/cache/tests/data" % n)
+        tmp = out + ".tmp"
+        shutil.copy2(built, tmp)
+        os.replace(tmp, out)
+        print("[build_clean] 已原子替换 %s (%d bytes)" % (out, os.path.getsize(out)))
+        return out
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="SubHub fpk 干净打包（排除密钥/数据库/日志/缓存/测试）")
+    ap.add_argument("--check", action="store_true", help="只做文件选择与断言，不打包")
+    ap.add_argument("--root", default=DEFAULT_ROOT, help="fpk 目录（默认脚本所在目录）")
+    ap.add_argument("--out", default="", help="输出 fpk 路径（默认 <root>/subhub.fpk）")
+    ap.add_argument("--no-verify", action="store_true", help="跳过产物内容校验")
+    args = ap.parse_args(argv)
+    root = os.path.abspath(args.root)
+    if args.check:
+        rc, report = check(root)
+        _print_check(report)
+        return rc
+    try:
+        build(root, out=(os.path.abspath(args.out) if args.out else None),
+              verify=not args.no_verify)
+    except Exception as e:
+        print("[build_clean] FAILED: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

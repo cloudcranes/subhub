@@ -1,0 +1,60 @@
+#!/bin/bash
+# SubHub lifecycle: start|stop|restart|status
+APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/subhub}"
+PKGVAR="${TRIM_PKGVAR:-/vol1/@appdata/subhub}"
+LOG_FILE="${PKGVAR}/subhub.log"
+PID_FILE="${PKGVAR}/app.pid"
+
+mkdir -p "${PKGVAR}" 2>/dev/null
+if [ ! -f "${PKGVAR}/.env" ] && [ -f "${APPDEST}/.env" ]; then
+    cp -f "${APPDEST}/.env" "${PKGVAR}/.env" 2>/dev/null
+fi
+PORT="$(grep -E '^PORT=' "${PKGVAR}/.env" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '[:space:]')"
+PORT="${PORT:-8788}"
+
+PY="$(command -v python3 || echo /usr/bin/python3)"
+CMD="cd '${APPDEST}' && exec env SUBHUB_ENV='${PKGVAR}/.env' SUBHUB_DB='${PKGVAR}/subhub.db' SUBHUB_PREFIX='/app/subhub' PORT='${PORT}' '${PY}' '${APPDEST}/app.py'"
+
+log_msg() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"; }
+check_process() { kill -0 "$1" 2>/dev/null; }
+
+status() {
+    if [ -f "${PID_FILE}" ]; then
+        local pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
+        if [ -n "$pid" ] && check_process "$pid"; then return 0; else rm -f "${PID_FILE}"; fi
+    fi
+    return 1
+}
+
+start_process() {
+    if status; then return 0; fi
+    log_msg "Starting subhub ..."
+    bash -c "${CMD}" >> "${LOG_FILE}" 2>&1 &
+    printf "%s" "$!" > "${PID_FILE}"
+    sleep 1
+    if status; then log_msg "subhub started, pid=$(cat ${PID_FILE})"; else log_msg "subhub start FAILED (see log)"; fi
+    return 0
+}
+
+stop_process() {
+    log_msg "Stopping subhub ..."
+    if [ -r "${PID_FILE}" ]; then
+        local pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
+        if [ -n "$pid" ] && check_process "$pid"; then
+            kill -TERM "${pid}" >> "${LOG_FILE}" 2>&1
+            local count=0
+            while check_process "${pid}" && [ $count -lt 10 ]; do sleep 1; count=$((count + 1)); done
+            if check_process "${pid}"; then kill -KILL "${pid}"; fi
+        fi
+        rm -f "${PID_FILE}"
+    fi
+    return 0
+}
+
+case "$1" in
+    start) start_process ;;
+    stop) stop_process ;;
+    restart) stop_process; start_process ;;
+    status) if status; then exit 0; else exit 3; fi ;;
+    *) exit 1 ;;
+esac

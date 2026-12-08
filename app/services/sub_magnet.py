@@ -1,0 +1,519 @@
+"""订阅执行 · 教父磁力补集（v2.30.0，v2.31.0 增加整季包支持）。
+
+定位：网盘分享链路的**最后兜底**。只有当 123 无可用分享（完全没查到，或查到的
+分享全部不可用/无法覆盖缺失集）时，`services/transfer.py` 的 `_plan_compute` /
+`_apply_best` 才会调用本模块，用教父磁力尝试补集；不改变既有网盘候选的优先级。
+
+约束：
+- 纯搜索/编排，不做真实下载逻辑（下载交给 `services.magnet_download.run_job`）；
+- 任何异常都不向上抛，失败返回 None / 结果字典中的 errors；
+- `MAGNET_SEARCH_ENABLED=0` 时直接返回 None（与 magnet_search 一致）；
+- 网盘来源只有 123 云盘；本模块只用磁力，不接触任何其它网盘。
+
+两种磁力形态：
+1. **逐集磁力**（一个 magnet = 一集）：沿用原逻辑，按标题解析 SxxExx；
+2. **整季包**（一个 magnet 含多集，`files` 给出种子内文件清单）：按文件名逐个
+   解析集号，同一集有多个版本（.mkv/.mp4）时取体积最大的那个，生成
+   `name_map`（种子内文件名 → 规范化目标名）交给 worker 逐个重命名上传。
+"""
+import os
+import re
+
+from core import config, db, log
+from services import episodes, magnet_download, magnet_search, normalize
+
+_YEAR_TAIL_RE = re.compile(r"\s*[（(]\s*(\d{4})\s*[)）]\s*$")
+
+
+def _retry_h():
+    """同一 info_hash 的冷却窗口（小时）。0 表示不看时间，仅按台账状态判断。"""
+    try:
+        return max(0, int(config.g("MAGNET_RETRY_H", "24") or 24))
+    except Exception:
+        return 24
+
+
+def _enabled():
+    try:
+        return str(config.g("MAGNET_SEARCH_ENABLED", "1")).strip().lower() not in (
+            "0", "false", "no", "off", "")
+    except Exception:
+        return False
+
+
+def _season_no(sub):
+    try:
+        return int(sub.get("season") or 0)
+    except Exception:
+        return 0
+
+
+def _ex_pairs(existing, default_season):
+    """把 existing_episodes 的返回（(season,ep) 元组或纯 ep）统一成 (s,e) 集合。"""
+    out = set()
+    for x in existing or ():
+        try:
+            if isinstance(x, tuple) and len(x) == 2:
+                out.add((int(x[0]), int(x[1])))
+            elif isinstance(x, (int, str)):
+                out.add((int(default_season or 1), int(x)))
+        except Exception:
+            continue
+    return out
+
+
+def _item_season(title, season_no):
+    try:
+        iseason = int(normalize._parse_season(title) or 0)
+    except Exception:
+        iseason = 0
+    return iseason or int(season_no or 1)
+
+
+def _keywords(sub):
+    """按季扩展搜索词：教父的续季常以「剧名+季号」单独建条目。"""
+    kw = str(sub.get("keyword") or sub.get("name") or "").strip()
+    if len(kw) < 2:
+        return []
+    out = [kw]
+    sn = _season_no(sub)
+    if sn > 0:
+        for extra in ("%s%d" % (kw, sn), "%s 第%d季" % (kw, sn), "%s S%02d" % (kw, sn)):
+            if extra not in out:
+                out.append(extra)
+    return out
+
+
+def _show_dir(sub):
+    """定位 123 上该剧已有目录名（含年份），用于把磁力文件落进同一剧目录。
+
+    优先用已有目录（避免按磁力标题推导出「大理寺日志3 (2026)」这种新目录），
+    找不到时回退到订阅名。
+    """
+    name = str(sub.get("name") or "").strip()
+    try:
+        _fid, actual = episodes.resolve_show_dir(sub.get("category"), name)
+    except Exception:
+        actual = ""
+    if actual:
+        return actual
+    return name
+
+
+def _year_of_show_dir(show_dir):
+    m = _YEAR_TAIL_RE.search(str(show_dir or ""))
+    return m.group(1) if m else ""
+
+
+def _pack_files(it):
+    """整季包：把种子内文件清单解析成 [{name,size_bytes,ext,eps}]（只留能解析出集号的视频）。"""
+    out = []
+    for f in (it.get("files") or []):
+        if not isinstance(f, dict):
+            continue
+        nm = str(f.get("name") or "").strip()
+        if not nm:
+            continue
+        ext = os.path.splitext(nm)[1].lower()
+        if ext not in magnet_search.VIDEO_EXTS:
+            continue
+        eps = episodes.eps_from_filename(nm)
+        if not eps:
+            continue
+        out.append({"name": nm, "size_bytes": int(f.get("size_bytes") or 0),
+                    "ext": ext, "eps": eps})
+    return out
+
+
+def _target_name(sub, show_dir, season, episode, src_name):
+    """把种子内文件名规范成 `剧名 (年份) - SxxExx [清晰度].ext`。
+
+    不取单集标题：种子文件名里的「第三季 / S03E01 / 2026 / 组名」等片段经
+    `normalize._ep_title` 抽取后常得到年份或组名这类噪声，直接落进目标名。
+    """
+    ext = os.path.splitext(src_name)[1].lstrip(".").lower()
+    try:
+        quality = normalize._infer_quality(src_name) or ""
+    except Exception:
+        quality = ""
+    if not quality:
+        q = str(sub.get("quality") or "").strip()
+        quality = "" if q in ("", "auto") else q
+    show = str(sub.get("name") or "").strip()
+    try:
+        return normalize._std_name(show, season, episode, "", quality, ext,
+                                   year=_year_of_show_dir(show_dir))
+    except Exception:
+        return ""
+
+
+def _rank_single(it):
+    return (int(it.get("seeders") or 0), int(it.get("size_bytes") or 0))
+
+
+def _search_items(kw, season):
+    """搜索磁力条目；magnet_search 缓存/短超时返回空时，直接问教父一次。
+
+    live 运行时曾出现 magnet_search 进程内缓存了空结果、而教父当下已有 7 个整季包
+    的情况；这里保留原缓存优先，空结果再走直连，避免订阅因一次瞬时超时跳过整季包。
+    """
+    try:
+        res = magnet_search.search(kw, limit=50, season=season)
+        items = list((res or {}).get("items") or [])
+        if items:
+            return items
+    except Exception as e:
+        log.warn("sub_magnet.search", e, kw)
+    try:
+        from integrations import jiaofu
+        rows = jiaofu.search_magnets(kw, limit=50, season=season) or []
+    except Exception as e:
+        log.warn("sub_magnet.jiaofu", e, kw)
+        return []
+    log.warn("sub_magnet.direct", "n=%d kw=%s" % (len(rows), kw))
+    out = []
+    for x in rows:
+        mag = str(x.get("magnet") or "")
+        if not mag:
+            continue
+        out.append({
+            "title": x.get("title") or "",
+            "magnet": mag,
+            "info_hash": jiaofu._ih(mag),
+            "size_bytes": int(x.get("size_bytes") or 0),
+            "size_text": x.get("size") or "",
+            "seeders": int(x.get("seeders") or 0),
+            "files": list(x.get("files") or []),
+        })
+    return out
+
+
+def _pending_plan(sub, apply, led_skipped):
+    """台账全命中时的"已提交，等待落库"计划（不是失败，也不是无源）。"""
+    return {"ok": True, "dry": not apply, "target_name": sub.get("name"),
+            "show_dir": _show_dir(sub), "missing": [], "covered": [],
+            "missing_count": 0, "still_missing": [], "existing": [],
+            "existing_count": 0, "magnet": [], "shares": [], "shares_count": 0,
+            "ranking": [], "via": "magnet", "ledger_skipped": led_skipped,
+            "pending_ledger": True,
+            "msg": "磁力已提交过（%d 条在冷却窗口内），等待下载落库" % led_skipped}
+
+
+def plan_for_sub(sub, apply=False):
+    """只读规划：返回与 renderPlan 兼容的 dict，或 None（无结果/失败/关闭）。"""
+    if not sub or not _enabled():
+        return None
+    kws = _keywords(sub)
+    if not kws:
+        return None
+    season_no = _season_no(sub)
+    sid = int(sub.get("id") or 0)
+    retry_h = _retry_h()
+    led_skipped = 0
+    items = []
+    seen_hash = set()
+    _led_hashes = set()
+    for kw in kws:
+        for it in _search_items(kw, season_no):
+            if not isinstance(it, dict):
+                continue
+            h = str(it.get("info_hash") or "").lower()
+            if h and h in seen_hash:
+                continue
+            if h:
+                # 幂等台账：同一订阅在冷却窗口内提交过的 info_hash 不再重投，
+                # 否则 aria2 会回 "InfoHash ... is already registered"，
+                # 被当成硬失败后 fail_count 单调上升，进入永久失败循环。
+                _seen_led, _led_st = db.magnet_seen(sid, h, retry_h)
+                if _seen_led:
+                    # 多个关键词会命中同一条磁力，按 info_hash 去重计数
+                    if h not in _led_hashes:
+                        _led_hashes.add(h)
+                        led_skipped += 1
+                    continue
+                seen_hash.add(h)
+            items.append(it)
+    if not items:
+        log.warn("sub_magnet.plan", "no_items %s kws=%s led_skip=%d" % (
+            sub.get("name") or "", kws, led_skipped))
+        if led_skipped:
+            # 所有候选都被台账拦下（上一轮已提交、正在下载/等待落库）
+            return _pending_plan(sub, apply, led_skipped)
+        return None
+
+    try:
+        existing = episodes.existing_episodes(sub.get("category"), sub.get("name"))
+    except Exception as e:
+        log.warn("sub_magnet.existing", e, str(sub.get("name") or ""))
+        existing = set()
+    ex_pairs = _ex_pairs(existing, season_no)
+    log.warn("sub_magnet.plan", "items=%d existing=%d season=%d %s" % (
+        len(items), len(ex_pairs), season_no, sub.get("name") or ""))
+    show_dir = _show_dir(sub)
+
+    # (season, ep) -> {"it": 磁力条目, "file": 种子内文件名或 None}
+    best = {}
+    for it in items:
+        title = str(it.get("title") or "")
+        magnet = str(it.get("magnet") or "")
+        if not magnet:
+            continue
+        files = _pack_files(it)
+        if files:
+            for f in files:
+                for (s, e) in f["eps"]:
+                    if season_no > 0 and int(s) != season_no:
+                        continue
+                    key = (int(s), int(e))
+                    if key in ex_pairs:
+                        continue
+                    cur = best.get(key)
+                    if cur is None or f["size_bytes"] > int(cur.get("size") or 0):
+                        best[key] = {"it": it, "file": f["name"],
+                                     "size": int(f["size_bytes"] or 0)}
+            continue
+        # 逐集磁力
+        if not title:
+            continue
+        ext = ("." + title.rsplit(".", 1)[-1].lower()) if "." in title else ""
+        if ext and ext not in magnet_search.VIDEO_EXTS:
+            continue
+        if ext in magnet_search.NONVIDEO_EXTS:
+            continue
+        try:
+            ep = normalize._parse_episode(title)
+        except Exception:
+            ep = None
+        if not ep:
+            continue
+        s = _item_season(title, season_no)
+        if season_no > 0 and s != season_no:
+            continue
+        key = (int(s), int(ep))
+        if key in ex_pairs:
+            continue
+        cur = best.get(key)
+        if cur is None or _rank_single(it) > _rank_single(cur["it"]):
+            best[key] = {"it": it, "file": None, "size": int(it.get("size_bytes") or 0)}
+
+    if not best:
+        log.warn("sub_magnet.plan", "no_best items=%d existing=%d led_skip=%d %s" % (
+            len(items), len(ex_pairs), led_skipped, sub.get("name") or ""))
+        if led_skipped:
+            # 有磁力被台账拦下：说明上一轮已提交、正在下载/等待落库。
+            # 不能返回 None（会被上层当"无磁力源"记失败），改为"已提交，等待落库"。
+            return _pending_plan(sub, apply, led_skipped)
+        return None
+
+    groups = {}
+    for (s, e) in sorted(best):
+        c = best[(s, e)]
+        it = c["it"]
+        mag = str(it.get("magnet") or "")
+        g = groups.get(mag)
+        if g is None:
+            g = {"title": it.get("title") or "", "magnet": mag,
+                 "info_hash": it.get("info_hash") or "",
+                 "size_bytes": int(it.get("size_bytes") or 0),
+                 "size_text": it.get("size_text") or "",
+                 "seeders": int(it.get("seeders") or 0),
+                 "season": int(s), "episode": int(e),
+                 "episodes": [], "files": [], "pack": False}
+            groups[mag] = g
+        label = episodes._label((s, e))
+        if label not in g["episodes"]:
+            g["episodes"].append(label)
+        if c["file"]:
+            g["pack"] = True
+            g["files"].append({"src": c["file"], "label": label,
+                               "season": int(s), "episode": int(e),
+                               "size_bytes": int(c["size"] or 0),
+                               "dst": _target_name(sub, show_dir, s, e, c["file"])})
+        if not g["pack"]:
+            g["season"], g["episode"] = int(s), int(e)
+
+    magnets = list(groups.values())
+    covered = sorted({lb for g in magnets for lb in g["episodes"]},
+                     key=lambda x: (int(x[1:3]), int(x[4:6])))
+    existing_labels = sorted(episodes._label(p) for p in ex_pairs)
+    return {
+        "ok": True,
+        "dry": not apply,
+        "target_name": sub.get("name"),
+        "show_dir": show_dir,
+        "missing": covered,
+        "covered": covered,
+        "missing_count": len(covered),
+        "still_missing": [],
+        "existing": existing_labels,
+        "existing_count": len(existing_labels),
+        "magnet": magnets,
+        "shares": [],
+        "shares_count": 0,
+        "ranking": [],
+        "via": "magnet",
+        "ledger_skipped": led_skipped,
+        "msg": "磁力源 · 教父 · 可补 %d 集" % len(covered),
+    }
+
+
+def apply_for_sub(sub, job_id=None):
+    """按规划创建子任务并下载（真实下载由 magnet_download 负责）。"""
+    plan = plan_for_sub(sub, apply=True)
+    if not plan:
+        return None
+    if plan.get("pending_ledger"):
+        # 上一轮已提交、正在下载/等待落库：本轮不重复投递，交给上层置 pending 短退避。
+        return {"ok": False, "pending_magnet": True, "dry": False,
+                "target_name": sub.get("name"), "show_dir": plan.get("show_dir") or "",
+                "moved": [], "moved_count": 0,
+                "skipped_count": int(plan.get("ledger_skipped") or 0),
+                "missing_count": 0, "still_missing": [], "existing_count": 0,
+                "errors": [], "magnet": [], "via": "magnet",
+                "msg": plan.get("msg") or "磁力已提交过，等待下载落库"}
+    magnets = list(plan.get("magnet") or [])
+    try:
+        limit = max(0, int(sub.get("max_episodes_per_run") or 0))
+    except Exception:
+        limit = 0
+    if limit:
+        # 逐集磁力按集截断；整季包整体保留（截断会让包内缺集）。
+        singles = [m for m in magnets if not m.get("pack")]
+        packs = [m for m in magnets if m.get("pack")]
+        keep = []
+        for m in singles:
+            if len(keep) >= limit:
+                break
+            keep.append(m)
+        magnets = keep + packs
+
+    show_dir = plan.get("show_dir") or str(sub.get("name") or "")
+    moved = []
+    moved_labels = []
+    errors = []
+    skipped = 0
+    stopped = False
+    infra_err = 0
+    infra_msg = ""
+    sid = int(sub.get("id") or 0)
+    for m in magnets:
+        labels = list(m.get("episodes") or [])
+        title = m.get("title") or m.get("magnet") or (labels[0] if labels else "")
+        try:
+            child = db.add_job("magnet", title, "queued", "订阅磁力补集", sid=sid)
+        except Exception as e:
+            errors.append({"title": title, "error": "创建任务失败：%s" % e})
+            continue
+        _h = str(m.get("info_hash") or "").strip().lower()
+        _se = int(m.get("season") or 0)
+        _ep = int(m.get("episode") or 0)
+        if _h:
+            try:
+                db.magnet_mark(sid, _h, title, "submitted", _se, _ep, job_id=child)
+            except Exception as e:
+                log.warn("sub_magnet.ledger", e, title)
+        name_map = [{"src": f.get("src"), "dst": f.get("dst"), "label": f.get("label")}
+                    for f in (m.get("files") or [])]
+        try:
+            r = magnet_download.run_job(
+                child, m.get("magnet"), title, sub.get("category"),
+                show_dir=show_dir, season=int(m.get("season") or 0),
+                episode=int(m.get("episode") or 0),
+                name_map=name_map or None, pack=bool(m.get("pack")))
+        except Exception as e:
+            log.err("sub_magnet.run", e, title)
+            r = {"ok": False, "error": str(e)}
+        if r and r.get("stopped"):
+            try:
+                db.update_job(child, "skipped", "已取消")
+            except Exception:
+                pass
+            stopped = True
+            break
+        if r and r.get("ok"):
+            moved.append(title)
+            done = [x for x in (r.get("labels") or []) if x]
+            moved_labels.extend(done or labels)
+            if _h:
+                try:
+                    db.magnet_mark(sid, _h, title, "ok", _se, _ep, job_id=child)
+                except Exception:
+                    pass
+        elif r and r.get("infra"):
+            # 环境类失败（VPS 磁盘满/权限/网络）：不算订阅失败次数。
+            # 记台账 infra（短冷却 1h 即可重试），并中断本批后续磁力——
+            # 同一环境对后续磁力必然同样失败，继续投递只是徒增任务行。
+            infra_err += 1
+            infra_msg = str((r or {}).get("error") or "VPS 环境故障")
+            if _h:
+                try:
+                    db.magnet_mark(sid, _h, title, "infra", _se, _ep, job_id=child)
+                except Exception:
+                    pass
+            try:
+                db.update_job(child, "fail", infra_msg)
+            except Exception:
+                pass
+            break
+        elif r and r.get("skipped"):
+            # 幂等跳过（aria2 "InfoHash ... is already registered" 等）：不算失败，
+            # 不推进 fail_count，只记 skipped，避免订阅进入永久退避。
+            skipped += 1
+            if _h:
+                try:
+                    db.magnet_mark(sid, _h, title, "skipped", _se, _ep, job_id=child)
+                except Exception:
+                    pass
+            try:
+                db.update_job(child, "skipped", str((r or {}).get("error") or "已在下载队列，跳过"))
+            except Exception:
+                pass
+        else:
+            err = (r or {}).get("error") or "磁力下载失败"
+            errors.append({"title": title, "error": err})
+            if _h:
+                try:
+                    db.magnet_mark(sid, _h, title, "fail", _se, _ep, job_id=child)
+                except Exception:
+                    pass
+            try:
+                db.update_job(child, "fail", str(err))
+            except Exception:
+                pass
+
+    covered = list(plan.get("covered") or [])
+    still_missing = [x for x in covered if x not in moved_labels]
+    missing_count = int(plan.get("missing_count") or 0)
+    existing_count = int(plan.get("existing_count") or 0)
+    ok = bool(moved_labels) and not errors
+    # 全部命中幂等跳过（已在下载队列 / 冷却窗口内）：不算失败，交由上层置 pending。
+    _pending = (not moved_labels) and (not errors) and skipped > 0 and not stopped
+    msg = "磁力补集：成功 %d 集" % len(moved_labels)
+    if skipped:
+        msg += "，已在队列跳过 %d 条" % skipped
+    if errors:
+        msg += "，失败 %d 条" % len(errors)
+    if infra_err:
+        msg += "，环境故障跳过 %d 条" % infra_err
+    if stopped:
+        msg += "（已停止）"
+    return {
+        "ok": ok,
+        "pending_magnet": _pending,
+        "infra_error": bool(infra_err),
+        "infra_msg": infra_msg,
+        "partial": bool(moved_labels) and bool(errors),
+        "dry": False,
+        "target_name": sub.get("name"),
+        "show_dir": show_dir,
+        "moved": moved,
+        "moved_count": len(moved_labels),
+        "skipped_count": skipped,
+        "missing_count": missing_count,
+        "still_missing": still_missing,
+        "existing_count": existing_count,
+        "errors": errors,
+        "magnet": magnets,
+        "via": "magnet",
+        "msg": msg,
+    }

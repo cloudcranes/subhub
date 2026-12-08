@@ -1,0 +1,3 @@
+#!/bin/bash
+# Called after uninstall. Data (TRIM_PKGVAR) is handled by the wizard data action.
+exit 0

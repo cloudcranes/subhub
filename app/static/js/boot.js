@@ -1,0 +1,318 @@
+/* boot.js — hash 路由 + 导航 + 移动端侧栏 + 页面轮询 */
+const PAGE_IDS = ['dash','subs','search','discover','media','organize','tasks','reap','set'];
+let _currentPage = 'dash';
+
+function showPage(t) {
+  if (t === 'downloads') t = 'search';
+  if (!PAGE_IDS.includes(t)) t = 'dash';
+  _currentPage = t;
+  $$('nav button').forEach(x => x.classList.toggle('active', x.dataset.t === t));
+  $$('#mobileNav button').forEach(x => { const on = x.dataset.t === t; x.classList.toggle('active', on); x.setAttribute('aria-current', on ? 'page' : 'false'); });
+  $$('main section').forEach(s => s.classList.toggle('show', s.id === t));
+  const title = $('#pagetitle'), sub = $('#pagesub');
+  if (title) title.textContent = PAGETITLE[t] || '';
+  if (sub) sub.textContent = PAGESUB[t] || '';
+  document.title = (PAGETITLE[t] || 'SubHub') + ' · SubHub';
+  const fn = LOADERS[t];
+  if (fn) { try { fn(); } catch (e) { console.error(e); } }
+  const sb = $('#sidebar'); if (sb) sb.classList.remove('open');
+  window.scrollTo({top: 0, behavior: 'smooth'});
+}
+
+function moreMenu() {
+  const items = [['discover', '发现'], ['media', '媒体库'], ['organize', '库整理'], ['reap', '回收站'], ['set', '设置']];
+  openDrawer('更多功能', '<div class="more-list">' + items.map(([k, n]) =>
+    `<button class="btn-mini" style="display:block;width:100%;margin:8px 0;text-align:left;padding:10px 12px" onclick="closeDrawer();goPage('${k}')">${esc(n)}</button>`
+  ).join('') + '</div>');
+}
+
+function routeFromHash() {
+  const t = (location.hash || '').replace(/^#\/?/, '') || 'dash';
+  showPage(t);
+}
+
+document.querySelectorAll('nav button').forEach(b => {
+  b.onclick = () => { if (b.dataset.t === 'more') { if (window.moreMenu) moreMenu(); } else { goPage(b.dataset.t); } };
+});
+document.addEventListener('click', e => {
+  const sb = $('#sidebar');
+  if (sb && sb.classList.contains('open') && !e.target.closest('#sidebar') && !e.target.closest('#menuToggle')) sb.classList.remove('open');
+});
+window.addEventListener('hashchange', routeFromHash);
+
+/* 左侧栏：桌面折叠为图标轨道，移动端保持抽屉；状态记在本地 */
+const SIDE_KEY = 'subhub.sidebar.collapsed';
+const appShell = document.querySelector('.app');
+function isMobileNav() { return window.matchMedia('(max-width: 760px)').matches; }
+function syncSideToggle() {
+  const mt = $('#menuToggle');
+  if (!mt || !appShell) return;
+  const collapsed = appShell.classList.contains('side-collapsed');
+  mt.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  mt.setAttribute('aria-label', collapsed ? '展开侧边栏' : '收起侧边栏');
+  mt.title = collapsed ? '展开侧边栏' : '收起侧边栏';
+  mt.textContent = collapsed ? '»' : '☰';
+}
+function setSideCollapsed(v) {
+  if (!appShell) return;
+  appShell.classList.toggle('side-collapsed', !!v);
+  try { localStorage.setItem(SIDE_KEY, v ? '1' : '0'); } catch (e) {}
+  syncSideToggle();
+}
+try { if (localStorage.getItem(SIDE_KEY) === '1' && appShell) appShell.classList.add('side-collapsed'); } catch (e) {}
+syncSideToggle();
+document.querySelectorAll('nav button').forEach(b => {
+  const label = (b.textContent || '').trim();
+  if (label) { b.title = label; b.setAttribute('aria-label', label); }
+});
+const mt = $('#menuToggle');
+if (mt) mt.onclick = () => {
+  const sb = $('#sidebar');
+  if (!sb) return;
+  if (isMobileNav()) sb.classList.toggle('open');
+  else setSideCollapsed(!(appShell && appShell.classList.contains('side-collapsed')));
+};
+
+/* 仪表盘 15s 轮询；页面不可见时不请求。（Phase B：tasks 刷新改由运行态中枢 subhub:runtime 事件驱动，不再单独 3s 轮询） */
+setInterval(() => {
+  if (document.hidden) return;
+  if (_currentPage === 'dash') loadDash();
+}, 1000 * 15);
+
+/* 通知中心 + 桌面通知/声音 + 订阅进度轮询 */
+let NOTIF_OPEN = false, NOTIFS = [], _NOTIF_MAXID = null;
+function _notifOn() { try { return localStorage.getItem('subhub.notify') === '1'; } catch (e) { return false; } }
+function toggleDesktopNotify() {
+  if (_notifOn()) { try { localStorage.setItem('subhub.notify', '0'); } catch (e) {} toast('已关闭桌面通知'); if (NOTIF_OPEN) renderNotif(); return; }
+  if (!('Notification' in window)) { toast('此浏览器不支持桌面通知', 'err'); return; }
+  Notification.requestPermission().then(p => {
+    if (p === 'granted') { try { localStorage.setItem('subhub.notify', '1'); } catch (e) {} toast('已开启桌面通知', 'ok'); }
+    else toast('未授权桌面通知', 'err');
+    if (NOTIF_OPEN) renderNotif();
+  }).catch(() => toast('开启失败', 'err'));
+}
+function _beep() { try { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; const ctx = new C(); const o = ctx.createOscillator(), g = ctx.createGain(); o.connect(g); g.connect(ctx.destination); o.type = 'sine'; o.frequency.value = 880; g.gain.value = 0.05; o.start(); o.stop(ctx.currentTime + 0.13); } catch (e) {} }
+function _deskNotify(n) { try { if (!('Notification' in window) || Notification.permission !== 'granted') return; new Notification('SubHub · ' + ((n && n.level) || '通知'), { body: ((n && n.text) || '').slice(0, 120), tag: 'subhub' }); } catch (e) {} }
+async function loadNotif(silent) {
+  try {
+    const r = await api('/api/notifications', { timeout: 10000 });
+    NOTIFS = (r && r.items) || [];
+    const unread = (r && typeof r.unread === 'number') ? r.unread : NOTIFS.filter(x => !x.read).length;
+    _syncNotifDot(unread);
+    const maxid = NOTIFS.length ? int(NOTIFS[0].id) : 0;
+    if (_NOTIF_MAXID === null) { _NOTIF_MAXID = maxid; }
+    else if (maxid > _NOTIF_MAXID) {
+      if (_notifOn()) { const fresh = NOTIFS.filter(x => int(x.id) > _NOTIF_MAXID); if (fresh.length) { _deskNotify(fresh[0]); _beep(); } }
+      _NOTIF_MAXID = maxid;
+    }
+    if (NOTIF_OPEN) renderNotif();
+  } catch (e) {}
+}
+/* M-10：单条已读 + 按类型过滤 + 红点未读数 */
+let _NOTIF_KIND = 'all';
+function notifUnreadCount() { return NOTIFS.filter(x => !x.read).length; }
+function _syncNotifDot(n) {
+  const dot = $('#notifDot'); if (!dot) return;
+  const u = (typeof n === 'number') ? n : notifUnreadCount();
+  dot.classList.toggle('hidden', u === 0);
+  dot.setAttribute('data-count', String(u));
+  dot.title = u > 0 ? ('未读 ' + u + ' 条') : '';
+}
+async function notifReadOne(id) {
+  id = int(id);
+  NOTIFS = NOTIFS.map(x => int(x.id) === id ? Object.assign({}, x, {read: 1}) : x);
+  _syncNotifDot();
+  renderNotif();
+  // 单条已读：POST {id}；后端若暂未支持 id，则降级为全部已读（不影响前端展示）
+  try { await api('/api/notifications/read', {method: 'POST', body: JSON.stringify({id: id})}); } catch (e) {}
+}
+function notifSetKind(k) { _NOTIF_KIND = k || 'all'; renderNotif(); }
+function renderNotif() {
+  const p = $('#notifPanel'); if (!p) return;
+  const on = _notifOn();
+  const kinds = [];
+  NOTIFS.forEach(n => { const k = n.kind || '其他'; if (kinds.indexOf(k) < 0) kinds.push(k); });
+  const unread = notifUnreadCount();
+  let filterBar = '';
+  if (kinds.length > 1) {
+    const chip = (k, label) => '<button type="button" class="chip' + (_NOTIF_KIND === k ? ' on' : '') + '" data-kind="' + esc(k) + '" onclick="notifSetKind(this.dataset.kind)">' + esc(label) + '</button>';
+    filterBar = '<div class="notif-filter chips" style="padding:6px 14px 0">' + chip('all', '全部') + kinds.map(k => chip(k, k)).join('') + '</div>';
+  }
+  const head = '<div class="notif-head">通知中心 <span class="small">' + NOTIFS.length + (unread ? ' · 未读 ' + unread : '') + '</span>' +
+    '<button class="btn-mini" style="margin-left:auto" onclick="toggleDesktopNotify()" title="完成/失败时桌面通知+提示音">' + (on ? '🔔 桌面通知已开' : '🔕 开启桌面通知') + '</button></div>';
+  const list = (_NOTIF_KIND === 'all') ? NOTIFS : NOTIFS.filter(n => (n.kind || '其他') === _NOTIF_KIND);
+  if (!list.length) { p.innerHTML = head + filterBar + '<div class="empty">暂无通知</div>'; return; }
+  p.innerHTML = head + filterBar + list.map(n =>
+    '<div class="notif-item ' + esc(n.level || '') + (n.read ? '' : ' unread') + '"' + (n.read ? '' : ' onclick="notifReadOne(' + int(n.id) + ')" title="点击标记已读"') + '><span class="ni-dot"></span><div class="ni-body"><div class="ni-t">' + esc(n.text) + '</div><div class="ni-time small">' + esc(ago(n.ts)) + (n.read ? '' : ' · 未读') + '</div></div></div>'
+  ).join('');
+}
+function toggleNotif() {
+  const p = $('#notifPanel'); if (!p) return;
+  NOTIF_OPEN = !NOTIF_OPEN;
+  p.classList.toggle('hidden', !NOTIF_OPEN);
+  if (NOTIF_OPEN) {
+    // M-10：打开不再全量已读，逐条点击标记单条已读；红点反映真实未读数
+    loadNotif().then(() => renderNotif());
+  } else {
+    _NOTIF_KIND = 'all';
+  }
+}
+document.addEventListener('click', e => {
+  const p = $('#notifPanel');
+  if (p && !p.classList.contains('hidden') && !e.target.closest('#notifPanel') && !e.target.closest('#notifBell')) { p.classList.add('hidden'); NOTIF_OPEN = false; }
+});
+setInterval(() => { if (!document.hidden) loadNotif(true); }, 20000);
+loadNotif(true);
+
+
+/* 主题：浅 / 深 / 自动（跟随系统） */
+const THEME_KEY = 'subhub.theme';
+function _sysLight() { try { return window.matchMedia('(prefers-color-scheme: light)').matches; } catch (e) { return false; } }
+function themeMode() { try { var m = localStorage.getItem(THEME_KEY); return (m === 'light' || m === 'auto') ? m : 'dark'; } catch (e) { return 'dark'; } }
+function _effectiveLight(mode) { return mode === 'light' || (mode === 'auto' && _sysLight()); }
+function applyTheme(mode) {
+  if (mode !== 'light' && mode !== 'auto') mode = 'dark';
+  const light = _effectiveLight(mode);
+  document.documentElement.classList.toggle('light', light);
+  const b = $('#themeBtn');
+  const label = mode === 'auto' ? '主题：自动（跟随系统）' : (light ? '主题：浅色' : '主题：深色');
+  /* 图标由 CSS 按 data-icon 渲染 SVG（emoji 在无字体环境下会显示成豆腐块） */
+  if (b) { b.dataset.icon = mode; b.setAttribute('aria-pressed', light ? 'true' : 'false'); b.title = label + '（点击切换）'; b.setAttribute('aria-label', label); }
+}
+function toggleTheme() {
+  const order = ['dark', 'light', 'auto'];
+  const cur = themeMode();
+  const nxt = order[(order.indexOf(cur) + 1) % 3] || 'dark';
+  try { localStorage.setItem(THEME_KEY, nxt); } catch (e) {}
+  applyTheme(nxt);
+  try { toast('主题：' + ({ dark: '深色', light: '浅色', auto: '自动（跟随系统）' }[nxt])); } catch (e) {}
+}
+try { applyTheme(themeMode()); } catch (e) { applyTheme('dark'); }
+try { window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', function () { if (themeMode() === 'auto') applyTheme('auto'); }); } catch (e) {}
+
+/* 全局命令面板 ⌘K / Ctrl+K */
+let CMDK_ITEMS = [], CMDK_IDX = 0;
+function _cmdkBuild(q) {
+  q = (q || '').trim().toLowerCase();
+  const items = [];
+  const pages = (typeof PAGETITLE !== 'undefined') ? PAGETITLE : {};
+  Object.keys(pages).forEach(t => items.push({ label: pages[t] + ' · 页面', hint: '跳转', ic: '→', run: () => goPage(t) }));
+  const subs = (typeof SUBS !== 'undefined' && SUBS) ? SUBS : [];
+  subs.forEach(x => {
+    const nm = x.name || ('#' + x.id);
+    const kw = String(x.keyword || '').toLowerCase();
+    if (q && nm.toLowerCase().indexOf(q) < 0 && kw.indexOf(q) < 0) return;
+    items.push({ label: nm, hint: '订阅 · ' + (x.category || '未分类'), ic: '📺', run: () => { closeCmdk(); goPage('subs'); detailSub(int(x.id)); } });
+    items.push({ label: '预演 · ' + nm, hint: '聚合候选（不转存）', ic: '🔍', run: () => { closeCmdk(); goPage('subs'); panPlan(int(x.id)); } });
+    items.push({ label: '执行 · ' + nm, hint: '补缺转存', ic: '▶', run: () => { closeCmdk(); goPage('subs'); runSub(int(x.id)); } });
+    if (int(x.enabled) === 1) items.push({ label: '停止 · ' + nm, hint: '中断运行', ic: '⏹', run: () => { closeCmdk(); goPage('subs'); stopSub(int(x.id)); } });
+  });
+  if (q) return items.filter(it => it.label.toLowerCase().indexOf(q) >= 0 || it.hint.toLowerCase().indexOf(q) >= 0);
+  return items;
+}
+function renderCmdk() {
+  const box = $('#cmdkList'); if (!box) return;
+  if (!CMDK_ITEMS.length) { box.innerHTML = '<div class="empty small">无匹配项</div>'; return; }
+  box.innerHTML = CMDK_ITEMS.slice(0, 40).map((it, i) =>
+    '<div class="cmdk-item' + (i === CMDK_IDX ? ' on' : '') + '" onclick="cmdkRun(' + i + ')" onmouseenter="CMDK_IDX=' + i + ';renderCmdk()"><span class="ci-ic">' + it.ic + '</span><span class="ci-l">' + esc(it.label) + '</span><span class="ci-h small">' + esc(it.hint) + '</span></div>'
+  ).join('');
+}
+function cmdkFilter(v) { CMDK_ITEMS = _cmdkBuild(v); CMDK_IDX = 0; renderCmdk(); }
+function cmdkKey(e) {
+  if (e.key === 'ArrowDown') { e.preventDefault(); CMDK_IDX = Math.min(CMDK_IDX + 1, Math.min(CMDK_ITEMS.length, 40) - 1); renderCmdk(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); CMDK_IDX = Math.max(CMDK_IDX - 1, 0); renderCmdk(); }
+  else if (e.key === 'Enter') { e.preventDefault(); cmdkRun(CMDK_IDX); }
+  else if (e.key === 'Escape') { e.preventDefault(); closeCmdk(); }
+}
+function cmdkRun(i) { const it = CMDK_ITEMS[i]; if (it && it.run) it.run(); }
+function openCmdk() {
+  const el = $('#cmdk'); if (!el) return;
+  el.classList.remove('hidden');
+  const inp = $('#cmdkInput'); if (inp) { inp.value = ''; try { inp.focus(); } catch (e) {} }
+  CMDK_ITEMS = _cmdkBuild(''); CMDK_IDX = 0; renderCmdk();
+}
+function closeCmdk() { const el = $('#cmdk'); if (el) el.classList.add('hidden'); }
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); openCmdk(); }
+  else if (e.key === 'Escape' && $('#cmdk') && !$('#cmdk').classList.contains('hidden')) { closeCmdk(); }
+});
+
+routeFromHash();
+
+/* v2.19.1 电影海报背景（趋势榜单随机 fanart，localStorage 6h 缓存） */
+(function(){
+  try{
+    var KEY='subhub.fan', now=Date.now(), c=null;
+    try{ c=JSON.parse(localStorage.getItem(KEY)||'null'); }catch(e){}
+    function setFan(u){ if(u) document.documentElement.style.setProperty('--fan','url("'+u+'")'); }
+    if(c && c.url && (now-c.ts) < 6*3600*1000){ setFan(c.url); return; }
+    fetch('/api/discover?kind=trending&page=1').then(function(r){return r.json();}).then(function(d){
+      var arr=((d&&(d.results||d.items))||[]).filter(function(x){return x && x.backdrop;});
+      if(!arr.length) return;
+      var pick=arr[Math.floor(Math.random()*arr.length)].backdrop;
+      setFan(pick);
+      try{ localStorage.setItem(KEY, JSON.stringify({url:pick,ts:Date.now()})); }catch(e){}
+    }).catch(function(){});
+  }catch(e){}
+})();
+
+/* ===== P2-7 服务心跳（顶栏 pill 每 30s 拉 /api/metrics） ===== */
+function setSvcState(ok, text) {
+  const pill = document.getElementById('svcPill');
+  const dot = document.getElementById('svcDot');
+  const txt = document.getElementById('svcTxt');
+  if (pill) { pill.classList.toggle('svc-bad', !ok); pill.classList.toggle('svc-ok', !!ok); }
+  if (dot) dot.style.background = ok ? '' : '#ff5a5a';
+  if (txt) txt.textContent = text;
+  // 侧栏底部「服务运行中」同步心跳状态（空引用保护）
+  const sDot = document.getElementById('sideDot');
+  const sTxt = document.getElementById('sideTxt');
+  if (sDot) sDot.style.background = ok ? '' : '#ff5a5a';
+  if (sTxt) sTxt.textContent = ok ? '服务运行中' : '服务异常';
+}
+function fmtUptime(sec) {
+  sec = Math.floor(sec || 0);
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return d + '天' + h + '小时';
+  if (h > 0) return h + '小时' + m + '分';
+  if (m > 0) return m + '分';
+  return sec + '秒';
+}
+async function pingService() {
+  try {
+    const m = await api('/api/metrics', {timeout: 8000});
+    const up = (m && Number(m.uptime)) || 0;
+    setSvcState(true, up > 0 ? ('运行 ' + fmtUptime(up)) : '服务在线');
+  } catch (e) { setSvcState(false, '服务异常'); }
+}
+pingService();
+setInterval(() => { if (document.hidden) return; pingService(); }, 30000);
+
+/* ===== Phase B P1-3 运行态中枢：单一 1.5s 快照轮询 + 事件广播 ===== */
+function _applyRuntime(snap) {
+  window.__RUNTIME = snap || {};
+  const c = (snap && snap.counts) || {};
+  const n = (Number(c.running) || 0) + (Number(c.queued) || 0) + (Number(c.stopping) || 0);
+  const pill = document.getElementById('runPill');
+  const txt = document.getElementById('runTxt');
+  if (txt) {
+    // D-15：显示真实 running/queued/stopping 明细
+    var _parts = ['运行中 ' + (Number(c.running) || 0)];
+    if (Number(c.queued) || 0) _parts.push('排队 ' + (Number(c.queued) || 0));
+    if (Number(c.stopping) || 0) _parts.push('停止中 ' + (Number(c.stopping) || 0));
+    txt.textContent = _parts.join(' · ');
+  }
+  if (pill) pill.classList.toggle('hidden', n <= 0);
+  try { document.dispatchEvent(new CustomEvent('subhub:runtime', {detail: snap || {}})); } catch (e) {}
+}
+async function setRuntimePoll() {
+  if (document.hidden) return;
+  try {
+    const snap = await api('/api/runtime', {timeout: 4000});
+    _applyRuntime(snap);
+  } catch (e) {
+    /* 静默：单次网络抖动下次轮询自会纠正，不清空浮层 */
+  }
+}
+setRuntimePoll();
+setInterval(setRuntimePoll, 1500);

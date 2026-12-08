@@ -1,0 +1,173 @@
+"""v2.25.2：TMDB 失败不缓存 + 3 次重试 + 设置页 TMDB 字段。
+
+背景：出站 HTTPS 间歇 ``SSL_ERROR_SYSCALL``，旧实现把失败的空结果缓存 12h，
+一次抖动会毒化后续查询（live ``/api/tmdb/search?q=银魂`` 返回 0 的根因）。
+
+约定：``_get`` 成功返回 dict，失败返回 ``None``；调用方据此区分「查询失败」与
+「查询成功但无结果」，失败一律不写缓存。
+"""
+import pytest
+
+import api.settings as settingsapi
+from core import config
+from services import tmdb
+
+
+class _H:
+    """最小 handler 桩，只实现 settings api 需要的 _json。"""
+
+    def __init__(self):
+        self.code = None
+        self.obj = None
+
+    def _json(self, code, obj):
+        self.code = code
+        self.obj = obj
+
+
+class _Resp:
+    def __init__(self, code=200, payload=None, bad_json=False):
+        self.status_code = code
+        self._payload = payload
+        self._bad = bad_json
+
+    def json(self):
+        if self._bad:
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+        return self._payload
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch, tmp_path):
+    """隔离 .env（所有写入落 tmp_path）并清空进程内缓存。"""
+    monkeypatch.setenv("SUBHUB_ENV", str(tmp_path / ".env"))
+    monkeypatch.setitem(config.ENV, "TMDB_API_KEY", "unit-test-key")
+    for cache in (tmdb._SEARCH, tmdb._DETAIL, tmdb._AIR, tmdb._DISCOVER):
+        cache.clear()
+    yield
+
+
+# ────────────────────────── _get 重试语义 ──────────────────────────
+def test_get_retries_then_succeeds(monkeypatch):
+    """首次抛 SSL 类异常，第二次 200 → 返回 dict（不再把失败当空结果）。"""
+    calls = []
+
+    def fake_get(url, params=None, timeout=None):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise OSError("SSL_ERROR_SYSCALL")
+        return _Resp(200, {"results": [{"id": 1}]})
+
+    monkeypatch.setattr(tmdb.requests, "get", fake_get)
+    monkeypatch.setattr(tmdb.time, "sleep", lambda s: None)
+
+    assert tmdb._get("/search/tv", {"query": "银魂"}) == {"results": [{"id": 1}]}
+    assert len(calls) == 2
+    assert calls[0] == 8, "timeout 应放宽到 8s"
+
+
+def test_get_returns_none_after_all_failures(monkeypatch):
+    """3 次全失败 / 非 200 / JSON 解析失败 → None（不是 {}）。"""
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(1)
+        raise OSError("SSL_ERROR_SYSCALL")
+
+    monkeypatch.setattr(tmdb.requests, "get", boom)
+    monkeypatch.setattr(tmdb.time, "sleep", lambda s: None)
+    assert tmdb._get("/search/tv", {}) is None
+    assert len(calls) == 3, "应尝试 3 次"
+
+    monkeypatch.setattr(tmdb.requests, "get", lambda *a, **k: _Resp(500, {}))
+    assert tmdb._get("/search/tv", {}) is None
+
+    monkeypatch.setattr(tmdb.requests, "get", lambda *a, **k: _Resp(200, None, bad_json=True))
+    assert tmdb._get("/search/tv", {}) is None
+
+
+# ────────────────────────── 失败不写缓存 ──────────────────────────
+def test_search_candidates_does_not_cache_failure(monkeypatch):
+    monkeypatch.setattr(tmdb, "_get", lambda path, params: None)
+    assert tmdb.search_candidates("银魂") == []
+    assert ("multi", "银魂") not in tmdb._SEARCH, "失败不得写 _SEARCH"
+
+    # 紧接着的成功调用必须能拿到结果（旧实现会被 12h 空缓存挡住）
+    monkeypatch.setattr(tmdb, "_get", lambda path, params: {"results": [
+        {"id": 42, "media_type": "tv", "name": "银魂", "first_air_date": "2006-04-04"}]})
+    rows = tmdb.search_candidates("银魂")
+    assert rows and rows[0]["id"] == 42
+    assert ("multi", "银魂") in tmdb._SEARCH
+
+
+def test_search_item_does_not_cache_failure(monkeypatch):
+    monkeypatch.setattr(tmdb, "_get", lambda path, params: None)
+    assert tmdb._search_item("银魂") is None
+    assert ("tv", "银魂") not in tmdb._SEARCH, "失败不得写 _SEARCH"
+
+
+def test_details_failure_returns_empty_without_caching(monkeypatch):
+    monkeypatch.setattr(tmdb, "_disk_fresh", lambda ck, now: None)
+    monkeypatch.setattr(tmdb, "_disk_entry", lambda ck: None)
+    monkeypatch.setattr(tmdb, "_disk_val", lambda entry: None)
+    ck = ("tv", "银魂", 0, tmdb._SCHEMA)
+
+    # 1) 搜索阶段失败：返回 {}，不写 _DETAIL
+    monkeypatch.setattr(tmdb, "_search_item", lambda *a, **k: None)
+    assert tmdb.details("银魂") == {}
+    assert ck not in tmdb._DETAIL
+
+    # 2) 详情阶段失败：同样返回 {}，不写 _DETAIL
+    monkeypatch.setattr(tmdb, "_search_item", lambda *a, **k: {"id": 999, "name": "银魂"})
+    monkeypatch.setattr(tmdb, "_get", lambda path, params: None)
+    assert tmdb.details("银魂") == {}
+    assert ck not in tmdb._DETAIL
+
+
+def test_discover_failure_not_cached(monkeypatch):
+    monkeypatch.setattr(tmdb, "_get", lambda path, params: None)
+    out = tmdb.discover("trending", 1, "all")
+    assert out["results"] == []
+    assert out["total_pages"] == 0
+    assert out.get("error") == "tmdb unavailable"
+    assert ("trending", "all", 1) not in tmdb._DISCOVER, "失败不得写 _DISCOVER"
+
+
+def test_aired_count_failure_not_cached(monkeypatch):
+    monkeypatch.setattr(tmdb, "_get", lambda path, params: None)
+    ck = (999, 1, "2026-12-04")
+    assert tmdb._aired_count(999, 1, "2026-12-04") is None
+    assert ck not in tmdb._AIR, "失败不得写 _AIR"
+
+
+# ────────────────────────── 设置页 TMDB 字段 ──────────────────────────
+def test_tmdb_defaults_declared():
+    assert config._DEFAULTS["TMDB_API_KEY"] == ""
+    assert config._DEFAULTS["TMDB_API_BASE"] == "https://api.themoviedb.org/3"
+    assert settingsapi._ENV_CHECKS.get("TMDB_API_BASE") is settingsapi._chk_http_url
+
+
+def test_settings_rejects_bad_tmdb_base(monkeypatch, tmp_path):
+    monkeypatch.setenv("SUBHUB_ENV", str(tmp_path / ".env"))
+    h = _H()
+    settingsapi.handle(h, "/api/settings", "POST", {}, {"TMDB_API_BASE": "api.themoviedb.org/3"})
+    assert h.obj["ok"] is False
+    assert "http://" in h.obj["error"]
+
+
+def test_settings_saves_http_base_and_masks_key(monkeypatch, tmp_path, fresh_db):
+    monkeypatch.setenv("SUBHUB_ENV", str(tmp_path / ".env"))
+    for val in ("http://api.themoviedb.org/3", "https://api.themoviedb.org/3"):
+        h = _H()
+        settingsapi.handle(h, "/api/settings", "POST", {}, {"TMDB_API_BASE": val})
+        assert h.obj["ok"] is True, h.obj
+        assert val in (tmp_path / ".env").read_text(encoding="utf-8")
+
+    h = _H()
+    settingsapi.handle(h, "/api/settings", "POST", {}, {"TMDB_API_KEY": "abcdef123456"})
+    assert h.obj["ok"] is True, h.obj
+
+    g = _H()
+    settingsapi.handle(g, "/api/settings", "GET", {}, None)
+    assert g.obj["TMDB_API_KEY"] == "***", "GET 必须掩码 API Key"
+    assert g.obj["TMDB_API_BASE"] == "https://api.themoviedb.org/3"

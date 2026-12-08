@@ -1,0 +1,3 @@
+#!/bin/bash
+# Called before install. Nothing special required.
+exit 0

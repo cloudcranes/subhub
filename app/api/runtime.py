@@ -1,0 +1,165 @@
+"""运行态中枢 API：单一只读快照 GET /api/runtime。
+
+把分散在 boot.js 的多套轮询（2.5s /api/pan/progress、4s /api/tasks、3s loadTasks）
+收敛为一份快照，前端通过 subhub:runtime 事件广播消费。仅新增只读端点，不改既有契约；
+/api/pan/progress 端点保留兼容。
+
+D-15：counts 聚合 transfer.get_progress()（pan_run 真实运行）与 xunlei_* 活动 job
+（kind 前缀 xunlei 且 status=running），stopping 统一统计 pan_sub.last_status='stopping'
+与 job.status='stopping'；D-16：额外输出 jobs_sig（最近 job 的 id:status:stage:msg 版本签名），
+前端据此在 counts 不变但 status/message 变化时也能轻量刷新任务列表。
+"""
+
+import time
+import hashlib
+
+from core import db
+from services import transfer
+
+_XUNLEI_KIND_PREFIX = "xunlei"
+
+
+def _opt_int(v):
+    try:
+        return int(v)
+    except Exception:
+        return 0
+
+
+def _names():
+    """订阅 id → 名称映射（失败时返回空表，不影响快照）。"""
+    try:
+        return {int(s.get("id")): str(s.get("name") or "") for s in db.list_pan_subs()}
+    except Exception:
+        return {}
+
+
+def _pan_running():
+    """pan_run 真实运行数：以内存 progress 的 running 标记为准。"""
+    try:
+        prog = transfer.get_progress() or {}
+    except Exception:
+        return 0
+    return sum(1 for v in prog.values() if (v or {}).get("running"))
+
+
+def _xunlei_active():
+    """xunlei_* 活动 job 数：kind 前缀 xunlei 且 status=running。"""
+    try:
+        rows = db.list_jobs(200, status="running")
+    except Exception:
+        return 0
+    n = 0
+    for j in rows or []:
+        if str((j or {}).get("kind") or "").startswith(_XUNLEI_KIND_PREFIX):
+            n += 1
+    return n
+
+
+def _stopping_count():
+    """stopping 口径统一并按任务去重。
+
+    同一订阅停止时，pan_sub.last_status='stopping' 与其 pan_run job 的 status='stopping'
+    会指向同一 sid；以 ('sub', sid) 作为去重键，避免同一任务被双计。无 sid 的 stopping job
+    （如 pan_transfer）按 ('job', id) 单独计。"""
+    keys = set()
+    try:
+        for s in db.list_pan_subs():
+            s = s or {}
+            if str(s.get("last_status") or "").strip().lower() == "stopping":
+                keys.add(("sub", s.get("id")))
+    except Exception:
+        pass
+    try:
+        for j in db.list_jobs(200, status="stopping"):
+            j = j or {}
+            sid = j.get("sid")
+            keys.add(("sub", sid) if sid else ("job", j.get("id")))
+    except Exception:
+        pass
+    return len(keys)
+
+
+def _counts():
+    """job/progress 聚合 → {running, queued, stopping}（pending 计入 queued）。
+
+    running 取 job 计数与（pan 真实运行 + xunlei 活动）两者较大值，
+    避免 job 行未及时刷新时漏计，同时不重复叠加同一批任务。
+    """
+    try:
+        c = db.job_status_counts() or {}
+    except Exception:
+        c = {}
+    job_running = _opt_int(c.get("running"))
+    agg_running = _pan_running() + _xunlei_active()
+    running = job_running if job_running >= agg_running else agg_running
+    return {
+        "running": running,
+        "queued": _opt_int(c.get("queued")) + _opt_int(c.get("pending")),
+        "stopping": _stopping_count(),
+    }
+
+
+def _jobs_sig():
+    """最近 job 的轻量版本签名（id:status:stage:msg摘要），供前端变更检测。
+
+    message 取内容摘要（md5 前 10 位）而非长度：同长度的内容变化也能触发 D-16 刷新。
+    """
+    try:
+        rows = db.list_jobs(60)
+    except Exception:
+        return ""
+    parts = []
+    for j in rows or []:
+        j = j or {}
+        msg = str(j.get("message") or "")
+        mdig = hashlib.md5(msg.encode("utf-8", "ignore")).hexdigest()[:10] if msg else "-"
+        parts.append("%s:%s:%s:%s" % (
+            j.get("id"), j.get("status") or "", j.get("stage") or "", mdig))
+    return "|".join(parts)
+
+
+def snapshot():
+    """构造运行态快照（纯读，不抛异常）。"""
+    names = _names()
+    try:
+        prog = transfer.get_progress() or {}
+    except Exception:
+        prog = {}
+    progress = {}
+    running = []
+    for k, v in prog.items():
+        sid = _opt_int(k)
+        d = v or {}
+        rec = {
+            "phase": str(d.get("phase") or ""),
+            "moved": _opt_int(d.get("moved")),
+            "total": _opt_int(d.get("total")),
+            "msg": str(d.get("msg") or ""),
+            "running": bool(d.get("running")),
+        }
+        progress[str(sid)] = rec
+        if rec["running"]:
+            running.append({
+                "sid": sid,
+                "name": names.get(sid, ""),
+                "phase": rec["phase"],
+                "moved": rec["moved"],
+                "total": rec["total"],
+                "msg": rec["msg"],
+            })
+    return {
+        "ok": True,
+        "ts": int(time.time()),
+        "counts": _counts(),
+        "jobs_sig": _jobs_sig(),
+        "running": running,
+        "progress": progress,
+    }
+
+
+def handle(h, path, method, q, body):
+    if path == "/api/runtime" and method == "GET":
+        h._json(200, snapshot())
+        return True
+    return False
