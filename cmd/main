@@ -6,8 +6,9 @@ LOG_FILE="${PKGVAR}/subhub.log"
 PID_FILE="${PKGVAR}/app.pid"
 
 mkdir -p "${PKGVAR}" 2>/dev/null
-if [ ! -f "${PKGVAR}/.env" ] && [ -f "${APPDEST}/.env" ]; then
-    cp -f "${APPDEST}/.env" "${PKGVAR}/.env" 2>/dev/null
+# 绝不在启动时复制包内开发 .env（可能含真实密钥）；配置只能由安装回调从 .env.example 生成。
+if [ -f "${PKGVAR}/.env" ]; then
+    chmod 600 "${PKGVAR}/.env" 2>/dev/null || true
 fi
 PORT="$(grep -E '^PORT=' "${PKGVAR}/.env" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '[:space:]')"
 PORT="${PORT:-8788}"

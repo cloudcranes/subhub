@@ -70,13 +70,15 @@ def _catpath(category):
     return categories.base(category)
 
 
+class EpisodeScanError(RuntimeError):
+    """123 目录列举失败：调用方必须中止本次判缺/转存，不能当成空目录。"""
+
+
 def _list_show_dirs(category):
-    try:
-        from core import categories as _categories
-        cat_id = pan123.ensure_folder_path(config.g("EMBY_CID", "6543013"), _categories.rel(category))
-        files = pan123._list_dir(cat_id)
-    except Exception:
-        files = []
+    # 顶层分类目录列举失败必须上抛；返回空字典会被误判成「分类下没有这部剧」。
+    from core import categories as _categories
+    cat_id = pan123.ensure_folder_path(config.g("EMBY_CID", "6543013"), _categories.rel(category))
+    files = pan123._list_dir(cat_id)
     return {f.get("FileName") or "": str(f.get("FileId"))
             for f in files if int(f.get("Type") or 0) == 1}
 
@@ -236,23 +238,35 @@ def plan_season():
         return 0
 
 
-def _scan_eps_strict(folder_id):
-    """扫描目录；顶层列举失败会抛异常（用于区分「目录为空」与「请求失败」）。"""
-    fs = pan123._list_dir(folder_id)  # 顶层失败向上抛，不吞成空集
+def _scan_eps_strict(folder_id, _depth=0, _season=None, _seen=None):
+    """严格递归扫描目录；任何一层列举失败都上抛。
+
+    与宽松版 `_scan_eps` 的区别：不允许把 123 限流/网络错误吞成空目录，
+    也不只下探一层。调用方据此区分「目录真的为空」与「扫描失败」。
+    """
     eps = set()
+    if _seen is None:
+        _seen = set()
+    try:
+        fid = int(folder_id)
+    except (TypeError, ValueError):
+        fid = folder_id
+    if fid in _seen or _depth > 6:
+        return eps
+    _seen.add(fid)
+    fs = pan123._list_dir(folder_id)  # 任何一层失败都向上抛
     for f in fs:
-        if int(f.get("Type") or 0) == 1:
-            _s = normalize._season_or_none(f.get("FileName") or "")
-            s = _s if _s is not None else 1
-            try:
-                sf = pan123._list_dir(f.get("FileId"))
-            except Exception:
-                sf = []
-            for x in sf:
-                if int(x.get("Type") or 0) == 0:
-                    _add(eps, x.get("FileName"), s)
+        nm = f.get("FileName") or ""
+        try:
+            is_dir = int(f.get("Type") or 0) == 1
+        except (TypeError, ValueError):
+            is_dir = False
+        if is_dir:
+            _s = normalize._season_or_none(nm)
+            s = _s if _s is not None else (_season if _season is not None else 1)
+            eps |= _scan_eps_strict(f.get("FileId"), _depth + 1, s, _seen)
         else:
-            _add(eps, f.get("FileName"), 1)
+            _add(eps, nm, _season if _season is not None else 1)
     return eps
 
 
@@ -260,18 +274,24 @@ def existing_episodes(category, target_name):
     p, _ = resolve_show_dir(category, target_name)
     if not p:
         return set()
-    # 123 列表 API 偶发返回截断/空页：重扫一次取较大集合，
-    # 避免把整部剧误判成全缺而重复转存。
+    # 123 列表 API 偶发返回截断/空页：重扫一次取较大集合；
+    # 两次都失败时必须抛错，不能返回空集让上层误判整季缺失。
     best = set()
+    ok_any = False
+    last_err = None
     for attempt in range(2):
         try:
             ex = _scan_eps_strict(p)
-        except Exception:
+            ok_any = True
+        except Exception as e:
             ex = set()
+            last_err = e
         # 取两次扫描并集：避免首次返回被截断的非空页时按截断集合误判缺集（R-08）
         best |= ex
         if attempt == 0:
             time.sleep(0.3)
+    if not ok_any:
+        raise EpisodeScanError("123 目录扫描失败：%s" % (last_err or "未知错误"))
     eps = best
     sn = plan_season()
     if sn > 0:

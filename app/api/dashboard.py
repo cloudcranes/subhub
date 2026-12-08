@@ -94,9 +94,15 @@ def _stats():
         if _needs_attention(_s):
             todo += 1
     running = sum(1 for j in jobs if j.get("status") == "running")
-    done_today = sum(1 for j in jobs
+    # 今日统计不能受 list_jobs(200) 截断；用轻量查询覆盖当天全部任务。
+    try:
+        _today_start = time.mktime(time.strptime(today, "%Y-%m-%d"))
+        _today_jobs = db.list_jobs_light(5000, since=_today_start)
+    except Exception:
+        _today_jobs = jobs
+    done_today = sum(1 for j in _today_jobs
                      if j.get("status") in ("done", "ok") and str(j.get("ts") or "").startswith(today))
-    fail_today = sum(1 for j in jobs
+    fail_today = sum(1 for j in _today_jobs
                      if j.get("status") in ("fail", "error", "timeout")
                      and str(j.get("ts") or "").startswith(today))
     status_counts = {}

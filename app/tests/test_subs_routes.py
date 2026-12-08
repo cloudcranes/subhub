@@ -309,7 +309,7 @@ def test_import(env):
     # 走真实临时库事务；空 cron / 合法条目应 created=1, ok=True
     ret, h = _call(env, "/api/pan/subscriptions/import", "POST",
                    body={"items": [{"name": "imp1", "keyword": "kw1",
-                                    "category": "日番", "filter_expr": "质量=2160p"}]})
+                                    "category": "日番", "filter_expr": "4K"}]})
     assert ret is True and h.code == 200
     assert h.obj["ok"] is True and h.obj["created"] == 1
 

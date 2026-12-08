@@ -26,6 +26,7 @@ MANIFEST_DIR = os.path.join(_DATA_DIR, "library_manifests")
 _MAX_ITEMS = 10
 _MAX_FILES = 200
 _MAX_FILES_SINGLE = 1200  # 单条目大批量（超长剧集）上限
+_APPLY_LOCK = threading.Lock()
 
 
 def _atomic_json(path, obj):
@@ -60,6 +61,10 @@ def _now():
 
 
 def _manifest_path(mid):
+    # manifest_id 只允许时间戳 + 短 uuid；禁止路径分隔符/../ 读取任意 JSON。
+    mid = str(mid or "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", mid):
+        raise ValueError("非法 manifest_id")
     return os.path.join(MANIFEST_DIR, "%s.json" % mid)
 
 
@@ -333,8 +338,8 @@ def _merge_duplicate(entry, canonical, manifest, recorder, pan=None, reorganize_
     return {"ok": not errors, "moved": moved, "moved_meta": moved_meta, "errors": errors}
 
 
-def apply_items(item_ids, action_ids=None, dry_run=True, confirm=False, max_items=_MAX_ITEMS,
-                audit=None, pan=None, reorganize_fn=None, strm_fn=None, trigger_strm=True):
+def _apply_items_impl(item_ids, action_ids=None, dry_run=True, confirm=False, max_items=_MAX_ITEMS,
+                      audit=None, pan=None, reorganize_fn=None, strm_fn=None, trigger_strm=True):
     """执行一批审计条目。返回 preview/result；dry_run=True 时绝不写 123。"""
     ids = [str(x) for x in (item_ids or []) if str(x)]
     if not ids:
@@ -453,10 +458,30 @@ def apply_items(item_ids, action_ids=None, dry_run=True, confirm=False, max_item
             "total_items": len(selected), "total_files": total_files}
 
 
+def apply_items(item_ids, action_ids=None, dry_run=True, confirm=False, max_items=_MAX_ITEMS,
+                audit=None, pan=None, reorganize_fn=None, strm_fn=None, trigger_strm=True):
+    """串行化写操作；dry-run 不占用锁。"""
+    if dry_run:
+        return _apply_items_impl(item_ids, action_ids=action_ids, dry_run=True, confirm=confirm,
+                                 max_items=max_items, audit=audit, pan=pan,
+                                 reorganize_fn=reorganize_fn, strm_fn=strm_fn, trigger_strm=trigger_strm)
+    if not _APPLY_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "已有库整理任务在执行，请等待完成", "items": []}
+    try:
+        return _apply_items_impl(item_ids, action_ids=action_ids, dry_run=False, confirm=confirm,
+                                 max_items=max_items, audit=audit, pan=pan,
+                                 reorganize_fn=reorganize_fn, strm_fn=strm_fn, trigger_strm=trigger_strm)
+    finally:
+        _APPLY_LOCK.release()
+
+
 def rollback(manifest_id, confirm=False, pan=None):
     if not confirm:
         return {"ok": False, "error": "回滚必须 confirm=true"}
-    path = _manifest_path(manifest_id)
+    try:
+        path = _manifest_path(manifest_id)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
     man = _read_json(path, {})
     if not man:
         return {"ok": False, "error": "manifest 不存在"}
@@ -499,7 +524,7 @@ def rollback(manifest_id, confirm=False, pan=None):
                     errors.append("恢复分类异常：%s" % ex)
         except Exception as ex:
             errors.append("%s: %s" % (op.get("op"), ex))
-    man["status"] = "rolled_back" if not errors else "rollback_partial"
+    man["status"] = "rolled_back" if (not errors and not skipped) else "rollback_partial"
     man["rolled_back_at"] = _now()
     try:
         _atomic_json(path, man)

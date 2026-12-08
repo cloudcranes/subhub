@@ -246,7 +246,7 @@ def scan_category(category, resolve_fn=None):
             lst.sort(key=lambda x: (-int(x.get("size") or 0),
                                     _keep_rank(x, season, ep),
                                     str(x.get("name") or "")))
-            if len(sizes) == 1:
+            if len(sizes) == 1 and 0 not in sizes:
                 dup_same.extend(lst[1:])
             else:
                 dup_diff.extend(lst[1:])

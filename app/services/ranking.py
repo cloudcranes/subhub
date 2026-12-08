@@ -104,7 +104,8 @@ def _q(name):
 
 
 def _qs(q):
-    return _QORDER.get(q, 1)
+    # 未标分辨率不应稳定低于 720p；给中性档，让标题/做种/体积等信号决定排序。
+    return _QORDER.get(q, 3)
 
 
 def _ep_num(name):

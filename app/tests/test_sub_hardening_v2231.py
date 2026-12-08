@@ -682,7 +682,7 @@ def test_move_picks_skips_existing_episode_in_season_dir(monkeypatch):
     monkeypatch.setattr(guards, "check_space", lambda n: (True, ""))
     monkeypatch.setattr(guards, "cross_dir_dupes", lambda c, n, b: set())
     monkeypatch.setattr(E, "resolve_show_dir_multi", lambda cat, names: ("123", "某剧 (2026)"))
-    monkeypatch.setattr(E, "_scan_eps", lambda fid: {(1, 1)})
+    monkeypatch.setattr(E, "_scan_eps_strict", lambda fid: {(1, 1)})
     from services import normalize as N
     monkeypatch.setattr(N, "reorganize_show", lambda *a, **k: {"ok": True, "msg": "ok"})
     monkeypatch.setattr(T._strm, "_strm_count_for", lambda c, n: 1)

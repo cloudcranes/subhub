@@ -159,6 +159,9 @@ def _trigger_strm_best_effort(p, new_name):
 def handle(h, path, method, q, body):
     if path == "/api/cloud/list" and method == "GET":
         p = _clean((q.get("path") or [ROOT_PREFIX])[0])
+        if not (p == ROOT_PREFIX or p.startswith(ROOT_PREFIX + "/")):
+            h._json(403, {"success": False, "error": "path 超出媒体库根目录范围"})
+            return True
         try:
             items = _list_cd2(p)
             h._json(200, {"success": True, "path": p, "items": items, "via": "cd2"})
@@ -183,10 +186,22 @@ def handle(h, path, method, q, body):
         return True
 
     if path == "/api/cloud/rename" and method == "POST":
+        if _mgmt_denied(h):
+            h._json(403, {"success": False, "error": "forbidden"})
+            return True
         p, nn = body.get("path", ""), (body.get("new_name") or "").strip()
         if not p or not nn:
             h._json(400, {"error": "path 和 new_name 必填"})
             return True
+        _cleanp = _clean(p)
+        if not (_cleanp == ROOT_PREFIX or _cleanp.startswith(ROOT_PREFIX + "/")):
+            h._json(403, {"success": False, "error": "path 超出媒体库根目录范围"})
+            return True
+        if _cleanp == ROOT_PREFIX:
+            h._json(400, {"success": False, "error": "invalid path"})
+            return True
+        p = _cleanp
+        _audit(h, "cloud_rename", path=p, new_name=nn)
         # 先算完 via/ok/strm，再统一响应一次：旧实现分支内先 _json，strm 状态来不及进响应体。
         _strm_state, _via, _err, ok = "skipped", "cd2", "", False
         try:

@@ -246,7 +246,7 @@ routeFromHash();
     try{ c=JSON.parse(localStorage.getItem(KEY)||'null'); }catch(e){}
     function setFan(u){ if(u) document.documentElement.style.setProperty('--fan','url("'+u+'")'); }
     if(c && c.url && (now-c.ts) < 6*3600*1000){ setFan(c.url); return; }
-    fetch('/api/discover?kind=trending&page=1').then(function(r){return r.json();}).then(function(d){
+    fetch(BASE + '/api/discover?kind=trending&page=1').then(function(r){return r.json();}).then(function(d){
       var arr=((d&&(d.results||d.items))||[]).filter(function(x){return x && x.backdrop;});
       if(!arr.length) return;
       var pick=arr[Math.floor(Math.random()*arr.length)].backdrop;

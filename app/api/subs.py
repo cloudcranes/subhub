@@ -865,7 +865,7 @@ def _h_import(h, path, method, q, body, mg):
     # 顶层 ok 反映"零失败"——任一校验/写入出错即 ok=false，自动化不会误判成功。
     _SQL = ("INSERT INTO pan_sub(name,keyword,category,media_type,interval_hours,created,"
             "rename_regex,rename_repl,ep_template,cron,quality,max_episodes_per_run,"
-            "season,archived,tmdb_id,filter_expr) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+            "season,archived,tmdb_id,filter_expr,enabled) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
     try:
         with db.connx() as _c:
             for idx, it in enumerate(items):
@@ -905,6 +905,16 @@ def _h_import(h, path, method, q, body, mg):
                     if cron and not schedule.cron_valid(cron):
                         errors.append({"name": nm, "msg": "cron 语法无效: " + cron})
                         continue
+                    _fe = (it.get("filter_expr") or "").strip()
+                    if _fe:
+                        _ok, _err = rulesets.validate(_fe)
+                        if not _ok:
+                            errors.append({"name": nm, "msg": "filter_expr 语法错误: " + _err})
+                            continue
+                    try:
+                        _enabled = 1 if int(it.get("enabled", 1)) else 0
+                    except Exception:
+                        _enabled = 1
                     _c.execute(_SQL, (
                         nm, kw, category, it.get("media_type", "tv"),
                         interval_h, db.now(),
@@ -912,7 +922,7 @@ def _h_import(h, path, method, q, body, mg):
                         (it.get("ep_template") or None), (cron or None),
                         quality, int(it.get("max_episodes_per_run", 0) or 0),
                         season, int(it.get("archived", 0) or 0), tmdb_id,
-                        (it.get("filter_expr") or "")))
+                        _fe, _enabled))
                     existing.add(key)
                     created += 1
                 except Exception as e:

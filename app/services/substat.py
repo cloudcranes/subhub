@@ -354,14 +354,23 @@ def _describe(sub, existing_labels=None, force=False):
         # 而 TMDB 按季内 1..N 编号。若该季集号全部大于应集上限，则按排序重映射到 1..k。
         exp_nums = [b for (a, b) in expected if int(a) == want_season]
         nums = sorted(b for (a, b) in ex)
-        if exp_nums and nums and min(nums) > max(exp_nums):
+        # 只有连续编号才做绝对集号重映射；有缺口时重映射会把缺集“补”成完整。
+        if exp_nums and nums and min(nums) > max(exp_nums) and nums == list(range(nums[0], nums[-1] + 1)):
             relabel = {n: i + 1 for i, n in enumerate(nums)}
             ex = {(want_season, relabel[b]) for (a, b) in ex}
     # TMDB 把多季合并成单季（如长篇动画 1 季 85 集），库内仍按 S01-S04 存放：
     # 按全库唯一集数映射到 TMDB 的单季绝对集号，避免把 S02-S04 误判为缺集。
     if want_season == 0 and len(seasons) == 1 and len({int(a) for a, _ in ex}) > 1:
         _ordered = sorted(ex)
-        if len(_ordered) >= len(expected):
+        # 每个库内季的集号必须从 1 连续到该季实际集数；总数还必须与 TMDB 完全相等。
+        # 旧逻辑只看 len >= expected，缺一集多一集也会被伪造成 1..N 并归档。
+        _contiguous = True
+        for _sn in {int(a) for a, _ in ex}:
+            _nums = sorted(b for a, b in ex if int(a) == _sn)
+            if _nums != list(range(1, len(_nums) + 1)):
+                _contiguous = False
+                break
+        if len(_ordered) == len(expected) and _contiguous:
             _sn0 = int(seasons[0].get("season_number") or 1)
             ex = {(_sn0, i + 1) for i in range(len(expected))}
     expected_set = set(expected)

@@ -1815,13 +1815,17 @@ def _transfer_share(share_code, receive_code, category, target_name, apply=False
     """把指定 123 分享整包转存到分类目录 → 规范化重命名 → 验收 strm（123 原生）。"""
     if not apply:
         try:
-            pv = pan123.preview_share(share_code, receive_code, depth=10)
+            pv = pan123.preview_share(share_code, receive_code, depth=10, max_nodes=5000)
+            if pv.get("truncated"):
+                return {"ok": False, "msg": "123 分享预览被截断（目录过大），请缩小范围"}
             tree = (pv.get("tree") or []) if pv.get("success") else []
             files = [x.get("name") for x in tree if not x.get("isDir")]
             return {"ok": True, "dry": True, "msg": "dry-run：将转存 %d 个文件 → %s" % (len(files), category), "files": files}
         except Exception as e:
             return {"ok": False, "msg": "预览失败：" + str(e)}
-    pv = pan123.preview_share(share_code, receive_code, depth=10)
+    pv = pan123.preview_share(share_code, receive_code, depth=10, max_nodes=5000)
+    if pv.get("truncated"):
+        return {"ok": False, "msg": "123 分享预览被截断（目录过大），已中止而不是漏转"}
     if not pv.get("success") or not pv.get("tree"):
         return {"ok": False, "msg": "123 分享预览失败：" + str(pv.get("error") or "无文件")}
     tree = pv["tree"]
@@ -1860,6 +1864,15 @@ def _run_share_transfer(share_code, receive_code, category, target_name, apply, 
         db.update_job(jid, "error", str(e))
     finally:
         clear_cancel_job(int(jid))
+
+
+def _cd2_existing(tgt):
+    """列 CD2 目标目录；status 非 0 时抛错，不能返回空集合。"""
+    r = cd2.list_dir(tgt, force=True)
+    status = str(r.get("status") or "")
+    if status not in ("", "0"):
+        raise RuntimeError("CD2 列举失败 status=%s %s" % (status, r.get("errmsg") or ""))
+    return {f.get("name") for f in (r.get("files") or []) if not f.get("isDirectory")}
 
 
 def _move_picks_from_tmp(tmp_path, category, target_name, picks, apply, needed_bytes=0, share_hash="", source="cloudsaver"):
@@ -1927,13 +1940,15 @@ def _move_picks_from_tmp(tmp_path, category, target_name, picks, apply, needed_b
     # 而 ex 只取目标目录顶层名字 —— 于是「同一集再来一次」永远不命中，搬进去再规范化后
     # 就变成重复集（历史 duplicate_episode 就是这么来的）。这里按 (季,集) 实际扫描一次。
     _tgt_eps = set()
+    from services import episodes as _eps_mod
     try:
-        from services import episodes as _eps_mod
         _tid, _tnm = _eps_mod.resolve_show_dir_multi(category, [picked_name, tgt_name])
         if _tid:
-            _tgt_eps = _eps_mod._scan_eps(_tid)
-    except Exception:
-        _tgt_eps = set()
+            _tgt_eps = _eps_mod._scan_eps_strict(_tid)
+    except Exception as e:
+        return {"ok": False, "stage": "target_scan",
+                "msg": "目标剧集目录扫描失败，已中止本次转存：%s" % (e or "未知错误"),
+                "retry": True}
     moved = []; skipped = []; _mv_meta = []
     for rel in picks:
         base = rel.split("/")[-1]
@@ -2014,7 +2029,9 @@ def _selective_transfer(share_code, receive_code, category, target_name, picks, 
         return {"ok": True, "dry": True, "msg": "dry-run：选择性转存 %d 项" % len(picks)}
     if _need_default_target_name(target_name):
         target_name = _default_target_name(picks)
-    pv = pan123.preview_share(share_code, receive_code, depth=10)
+    pv = pan123.preview_share(share_code, receive_code, depth=10, max_nodes=5000)
+    if pv.get("truncated"):
+        return {"ok": False, "msg": "123 分享预览被截断（目录过大），已中止而不是漏转"}
     if not pv.get("success") or not pv.get("tree"):
         return {"ok": False, "msg": "123 分享预览失败：" + str(pv.get("error") or "无文件")}
     tree = pv["tree"]
@@ -2029,8 +2046,8 @@ def _selective_transfer(share_code, receive_code, category, target_name, picks, 
 def _preview_candidate(c, keep=False):
     """优先 123 原生 API 预览（文件夹/单文件分享均支持）；失败才回退 CloudSaver。返回 (pv, via)。"""
     try:
-        pv0 = pan123.preview_share(c["shareCode"], c.get("receiveCode", ""))
-        if pv0.get("success") and pv0.get("tree"):
+        pv0 = pan123.preview_share(c["shareCode"], c.get("receiveCode", ""), depth=10, max_nodes=5000)
+        if pv0.get("success") and pv0.get("tree") and not pv0.get("truncated"):
             return pv0, "123"
     except Exception:
         pass
@@ -2051,7 +2068,7 @@ def _preview_candidate(c, keep=False):
         except Exception:
             pass
     try:
-        pv2 = pan123.preview_share(c["shareCode"], c.get("receiveCode", ""))
+        pv2 = pan123.preview_share(c["shareCode"], c.get("receiveCode", ""), depth=10, max_nodes=5000)
     except Exception as e:
         pv2 = {"success": False, "error": str(e)}
         try:
@@ -2059,7 +2076,7 @@ def _preview_candidate(c, keep=False):
             _rk._info_fail(e)
         except Exception:
             pass
-    if pv2.get("success") and pv2.get("tree"):
+    if pv2.get("success") and pv2.get("tree") and not pv2.get("truncated"):
         return pv2, "123"
     return {"success": False, "error": (pv.get("error") or pv2.get("error") or "预览失败")}, ""
 
@@ -2180,18 +2197,15 @@ def _save_pan123_group(t, picks, category, target_name):
             tgt_id = pan123.create_folder(cat_id, picked_name)
     except Exception as e:
         return {"ok": False, "msg": "目标目录解析失败：" + str(e), "moved": [], "skipped": []}
+    # 目标目录列举失败必须中止本次转存：空集会被误判成「目标一集都没有」，
+    # 从而把整季重新转存一遍（123 限流时尤其容易发生）。
     try:
         ex = {i.get("FileName") for i in pan123._list_dir(tgt_id)}
-    except Exception:
-        ex = set()
-    # Read the actual target folder, not a similarly named folder in another
-    # category.  This is the authoritative set for skip decisions; the old
-    # ex_keys lookup could point at a stale/renamed directory and skip episodes
-    # that were still missing in this target.
-    try:
-        target_eps = episodes._scan_eps(tgt_id)
-    except Exception:
-        target_eps = set()
+        target_eps = episodes._scan_eps_strict(tgt_id)
+    except Exception as e:
+        return {"ok": False, "stage": "target_scan",
+                "msg": "目标目录扫描失败，已中止本次转存：%s" % (e or "未知错误"),
+                "moved": [], "skipped": [], "retry": True}
     _title = (_sub_keyword({"name": picked_name, "category": category}) or picked_name)
     _title = re.sub(r"\s*[（(]\s*\d{4}\s*[)）]\s*$", "", _title).strip() or _title
 

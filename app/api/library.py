@@ -56,6 +56,11 @@ def _h_audit_get(h, path, method, q, body):
 
 
 def _h_audit_import(h, path, method, q, body):
+    # text/plain 属于 CORS 简单请求，恶意页面可跨站 POST 覆盖审计缓存；
+    # 要求自定义头，浏览器必须先通过 preflight，跨站页面无法直接伪造。
+    if str((getattr(h, "headers", None) or {}).get("X-SubHub-Import") or "") != "1":
+        h._json(403, {"ok": False, "error": "缺少 X-SubHub-Import: 1"})
+        return True
     raw = b""
     if isinstance(body, dict):
         raw = body.get("_raw") or b""

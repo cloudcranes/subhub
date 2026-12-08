@@ -242,7 +242,7 @@
           <input id="orgQ" class="grow-sm" placeholder="搜索当前名 / TMDB 名…" aria-label="搜索库条目" oninput="orgSearch(this.value)">
           <label class="small inline-check"><input type="checkbox" id="orgOnlyIssues" checked onchange="orgSetIssues(this.checked)"> 只看问题</label>
           <button class="act" onclick="loadOrganize(true)">扫描全库</button>
-          <a class="ghost btn-mini" href="/api/library/audit/export?format=csv" target="_blank" rel="noopener">导出 CSV</a>
+          <a class="ghost btn-mini" href="#" onclick="orgExport(event)">导出 CSV</a>
           <span id="orgJob" class="small"></span>
         </div>
         <div id="orgBar" class="toolbar toolbar-wrap"></div>

@@ -244,8 +244,9 @@ def plan_for_sub(sub, apply=False):
     try:
         existing = episodes.existing_episodes(sub.get("category"), sub.get("name"))
     except Exception as e:
+        # 扫描失败不能当作“库内为空”，否则磁力计划会把整季重新下载。
         log.warn("sub_magnet.existing", e, str(sub.get("name") or ""))
-        existing = set()
+        return None
     ex_pairs = _ex_pairs(existing, season_no)
     log.warn("sub_magnet.plan", "items=%d existing=%d season=%d %s" % (
         len(items), len(ex_pairs), season_no, sub.get("name") or ""))

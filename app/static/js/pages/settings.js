@@ -313,7 +313,10 @@ async function copyToken() {
 async function resetToken() {
   if (!(await confirmDialog('重置访问令牌？所有已登录的局域网设备将失效，需要用新令牌重新登录；本机不受影响。', {confirmText:'重置', danger:true}))) return;
   try {
-    const r = await api('/api/settings/access_token/reset', {method: 'POST'});
+    const r = await api('/api/settings/access_token/reset', {
+      method: 'POST',
+      headers: {'X-SubHub-Token': window.__TOKEN || ''},
+    });
     if (!r || !r.ok) { toast((r && r.error) || '重置失败', 'err'); return; }
     window.__TOKEN = r.token || '';
     toast('已生成新令牌', 'ok');

@@ -126,13 +126,15 @@ def _parse_sub(raw):
             subs.append(x)
 
     low = raw.lower()
-    if "cnsub" in low or "中字" in raw or "简体" in raw or "简中" in raw or re.search(r"(?i)\bchs\b", raw):
+    # 「无中字 / 無中字 / 无字幕」不是字幕；先剔除否定短语再做子串匹配。
+    sub_raw = re.sub(r"(?:无|無|没有|沒有)\s*(?:中字|字幕|简中|繁中)", " ", raw)
+    if "cnsub" in low or "中字" in sub_raw or "简体" in sub_raw or "简中" in sub_raw or re.search(r"(?i)\bchs\b", raw):
         add("CNSUB")
-    if "中字" in raw:
+    if "中字" in sub_raw:
         add("中字")
-    if "简中" in raw:
+    if "简中" in sub_raw:
         add("简中")
-    if "繁中" in raw or "繁体" in raw or re.search(r"(?i)\bcht\b", raw):
+    if "繁中" in sub_raw or "繁体" in sub_raw or re.search(r"(?i)\bcht\b", raw):
         add("繁中")
     if "特效" in raw:
         add("特效")

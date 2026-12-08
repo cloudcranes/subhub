@@ -37,6 +37,11 @@ def handle(h, path, method, q, body):
     if not path.startswith("/api/cd2/"):
         return False
     action = path[len("/api/cd2/"):]
+    _WRITE_ACTIONS = {
+        "backup/enable", "backup/restart", "offline/add", "offline/remove",
+        "offline/clear", "offline/restart", "file/copy", "file/rename",
+        "file/delete-permanent",
+    }
 
     def g(k, d=""):
         return (q.get(k, [d])[0])
@@ -51,6 +56,11 @@ def handle(h, path, method, q, body):
         return g(k, "1" if d else "0").lower() in ("1", "true", "yes", "on")
 
     try:
+        if action in _WRITE_ACTIONS and method == "POST":
+            if _mgmt_denied(h):
+                h._json(403, {"ok": False, "error": "forbidden"})
+                return True
+            _audit(h, "cd2_" + action.replace("/", "_"))
         if action == "system":
             h._json(200, {"info": cd2.get_system_info(),
                           "mounts": cd2.get_mount_points().get("mounts", []),

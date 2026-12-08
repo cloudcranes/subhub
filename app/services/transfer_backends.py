@@ -264,16 +264,15 @@ def _copy_xl_group(t, picks, category, target_name):
         _T.cd2.create_folder(catpath, picked_name)
         tgt = catpath + "/" + picked_name
     try:
-        ex = {f.get("name") for f in (_T.cd2.list_dir(tgt, force=True).get("files") or []) if not f.get("isDirectory")}
-    except Exception:
-        ex = set()
+        ex = _T._cd2_existing(tgt)
+        from services import episodes as _eps
+        ex_keys = _eps.existing_fast(category, picked_name, names=[picked_name], file_names=ex)
+    except Exception as e:
+        return {"ok": False, "stage": "target_scan", "retry": True,
+                "msg": "目标目录扫描失败，已中止本次转存：%s" % (e or "未知错误"),
+                "moved": [], "skipped": []}
     bases = [p.split("/")[-1] for p in picks]
     other = _T.guards.cross_dir_dupes(category, picked_name, bases)
-    from services import episodes as _eps
-    try:
-        ex_keys = _eps.existing_fast(category, picked_name, names=[picked_name], file_names=ex)
-    except Exception:
-        ex_keys = set()
     todo, skipped = _T._copy_scan_existing(picks, items, picked_name, ex, ex_keys, other, "fullPath")
     moved = []
     _strm_failed = []
@@ -519,15 +518,14 @@ def _copy_ali_group(t, picks, category, target_name):
         return early
     picked_name, tgt = _T._ali_find_target(cat, target_name)
     try:
-        ex = {f.get("name") for f in (_T.cd2.list_dir(tgt, force=True).get("files") or []) if not f.get("isDirectory")}
-    except Exception:
-        ex = set()
+        ex = _T._cd2_existing(tgt)
+        ex_keys = _eps.existing_fast(category, picked_name, names=[picked_name], file_names=ex)
+    except Exception as e:
+        return {"ok": False, "stage": "target_scan", "retry": True,
+                "msg": "目标目录扫描失败，已中止本次转存：%s" % (e or "未知错误"),
+                "moved": [], "skipped": []}
     bases = [p.split("/")[-1] for p in picks]
     other = _T.guards.cross_dir_dupes(category, picked_name, bases)
-    try:
-        ex_keys = _eps.existing_fast(category, picked_name, names=[picked_name], file_names=ex)
-    except Exception:
-        ex_keys = set()
     todo, skipped = _T._copy_scan_existing(picks, items, picked_name, ex, ex_keys, other, "fileId")
     moved = []
     _strm_failed = []
@@ -916,9 +914,11 @@ def _copy_quark_group(t, picks, category, target_name):
     picked_name, folder_id = _T._quark_find_target(cat, target_name)
     try:
         existing = {f.get("FileName") for f in (_T.pan123._list_dir(folder_id) or []) if int(f.get("Type") or 0) == 0}
-    except Exception:
-        existing = set()
-    ex = episodes.existing_fast(cat, target_name, names=[target_name], file_names=existing)
+        ex = episodes.existing_fast(cat, target_name, names=[target_name], file_names=existing)
+    except Exception as e:
+        return {"ok": False, "stage": "target_scan", "retry": True,
+                "msg": "目标目录扫描失败，已中止本次转存：%s" % (e or "未知错误"),
+                "moved": [], "skipped": []}
     todo = []
     for rel in picks:
         node = items.get(rel)

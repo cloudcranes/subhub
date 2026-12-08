@@ -56,13 +56,19 @@ def score_candidate(cand, sub, existing_eps=None, opts=None):
     sub = sub if isinstance(sub, dict) else {}
     mi = metainfo.parse(cand)
 
-    # 目标清晰度：sub.quality 优先，其次 opts.target_pix，默认 2160p
-    target = _norm_pix(sub.get("quality")) or _norm_pix(opts.get("target_pix")) or "2160p"
-    target_rank = _PIX_RANK.get(target, 4)
+    # 目标清晰度：sub.quality 优先，其次 opts.target_pix，默认 2160p。
+    # quality="auto" 表示不设硬门槛，不能落回 2160p 把 1080p 整批剔除。
+    _qraw = str(sub.get("quality") or "").strip().lower()
+    _auto_pix = _qraw in ("auto", "any", "all")
+    target = _norm_pix(sub.get("quality")) or _norm_pix(opts.get("target_pix")) or ("" if _auto_pix else "2160p")
+    target_rank = _PIX_RANK.get(target, 0) if target else 0
 
     cand_pix = mi.get("pix") or "unknown"
     pix_known = cand_pix != "unknown"
-    if not pix_known:
+    if target_rank <= 0:
+        pix_ok = True
+        pix_comp = 1.0
+    elif not pix_known:
         pix_ok = False
         pix_comp = 0.5  # 未知清晰度视为部分命中
     else:

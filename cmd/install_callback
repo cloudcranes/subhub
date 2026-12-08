@@ -33,6 +33,8 @@ if [ -f "${APPDEST}/requirements.txt" ]; then
         "${VENV}/bin/python" -m pip install --disable-pip-version-check -r "${APPDEST}/requirements.txt" >>"${PKGVAR}/install.log" 2>&1 || true
     fi
 fi
+# 服务以 subhub 运行，数据目录必须归其所有
+chown -R subhub:subhub "${PKGVAR}" 2>/dev/null || true
 # 尝试启动（fnOS 安装完成后通常也会调用 main start，这里不强制失败）
 "${APPDEST}/cmd/main" start >/dev/null 2>&1 || true
 

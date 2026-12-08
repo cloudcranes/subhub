@@ -1,6 +1,12 @@
 /* organize.js — 123 /EMBY 库级 TMDB 审计与整理 */
 const ORG = { audit: null, cat: '', q: '', onlyIssues: true, sel: new Set(), job: 0, timer: 0 };
 
+function orgExport(e) {
+  if (e) e.preventDefault();
+  const u = (typeof BASE !== 'undefined' ? BASE : '') + '/api/library/audit/export?format=csv';
+  window.open(u, '_blank', 'noopener');
+}
+
 function orgIssueLabel(x) {
   const map = {
     no_year: '缺年份', name_mismatch: '目录名不符', wrong_category: '分类错误',
