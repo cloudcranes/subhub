@@ -65,7 +65,7 @@ function orgRenderRows() {
       <td>${m.status === 'matched' ? `<div>${esc(m.target_name || '')}</div><div class="small">${esc(m.media_type || '')} · TMDB ${esc(m.tmdb_id || '')}${m.year ? ' · ' + esc(m.year) : ''}</div>` : orgStatusBadge(m.status)}</td>
       <td>${issues || '<span class="small">—</span>'}</td>
       <td>${m.status === 'matched' && c.expected ? `${Number(c.existing || 0)}/${Number(c.expected || 0)}${Number(c.missing || 0) ? ` <span class="badge warn">缺 ${Number(c.missing)}</span>` : ''}` : '<span class="small">—</span>'}</td>
-      <td><button class="btn-mini" onclick="orgDetail('${attr(x.id)}')">详情</button></td>
+      <td><button class="btn-mini" onclick="orgDetail('${attrJS(x.id)}')">详情</button></td>
     </tr>`;
   }).join('');
   tb.querySelectorAll('.orgck').forEach(ck => ck.addEventListener('change', () => {
@@ -200,7 +200,7 @@ function orgDetail(id) {
   const c = x.completion || {};
   const cands = (x.candidates || []).map(k => `<div class="small" style="padding:6px 0;border-bottom:1px solid var(--line)">
     ${esc(k.title || '')} ${k.year ? '(' + esc(k.year) + ')' : ''} · ${esc(k.media_type || '')} · TMDB ${esc(k.id || '')}
-    <button class="btn-mini" onclick="orgOverride('${attr(x.id)}','${attr(k.id)}','${attr(k.media_type || 'tv')}','${attr(k.title || '')}')">采用</button>
+    <button class="btn-mini" onclick="orgOverride('${attrJS(x.id)}','${attrJS(k.id)}','${attrJS(k.media_type || 'tv')}','${attrJS(k.title || '')}')">采用</button>
   </div>`).join('');
   const actions = (x.actions || []).map(a => `<div class="small">• ${esc(a.label || a.type)}</div>`).join('') || '<div class="small">无自动动作</div>';
   openDrawer('库整理 · ' + (x.current_name || ''), `
@@ -237,7 +237,7 @@ async function loadOrgManifests() {
       (rows.length ? `<div class="table-wrap"><table><thead><tr><th>manifest</th><th>时间</th><th>状态</th><th>条目</th><th>操作</th></tr></thead><tbody>${rows.map(x => `<tr>
         <td class="mono small">${esc(x.id)}</td><td class="small">${esc(x.created_at || '')}</td>
         <td>${esc(x.status || '')}</td><td>${Number(x.items || 0)}</td>
-        <td><button class="btn-mini" onclick="orgRollback('${attr(x.id)}')">回滚</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">还没有执行记录</div>');
+        <td><button class="btn-mini" onclick="orgRollback('${attrJS(x.id)}')">回滚</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">还没有执行记录</div>');
   } catch (e) { el.innerHTML = `<div class="small">执行记录加载失败：${esc(e.message)}</div>`; }
 }
 

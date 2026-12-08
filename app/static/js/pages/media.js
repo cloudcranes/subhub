@@ -136,7 +136,7 @@ function feiniuCard(x, i) {
   const name = feiniuName(x);
   const initial = esc(name.slice(0, 1));
   const img = x.poster ? `<img src="${esc(x.poster)}" alt="${esc(name)}" loading="lazy" onerror="this.remove()">` : '';
-  return `<button class="fitem" onclick="openFeiniuItem('${esc(x.guid)}')">
+  return `<button class="fitem" onclick="openFeiniuItem('${attrJS(x.guid)}')">
     <div class="fposter"><span class="fph">${initial}</span>${img}</div>
     <div class="fname">${esc(name)}</div>
     <div class="fmeta">${esc(x.kind || '')}${x.year ? ' · ' + esc(x.year) : ''}${x.type === 'TV' && x.number_of_seasons ? ' · ' + x.number_of_seasons + ' 季' : ''}${x.type === 'TV' && int(x.number_of_episodes) ? ' · ' + int(x.number_of_episodes) + ' 集' : ''}</div>

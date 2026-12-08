@@ -13,6 +13,10 @@ PORT="$(grep -E '^PORT=' "${PKGVAR}/.env" 2>/dev/null | tail -1 | cut -d= -f2 | 
 PORT="${PORT:-8788}"
 
 PY="$(command -v python3 || echo /usr/bin/python3)"
+# 优先使用安装时创建的 venv，避免 fnOS 系统 Python 升级/缺包导致启动失败。
+if [ -x "${PKGVAR}/venv/bin/python" ]; then
+    PY="${PKGVAR}/venv/bin/python"
+fi
 CMD="cd '${APPDEST}' && exec env SUBHUB_ENV='${PKGVAR}/.env' SUBHUB_DB='${PKGVAR}/subhub.db' SUBHUB_PREFIX='/app/subhub' PORT='${PORT}' '${PY}' '${APPDEST}/app.py'"
 
 log_msg() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"; }

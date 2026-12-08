@@ -35,18 +35,18 @@ def test_auth_toggle_on_off(monkeypatch, tmp_path):
     try:
         h = _H()
         assert settingsmod.handle(h, "/api/settings/auth", "GET", {}, {}) is True
-        assert h.out["required"] is False
-
-        h = _H()
-        assert settingsmod.handle(h, "/api/settings/auth", "POST", {}, {"enabled": True}) is True
-        assert h.out["ok"] is True and h.out["required"] is True
-        assert "SUBHUB_REQUIRE_AUTH=1" in open(envf, encoding="utf-8").read()
-        assert config.g("SUBHUB_REQUIRE_AUTH", "0") == "1"
+        assert h.out["required"] is True
 
         h = _H()
         assert settingsmod.handle(h, "/api/settings/auth", "POST", {}, {"enabled": False}) is True
-        assert h.out["required"] is False
+        assert h.out["ok"] is True and h.out["required"] is False
         assert "SUBHUB_REQUIRE_AUTH=0" in open(envf, encoding="utf-8").read()
+        assert config.g("SUBHUB_REQUIRE_AUTH", "1") == "0"
+
+        h = _H()
+        assert settingsmod.handle(h, "/api/settings/auth", "POST", {}, {"enabled": True}) is True
+        assert h.out["required"] is True
+        assert "SUBHUB_REQUIRE_AUTH=1" in open(envf, encoding="utf-8").read()
     finally:
         os.environ.pop("SUBHUB_REQUIRE_AUTH", None)
 

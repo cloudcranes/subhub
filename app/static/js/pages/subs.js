@@ -255,7 +255,17 @@ function renderSubs() {
     $('#suball').innerHTML = list.length ? renderSubRows(list) : '<tr><td colspan="7" class="small">没有匹配的订阅</td></tr>';
   }
 }
-function attrJS(s) { return esc(String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;')); }
+function attrJS(s) {
+  // 用于 onclick="fn('...')" 这类 JS 字符串参数：先做 JS 转义，再做 HTML 属性转义。
+  // 不能直接用 esc/attr：HTML 解析器会把 &#39; 解码回 '，从而破坏 JS 字符串。
+  return esc(String(s == null ? '' : s)
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029'));
+}
 
 function closeSubMenu() {
   const el = $('#submenu');

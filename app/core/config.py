@@ -28,6 +28,8 @@ _DEFAULTS = {
     # 需显式置 1 才允许 magnet_download 在 qbt 失败后回退。
     # D-10：123 原生离线（PAN123_OFFLINE_*）已停用且不恢复，相关键与模块一并删除。
     "CD2_OFFLINE_ENABLED": "0",
+    # CD2 gRPC-web 走 HTTPS 时默认校验证书；自签证书环境可显式设 0。
+    "CD2_VERIFY_TLS": "1",
     # R2：VPS qBittorrent 链路默认关闭；外连凭据（主机/用户/私钥）不再内置，
     # 必须由部署方在 .env 里显式提供，缺失时 services.qbt_vps 抛清晰 RuntimeError。
     "QBT_VPS_ENABLED": "0",
@@ -78,6 +80,9 @@ _DEFAULTS = {
     "SUBHUB_SOCK_TIMEOUT": "30",
     # 监听地址：默认仍只绑回环；需要局域网访问时可在设置页改为 0.0.0.0（改后需重启应用）。
     "SUBHUB_BIND": "127.0.0.1",
+    # 安全默认：除本机回环/unix 外，访问 /api/* 需要访问令牌。
+    # 旧安装没有 .env 时也 fail-closed，不再依赖 .env.example 才开启。
+    "SUBHUB_REQUIRE_AUTH": "1",
     # 显式信任局域网写操作（默认关闭）：仅放开非管理面业务写（如订阅执行/停止），
     # /api/settings、/api/reap、/api/cloud 等管理/破坏性路径仍要求回环或令牌。
     "SUBHUB_TRUST_LAN_WRITES": "0",

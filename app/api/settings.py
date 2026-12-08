@@ -329,7 +329,7 @@ def handle(h, path, method, q, body):
         from core import accesstoken
         tok = accesstoken.get_token()
         masked = ("*" * max(0, len(tok) - 4) + tok[-4:]) if tok else ""
-        _req = str(config.g("SUBHUB_REQUIRE_AUTH", "0")).strip().lower() in ("1", "true", "yes", "on")
+        _req = str(config.g("SUBHUB_REQUIRE_AUTH", "1")).strip().lower() in ("1", "true", "yes", "on")
         h._json(200, {"ok": True, "token": tok, "masked": masked, "required": _req,
                       "source": "env" if accesstoken.env_locked() else "file"})
         return True
@@ -397,7 +397,7 @@ def handle(h, path, method, q, body):
         if not _is_local(h):
             h._json(403, {"ok": False, "error": "local only"})
             return True
-        _req = str(config.g("SUBHUB_REQUIRE_AUTH", "0")).strip().lower() in ("1", "true", "yes", "on")
+        _req = str(config.g("SUBHUB_REQUIRE_AUTH", "1")).strip().lower() in ("1", "true", "yes", "on")
         h._json(200, {"ok": True, "required": _req})
         return True
     if path == "/api/settings/auth" and method == "POST":
@@ -418,7 +418,7 @@ def handle(h, path, method, q, body):
             db.add_job("auth_toggle", envfile, "done", "require_auth=%s" % _val)
         except Exception:
             pass
-        _req = str(config.g("SUBHUB_REQUIRE_AUTH", "0")).strip().lower() in ("1", "true", "yes", "on")
+        _req = str(config.g("SUBHUB_REQUIRE_AUTH", "1")).strip().lower() in ("1", "true", "yes", "on")
         h._json(200, {"ok": True, "required": _req})
         return True
     if path == "/api/settings" and method == "GET":
@@ -577,7 +577,13 @@ def handle(h, path, method, q, body):
             h._json(200, {"ok": False, "error": "重启前置检查失败：" + str(e)[:120]})
             return True
         try:
-            with open("/tmp/subhub-restart.log", "ab") as _lg:
+            _log_dir = os.path.dirname(os.environ.get("SUBHUB_ENV") or os.path.join(HERE, ".env"))
+            try:
+                os.makedirs(_log_dir, mode=0o700, exist_ok=True)
+            except Exception:
+                pass
+            _restart_log = os.path.join(_log_dir, "subhub-restart.log")
+            with open(_restart_log, "ab") as _lg:
                 subprocess.Popen(
                     ["setsid", "sh", "-c", "sleep 1; appcenter-cli stop subhub; sleep 2; appcenter-cli start subhub"],
                     stdout=_lg, stderr=subprocess.STDOUT, start_new_session=True)

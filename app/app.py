@@ -71,13 +71,47 @@ def _cookie_token(headers):
 
 
 def _auth_required():
-    """是否要求局域网访问令牌（SUBHUB_REQUIRE_AUTH，默认 0=免认证）。"""
-    return str(config.g("SUBHUB_REQUIRE_AUTH", "0")).strip().lower() in ("1", "true", "yes", "on")
+    """是否要求局域网访问令牌（SUBHUB_REQUIRE_AUTH，默认 1=开启）。"""
+    return str(config.g("SUBHUB_REQUIRE_AUTH", "1")).strip().lower() in ("1", "true", "yes", "on")
 
 
-def _req_authed(client_address, headers, token, query_token=""):
-    """请求是否通过访问校验：默认免认证直接放行；本机回环/unix 恒放行；未配置令牌时不拦截；
-    否则要求 请求头 X-SubHub-Token / Authorization: Bearer / ?token= / Cookie subhub_token 之一精确匹配。"""
+def _cookie_path():
+    """Cookie 作用域：只覆盖 SubHub 自己的路径，避免同源 fnOS 应用收到令牌。"""
+    prefix = str(os.environ.get("SUBHUB_PREFIX", "/app/subhub") or "").strip()
+    if not prefix or prefix == "/":
+        return "/"
+    if not prefix.startswith("/"):
+        prefix = "/" + prefix
+    return prefix.rstrip("/") or "/"
+
+
+def _cookie_secure(headers):
+    """HTTPS 下加 Secure；反代需传 X-Forwarded-Proto=https。"""
+    try:
+        if str(config.g("SUBHUB_COOKIE_SECURE", "0")).strip().lower() in ("1", "true", "yes", "on"):
+            return True
+    except Exception:
+        pass
+    try:
+        return str(headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
+    except Exception:
+        return False
+
+
+def _auth_cookie_header(token, headers):
+    attrs = ["subhub_token=%s" % token, "Path=%s" % _cookie_path(),
+             "Max-Age=2592000", "HttpOnly", "SameSite=Lax"]
+    if _cookie_secure(headers):
+        attrs.append("Secure")
+    return "; ".join(attrs)
+
+
+def _req_authed(client_address, headers, token, query_token="", allow_query=True):
+    """请求是否通过访问校验：本机回环/unix 恒放行；否则要求请求头/Cookie 令牌匹配。
+
+    query_token 仅用于根页面首次登录兼容；API/管理接口必须传 allow_query=False，
+    避免令牌进入浏览器历史、反代日志和 Referer。
+    """
     if not _auth_required():
         return True
     if _is_local_addr(client_address):
@@ -94,7 +128,7 @@ def _req_authed(client_address, headers, token, query_token=""):
             auth = str(headers.get("Authorization") or "")
             if auth.lower().startswith("bearer "):
                 provided = auth[7:].strip()
-        if not provided:
+        if not provided and allow_query:
             provided = str(query_token or "").strip()
         if not provided:
             provided = _cookie_token(headers)
@@ -218,7 +252,7 @@ def handler_mgmt_denied(h):
         return False
 
 
-def _provided_token(headers, query_token=""):
+def _provided_token(headers, query_token="", allow_query=True):
     provided = ""
     try:
         provided = str(headers.get("X-SubHub-Token") or "")
@@ -226,7 +260,7 @@ def _provided_token(headers, query_token=""):
             auth = str(headers.get("Authorization") or "")
             if auth.lower().startswith("bearer "):
                 provided = auth[7:].strip()
-        if not provided:
+        if not provided and allow_query:
             provided = str(query_token or "").strip()
         if not provided:
             provided = _cookie_token(headers)
@@ -258,14 +292,14 @@ def _is_mgmt_path(path):
     return False
 
 
-def _mgmt_allowed(client_address, headers, token, query_token=""):
+def _mgmt_allowed(client_address, headers, token, query_token="", allow_query=True):
     if _auth_required():
-        return _req_authed(client_address, headers, token, query_token)
+        return _req_authed(client_address, headers, token, query_token, allow_query=allow_query)
     if _is_local_effective(client_address, headers):
         return True
     tok = str(token or "").strip()
     if tok:
-        provided = _provided_token(headers, query_token)
+        provided = _provided_token(headers, query_token, allow_query=allow_query)
         return bool(provided) and provided == tok
     return False
 
@@ -432,15 +466,15 @@ class H(BaseHTTPRequestHandler):
             # 回环/unix 直连不受影响；绑定 0.0.0.0 时局域网写操作必须带 X-SubHub-Token/Bearer。
             if method in ("POST", "PUT", "DELETE") and path not in ("/__auth",) and not _is_readonly_post(path):
                 if not _is_local_effective(_ca, self.headers) and not _is_trusted_lan_write(_ca, self.headers, path):
-                    _prov = _provided_token(self.headers, _qtok)
+                    _prov = _provided_token(self.headers, _qtok, allow_query=False)
                     if not (_tok and _prov and _prov == _tok):
                         return self._json(401, {"ok": False, "error": "unauthorized", "reqid": reqid})
             # A-01：管理/敏感接口对公网来源默认拒绝（私有/本机或正确令牌才放行）。
-            if _is_mgmt_path(path) and not _mgmt_allowed(_ca, self.headers, _tok, _qtok):
+            if _is_mgmt_path(path) and not _mgmt_allowed(_ca, self.headers, _tok, _qtok, allow_query=False):
                 return self._json(403, {"ok": False, "error": "forbidden", "reqid": reqid})
-            # 默认免认证；仅当 SUBHUB_REQUIRE_AUTH 开启时，写请求 + 全部 /api/* 读请求才需要访问令牌（本机回环 / unix 免鉴权）。
+            # 默认要求鉴权；写请求 + 全部 /api/* 读请求需要访问令牌（本机回环 / unix 免鉴权）。
             if _need and method in ("POST", "PUT", "DELETE") and path not in ("/__auth",):
-                if not _req_authed(_ca, self.headers, _tok, _qtok):
+                if not _req_authed(_ca, self.headers, _tok, _qtok, allow_query=False):
                     return self._json(401, {"ok": False, "error": "unauthorized", "reqid": reqid})
             # 请求体读取移入 try：畸形 Content-Length/超限由 _BodyError 统一转成 4xx。
             body = self._body() if method != "GET" else {}
@@ -463,8 +497,8 @@ class H(BaseHTTPRequestHandler):
                     provided = ""
                 if _tok and provided == _tok:
                     self.send_response(303)
-                    self.send_header("Set-Cookie", "subhub_token=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax" % _tok)
-                    self.send_header("Location", "/")
+                    self.send_header("Set-Cookie", _auth_cookie_header(_tok, self.headers))
+                    self.send_header("Location", (_cookie_path().rstrip("/") or "") + "/")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     self._status = 303
@@ -477,14 +511,14 @@ class H(BaseHTTPRequestHandler):
                     return self._json(403, {"ok": False, "error": "local only", "reqid": reqid})
                 return self._json(200, {"ok": True, "token": _tok})
             if method == "GET" and path in ("/", "/index.html"):
-                if _need and not _req_authed(_ca, self.headers, _tok, _qtok):
+                if _need and not _req_authed(_ca, self.headers, _tok, _qtok, allow_query=True):
                     html, ctype = _login_page()
                     return self._html(200, html)
                 # 首次用 ?token= 访问：校验通过后下发 Cookie 并重定向到无 token 的地址
                 if (not _is_local_addr(_ca)) and _qtok and _tok and _qtok == _tok:
                     loc = p.path or "/"
                     self.send_response(303)
-                    self.send_header("Set-Cookie", "subhub_token=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax" % _tok)
+                    self.send_header("Set-Cookie", _auth_cookie_header(_tok, self.headers))
                     self.send_header("Location", loc)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
@@ -493,7 +527,7 @@ class H(BaseHTTPRequestHandler):
                 return self._file("index.html", "text/html")
             if method == "GET" and path.startswith("/static/"):
                 return self._file(path[len("/static/"):], None)
-            if _need and path.startswith("/api/") and not _req_authed(_ca, self.headers, _tok, _qtok):
+            if _need and path.startswith("/api/") and not _req_authed(_ca, self.headers, _tok, _qtok, allow_query=False):
                 return self._json(401, {"ok": False, "error": "unauthorized", "reqid": reqid})
             for grp in _API_GROUPS:
                 if grp.handle(self, path, method, q, body):

@@ -7,6 +7,8 @@
 """
 import struct, urllib.request, urllib.parse, urllib.error, ssl, json, os
 
+from core import config
+
 BASE = os.environ.get("CD2_BASE", "http://192.168.1.170:19798")
 TOKEN = os.environ.get("CD2_TOKEN", "")
 
@@ -133,6 +135,16 @@ def auth_ok():
     return True, ""
 
 
+def _tls_context():
+    ctx = ssl.create_default_context()
+    _verify = str(config.g("CD2_VERIFY_TLS", "1")).strip().lower() not in ("0", "false", "no", "off")
+    if not _verify:
+        # 仅自签证书环境显式关闭；默认保持证书与主机名校验。
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
 def grpc_web(method, msg_bytes=b"", token=None, timeout=30, stream=False):
     # 优先使用配置的 API Key（CD2_TOKEN），未配置时回退到 sqlite 管理令牌
     tok = token if token is not None else (TOKEN or _sqlite_token())
@@ -144,9 +156,7 @@ def grpc_web(method, msg_bytes=b"", token=None, timeout=30, stream=False):
     req.add_header("x-grpc-web", "1")
     if tok:
         req.add_header("authorization", "Bearer " + tok)
-    ctx = None
-    if BASE.startswith("https"):
-        ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+    ctx = _tls_context() if BASE.startswith("https") else None
     status = None; errmsg = None; raw = b""
     try:
         r = urllib.request.urlopen(req, timeout=timeout, context=ctx)

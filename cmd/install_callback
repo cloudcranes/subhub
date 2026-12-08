@@ -22,6 +22,17 @@ EOF
     fi
     chmod 600 "${PKGVAR}/.env" 2>/dev/null || true
 fi
+# 依赖安装：优先建应用私有 venv，避免污染系统 Python；失败时保留系统 Python 回退。
+VENV="${PKGVAR}/venv"
+PY="$(command -v python3 || echo /usr/bin/python3)"
+if [ -f "${APPDEST}/requirements.txt" ]; then
+    if [ ! -x "${VENV}/bin/python" ]; then
+        "${PY}" -m venv "${VENV}" >>"${PKGVAR}/install.log" 2>&1 || true
+    fi
+    if [ -x "${VENV}/bin/python" ]; then
+        "${VENV}/bin/python" -m pip install --disable-pip-version-check -r "${APPDEST}/requirements.txt" >>"${PKGVAR}/install.log" 2>&1 || true
+    fi
+fi
 # 尝试启动（fnOS 安装完成后通常也会调用 main start，这里不强制失败）
 "${APPDEST}/cmd/main" start >/dev/null 2>&1 || true
 
