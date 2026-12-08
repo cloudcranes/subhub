@@ -10,6 +10,7 @@
 """
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -22,6 +23,7 @@ BASE = os.environ.get("ALIYUN_API_BASE", "https://api.aliyundrive.com")
 _APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _TOKEN_FILE = os.path.join(_APP_DIR, "aliyun_token.json")
 _state = {"access_token": "", "refresh_token": "", "expires_at": 0, "drive_id": ""}
+_LOCK = threading.RLock()
 
 
 def reload_env():
@@ -83,21 +85,23 @@ def configured():
 
 
 def refresh(force=False):
-    _load_cache()
-    if not force and _state.get("access_token") and _state.get("expires_at", 0) > time.time() + 300:
+    # 多线程同时过期时只允许一个请求刷新；其余线程复用新 token。
+    with _LOCK:
+        _load_cache()
+        if not force and _state.get("access_token") and _state.get("expires_at", 0) > time.time() + 300:
+            return {"ok": True, "access_token": _state["access_token"], "drive_id": _state["drive_id"]}
+        rt = _state.get("refresh_token")
+        if not rt:
+            return {"ok": False, "error": "ALIYUN_REFRESH_TOKEN 未配置"}
+        st, j = _req("POST", "/v2/account/token", {"grant_type": "refresh_token", "refresh_token": rt})
+        if st != 200 or not j.get("access_token"):
+            return {"ok": False, "error": "refresh 失败: %s %s" % (st, j.get("message") or j.get("code") or "")}
+        _state["access_token"] = j["access_token"]
+        _state["refresh_token"] = j.get("refresh_token") or rt
+        _state["expires_at"] = int(time.time()) + int(j.get("expires_in") or 7200) - 60
+        _state["drive_id"] = j.get("default_drive_id") or _state.get("drive_id") or ""
+        _save_cache()
         return {"ok": True, "access_token": _state["access_token"], "drive_id": _state["drive_id"]}
-    rt = _state.get("refresh_token")
-    if not rt:
-        return {"ok": False, "error": "ALIYUN_REFRESH_TOKEN 未配置"}
-    st, j = _req("POST", "/v2/account/token", {"grant_type": "refresh_token", "refresh_token": rt})
-    if st != 200 or not j.get("access_token"):
-        return {"ok": False, "error": "refresh 失败: %s %s" % (st, j.get("message") or j.get("code") or "")}
-    _state["access_token"] = j["access_token"]
-    _state["refresh_token"] = j.get("refresh_token") or rt
-    _state["expires_at"] = int(time.time()) + int(j.get("expires_in") or 7200) - 60
-    _state["drive_id"] = j.get("default_drive_id") or _state.get("drive_id") or ""
-    _save_cache()
-    return {"ok": True, "access_token": _state["access_token"], "drive_id": _state["drive_id"]}
 
 
 def _auth_headers():

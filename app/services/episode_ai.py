@@ -164,8 +164,9 @@ def parse(name, show="", model="", use_cache=True):
     if not enabled():
         return None
     got = _llm_parse(name, show=show, model=model)
-    if use_cache:
-        cache[k] = got if got else None
+    # 只缓存成功结果；模型超时/限流返回 None 时不能永久记成“无集号”。
+    if use_cache and got:
+        cache[k] = got
         _save_cache(cache)
     return got
 

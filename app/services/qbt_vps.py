@@ -12,6 +12,7 @@ import json
 import os
 import shlex
 import subprocess
+import threading
 import time
 
 from core import categories, config, db, log
@@ -285,6 +286,22 @@ def _run_worker(job_id, url, name, staging, cancel=None):
 
     result = None
     tail = []
+    # 本地 watchdog：远端 worker 自身有 --timeout，但 ssh/网络挂死时本地读取会永久阻塞。
+    _wd = {"fired": False}
+    def _watchdog():
+        _wd["fired"] = True
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            _cancel_remote(job_id)
+        except Exception:
+            pass
+    _wd_timeout = int(_num("QBT_VPS_TIMEOUT", 21600)) + 300
+    _timer = threading.Timer(_wd_timeout, _watchdog)
+    _timer.daemon = True
+    _timer.start()
     try:
         for line in proc.stdout:
             line = line.strip()
@@ -330,6 +347,11 @@ def _run_worker(job_id, url, name, staging, cancel=None):
         except Exception:
             pass
         return {"ok": False, "fallback": True, "error": "VPS worker 读取异常：%s" % e, "tail": tail}, False
+    finally:
+        try:
+            _timer.cancel()
+        except Exception:
+            pass
 
     if result is None:
         return {"ok": False, "fallback": True, "error": "VPS worker 未返回结果",
