@@ -182,6 +182,10 @@ def wait_copy(dest_path, expect_names=None, timeout=None):
         except Exception:
             pass
         active = [t for t in tasks if t.get("status") not in ("Completed", "Failed", "Canceled", "Done") and int(t.get("transfered") or 0) < int(t.get("size") or 1)]
+        failed = [t for t in tasks if t.get("status") in ("Failed", "Canceled")]
+        if failed and not active:
+            return {"ok": False, "msg": "CD2 复制任务失败：%s" % (
+                failed[0].get("name") or failed[0].get("error") or "未知错误"), "last": last}
         done_ok = (not expect or expect.issubset(files)) and not active
         last = {"files": len(files), "active": len(active),
                 "progress": sum(int(t.get("transfered") or 0) for t in tasks),

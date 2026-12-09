@@ -8,6 +8,7 @@
 import json
 import os
 import re
+import time
 import urllib.request
 
 from core import config
@@ -82,6 +83,17 @@ def clean_name(raw):
     return {"title": t or s.strip(), "year": year, "season": season}
 
 
+_LLM_FAILS = 0
+_LLM_OPEN_UNTIL = 0.0
+
+
+def _llm_fail():
+    global _LLM_FAILS, _LLM_OPEN_UNTIL
+    _LLM_FAILS += 1
+    if _LLM_FAILS >= 3:
+        _LLM_OPEN_UNTIL = time.time() + 120
+
+
 def _llm_parse(raw, model="", samples=None):
     """调本地 Ollama（或 OpenAI 兼容）解析，失败返回 None。"""
     base = _llm_url().rstrip("/")
@@ -97,6 +109,9 @@ def _llm_parse(raw, model="", samples=None):
                "options": {"temperature": 0, "num_predict": 200},
                "messages": [{"role": "system", "content": sys_p},
                             {"role": "user", "content": user_msg}]}
+    global _LLM_FAILS, _LLM_OPEN_UNTIL
+    if time.time() < _LLM_OPEN_UNTIL:
+        return None
     try:
         if "/v1" in base or base.endswith("/chat/completions"):
             url = base if base.endswith("/chat/completions") else base + "/chat/completions"
@@ -116,6 +131,7 @@ def _llm_parse(raw, model="", samples=None):
             txt = data.get("message", {}).get("content", "")
         obj = json.loads(txt)
         if not isinstance(obj, dict) or not obj.get("title"):
+            _llm_fail()
             return None
         season = obj.get("season", 0)
         try:
@@ -124,12 +140,14 @@ def _llm_parse(raw, model="", samples=None):
             season = 0
         year = obj.get("year", "")
         ym = re.search(r"(19|20)\d{2}", str(year))
+        _LLM_FAILS = 0
         return {"title": str(obj.get("title")).strip(),
                 "year": int(ym.group(0)) if ym else 0,
                 "season": season,
                 "media_type": obj.get("media_type") or "tv",
                 "by": "llm:" + model}
     except Exception:
+        _llm_fail()
         return None
 
 

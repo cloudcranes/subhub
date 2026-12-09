@@ -2060,8 +2060,10 @@ def _preview_candidate(c, keep=False):
             _rk._info_fail(e)
         except Exception:
             pass
-    if pv.get("success") and pv.get("tree"):
+    if pv.get("success") and pv.get("tree") and not pv.get("truncated"):
         return pv, "cs"
+    if pv.get("truncated"):
+        pv = {"success": False, "error": "CloudSaver 预览被截断，已中止" }
     if keep and pv.get("tmp_path"):
         try:
             cd2.delete_path(pv["tmp_path"])
