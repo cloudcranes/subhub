@@ -28,6 +28,11 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 _TOKEN = {"token": "", "ts": 0.0, "exp": 0.0}
 _TOKEN_LOCK = threading.Lock()
+_LAST_LOGIN = 0.0
+try:
+    _RELOGIN_COOLDOWN = max(60.0, float(os.environ.get("PAN123_RELOGIN_COOLDOWN", "1800") or 1800))
+except Exception:
+    _RELOGIN_COOLDOWN = 1800.0
 _CREDS = None
 _UUID = ""
 
@@ -105,10 +110,36 @@ def reload_env():
     _load_disk_token()
 
 
+def _device_path():
+    envfile = os.environ.get("SUBHUB_ENV") or ""
+    if envfile:
+        return os.path.join(os.path.dirname(envfile), "pan123_device.json")
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".pan123_device.json")
+
+
 def _device_uuid():
+    """稳定设备标识：同一部署只生成一次，避免每次登录都被 123 当成新设备。"""
     global _UUID
-    if not _UUID:
-        _UUID = str(uuid.uuid4())
+    if _UUID:
+        return _UUID
+    path = _device_path()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        dev = str((d or {}).get("uuid") or "").strip()
+        if dev:
+            _UUID = dev
+            return _UUID
+    except Exception:
+        pass
+    _UUID = str(uuid.uuid4())
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"uuid": _UUID, "ts": time.time()}, f)
+        os.chmod(path, 0o600)
+    except Exception:
+        pass
     return _UUID
 
 
@@ -121,11 +152,11 @@ def _headers(auth=True, extra=None):
         "platform": "web",
         "app-version": "3.0.0",
         "Content-Type": "application/json;charset=UTF-8",
+        "LoginUuid": _device_uuid(),
     }
     if auth:
         t = login()
         h["Authorization"] = "Bearer " + t
-        h["LoginUuid"] = _device_uuid()
     if extra:
         h.update(extra)
     return h
@@ -159,7 +190,7 @@ def _req(url, body=None, auth=True, timeout=30):
 
 def login(force=False):
     """账号密码登录，优先复用内存/磁盘缓存的 123 登录态（JWT 有效期约 90 天）。"""
-    global _CREDS
+    global _CREDS, _LAST_LOGIN
     now = time.time()
     if not force and _TOKEN["token"] and _TOKEN["exp"] > now + 300:
         return _TOKEN["token"]
@@ -175,12 +206,17 @@ def login(force=False):
         now = time.time()
         if not force and _TOKEN["token"] and _TOKEN["exp"] > now + 300:
             return _TOKEN["token"]
+        # 401 后的强制重登默认冷却 30 分钟：token 被安卓端挤掉时，
+        # 不再每个请求都重新登录，避免反复把安卓端踢下线。
+        if force and _TOKEN["token"] and now - _LAST_LOGIN < _RELOGIN_COOLDOWN:
+            return _TOKEN["token"]
         r = _req(LOGIN_URL, {"passport": user, "password": pwd, "remember": True}, auth=False)
         tok = ((r.get("data") or {}) if isinstance(r.get("data"), dict) else {}).get("token") or ""
         if r.get("code") != 200 or not tok:
             raise RuntimeError("123 登录失败：%s" % (r.get("message") or r.get("code")))
         exp = _jwt_exp(tok) or (now + 3000)
         _TOKEN.update({"token": tok, "ts": now, "exp": exp})
+        _LAST_LOGIN = now
         _CREDS = (user, pwd)
         _save_disk_token(tok, exp)
         return tok
@@ -227,9 +263,11 @@ def preview_share(share_key, pwd="", depth=3, max_nodes=400):
     if not root:
         return {"success": False, "error": "分享为空（0 文件）", "tree": []}
     tree = []
-    state = {"n": 0, "trunc": False}
+    state = {"n": 0, "trunc": False, "err": None}
 
     def walk(items, d, relbase):
+        if state["err"]:
+            return
         for it in items:
             if state["n"] >= max_nodes:
                 state["trunc"] = True
@@ -246,11 +284,17 @@ def preview_share(share_key, pwd="", depth=3, max_nodes=400):
             if isdir and d + 1 < depth:
                 try:
                     sub = share_list(share_key, pwd, str(it.get("FileId")))
-                except Exception:
-                    sub = []
+                except Exception as e:
+                    # 子目录列举失败不能当成空目录：否则分享预览会静默少集，
+                    # 上层按缺失转存后仍永远补不齐。
+                    state["err"] = str(e)
+                    return
                 walk(sub, d + 1, rel)
 
     walk(root, 0, "")
+    if state["err"]:
+        return {"success": False, "error": "分享子目录预览失败：%s" % state["err"],
+                "tree": tree, "truncated": state["trunc"]}
     return {"success": True, "tree": tree, "truncated": state["trunc"],
             "share_name": info.get("ShareName") or "", "is_split": info.get("is_split"),
             "split_role": info.get("split_role")}

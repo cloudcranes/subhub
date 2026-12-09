@@ -1,5 +1,5 @@
 appname               = subhub
-version = 2.32.0
+version = 2.32.1
 display_name          = SubHub 统一订阅
 desc                  = 影视统一订阅控制台：MoviePilot(PT/BT) + 123 云盘(搜/转存/教父磁力 aria2 直传) + SmartStrm webhook + 飞牛影视 一体化编排
 platform              = all
