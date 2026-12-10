@@ -12,6 +12,15 @@ const Cache = (() => {
   const PFX = 'subhub:c:' + V + ':';
   let ok = true;
   try { localStorage.setItem(PFX + '__t', '1'); localStorage.removeItem(PFX + '__t'); } catch (e) { ok = false; }
+  // D5-P2：清理其它（旧）缓存版本前缀，避免升级后旧键永久残留占用配额。
+  try {
+    const stale = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.indexOf('subhub:c:') === 0 && k.indexOf(PFX) !== 0) stale.push(k);
+    }
+    stale.forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+  } catch (e) {}
   function get(k, maxAgeMs) {
     if (!ok) return undefined;
     try {

@@ -55,6 +55,11 @@ async function api(path, opt) {
     }
   }
   if (!res.ok) {
+    // D5-P2：401/403 统一提示会话失效，避免只抛一个生硬的 HTTP 状态码。
+    if (res.status === 401 || res.status === 403) {
+      const msg = (data && (data.error || data.message)) || '会话已失效，请刷新页面重新登录';
+      throw new Error(msg);
+    }
     const msg = (data && (data.error || data.message)) || ('HTTP ' + res.status);
     throw new Error(msg);
   }
@@ -153,7 +158,8 @@ function jobsTable(js, opts) {
 function setBusy(btn, busy, text) {
   if (!btn) return;
   if (busy) {
-    btn._html = btn.innerHTML;
+    // D5-P2：幂等——重复 busy=true 不覆盖已保存的原始 innerHTML，避免恢复时丢掉原内容。
+    if (btn._html == null) btn._html = btn.innerHTML;
     btn.disabled = true;
     btn.classList.add('is-loading');
     btn.setAttribute('aria-busy', 'true');
@@ -162,6 +168,6 @@ function setBusy(btn, busy, text) {
     btn.disabled = false;
     btn.classList.remove('is-loading');
     btn.removeAttribute('aria-busy');
-    if (btn._html != null) btn.innerHTML = btn._html;
+    if (btn._html != null) { btn.innerHTML = btn._html; btn._html = null; }
   }
 }
