@@ -73,9 +73,11 @@ def migrate_legacy_data():
 PORT = config.safe_int("PORT", 8788, 1, 65535)
 AUTO = config.g("SUBHUB_AUTO", "0") == "1"   # 自动跑网盘订阅（默认关，可用 .env 开启）
 AUTO_STATE = {"auto": AUTO}
-MIGRATE_PY = os.environ.get("MIGRATE_PY", "/vol3/1000/code/movies/migrate.py")
+MIGRATE_PY = os.environ.get("MIGRATE_PY") or config.g("MIGRATE_PY", "")
 CD2_TOKEN = config.g("CD2_TOKEN", "")
-STRM_ROOT = config.g("STRM_ROOT", "/vol2/@team/Downloads/strm/123")
+# D6-P2：不再硬编码绝对路径（换部署环境即失效），空串表示未配置，
+# 调用方（strm/substat/library）已用 config.g("STRM_ROOT", …) 覆盖，未配置时返回空并在下游安全失败。
+STRM_ROOT = config.g("STRM_ROOT", "")
 
 VIDEO_EXTS = {"mp4", "mkv", "mov", "avi", "flv", "m4v", "ts", "wmv", "rmvb",
               "webm", "mpg", "mpeg", "m2ts", "iso"}
