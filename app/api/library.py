@@ -253,6 +253,16 @@ def _h_ai_suggest(h, path, method, q, body):
     return True
 
 
+def _csv_safe(v):
+    """D4-P2：防 CSV 公式注入——以 = + - @ 或制表/回车开头的单元格前置单引号。"""
+    if v is None:
+        return ""
+    s = str(v)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
 def _write_ai_csv(rows):
     """把建议写到 reports/review/code-review2/00-ai-tmdb-suggestions.csv，失败退回 data/。"""
     from core import config
@@ -266,7 +276,7 @@ def _write_ai_csv(rows):
     w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
     w.writeheader()
     for r in rows:
-        w.writerow(r)
+        w.writerow({k: _csv_safe(r.get(k)) for k in cols})
     for p in (target, os.path.join(library_apply._DATA_DIR, "ai-tmdb-suggestions.csv")):
         try:
             os.makedirs(os.path.dirname(p) or ".", exist_ok=True)

@@ -86,7 +86,8 @@ def _file_rows(c, item_guid):
         FROM item_media m JOIN item i ON i.guid=m.item_guid
         WHERE m.item_guid=? ORDER BY i.season_number,i.episode_number,m.path
     """, (item_guid,)).fetchall()
-    return [{"path": r["path"], "size": r["size"], "season": r["season_number"],
+    # D4-P2：对外只暴露文件名，不回显本机绝对路径（避免泄露部署目录结构）。
+    return [{"path": os.path.basename(r["path"] or "") or (r["path"] or ""), "size": r["size"], "season": r["season_number"],
              "episode": r["episode_number"], "title": r["title"]} for r in rows]
 
 
@@ -110,7 +111,8 @@ def _detail(c, guid):
                   "episodes": []}
             for e in eps:
                 sd["episodes"].append({"guid": e["guid"], "title": e["title"], "season": e["season_number"],
-                                       "episode": e["episode_number"], "path": e["mp"] or e["path"],
+                                       "episode": e["episode_number"],
+                                       "path": os.path.basename((e["mp"] or e["path"]) or "") or (e["mp"] or e["path"]),
                                        "size": e["msize"] or 0})
                 d["files"].append(sd["episodes"][-1])
             d["seasons"].append(sd)

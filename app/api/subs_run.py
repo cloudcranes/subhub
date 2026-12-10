@@ -260,7 +260,11 @@ def _h_batch_run(h, path, method, q, body, mg):
 def _h_batch_enable(h, path, method, q, body, mg):
     import api.subs as _T
     ids = body.get("ids") or []
-    on = int(body.get("enabled", 1) or 0)
+    try:
+        on = int(body.get("enabled", 1) or 0)
+    except Exception:
+        h._json(400, {"ok": False, "error": "enabled 参数非法"})
+        return True
     # 事务化批量启用/停用（单事务，任一异常整体回滚）
     try:
         n = _T.db.set_pan_subs_enabled(ids, on)

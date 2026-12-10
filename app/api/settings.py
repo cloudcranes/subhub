@@ -606,6 +606,13 @@ def handle(h, path, method, q, body):
                 subprocess.Popen(
                     ["setsid", "sh", "-c", "sleep 1; appcenter-cli stop subhub; sleep 2; appcenter-cli start subhub"],
                     stdout=_lg, stderr=subprocess.STDOUT, start_new_session=True)
+            # D4-P2：重启属敏感操作，成功触发后记审计（操作者 IP）。
+            try:
+                _ca = getattr(h, "client_address", None)
+                _ip = str(_ca[0] if isinstance(_ca, (tuple, list)) else (_ca or "")) or "-"
+                log.info("audit.restart", "ip=%s action=app_restart" % _ip)
+            except Exception:
+                pass
             h._json(200, {"ok": True, "message": "应用将在数秒后重启"})
             return True
         except Exception as e:

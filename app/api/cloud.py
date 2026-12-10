@@ -15,7 +15,8 @@ def _mgmt_denied(h):
         from app import handler_mgmt_denied
         return handler_mgmt_denied(h)
     except Exception:
-        return False
+        # D4-P2：鉴权兜底异常时 fail-closed，避免异常路径绕过管理面。
+        return True
 
 
 def _audit(h, action, **kv):

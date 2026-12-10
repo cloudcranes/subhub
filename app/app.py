@@ -14,6 +14,38 @@ from api import overview, subs, search, cloud, cd2api, tasks, settings, dashboar
 from api import reap as reap_api
 from services import downloader, xunlei_trash
 
+# D4-P2：/__auth 登录失败限速（内存滑动窗口，按来源 IP）。
+# 5 分钟内失败 >10 次则拒绝该 IP 的后续登录尝试（429），成功即清零。
+_AUTH_FAIL = {}
+_AUTH_FAIL_LOCK = threading.Lock()
+_AUTH_FAIL_WIN = 300.0
+_AUTH_FAIL_MAX = 10
+
+
+def _auth_fail_hit(ip):
+    """记录一次失败，返回该 IP 当前窗口内失败次数。"""
+    now = time.time()
+    with _AUTH_FAIL_LOCK:
+        arr = _AUTH_FAIL.get(ip) or []
+        arr = [t for t in arr if now - t < _AUTH_FAIL_WIN]
+        arr.append(now)
+        _AUTH_FAIL[ip] = arr
+        return len(arr)
+
+
+def _auth_fail_blocked(ip):
+    now = time.time()
+    with _AUTH_FAIL_LOCK:
+        arr = [t for t in (_AUTH_FAIL.get(ip) or []) if now - t < _AUTH_FAIL_WIN]
+        _AUTH_FAIL[ip] = arr
+        return len(arr) >= _AUTH_FAIL_MAX
+
+
+def _auth_fail_clear(ip):
+    with _AUTH_FAIL_LOCK:
+        _AUTH_FAIL.pop(ip, None)
+
+
 db.init()
 # P0-3：把旧 APPDEST/data 迁到持久化目录（升级即丢的 manifest/overrides/缓存）。
 try:
@@ -305,7 +337,8 @@ def handler_mgmt_denied(h):
     try:
         return not _mgmt_allowed(ca, headers, tok, "")
     except Exception:
-        return False
+        # D4-P2：鉴权判定异常时 fail-closed（视为应拒绝），避免异常绕过管理面。
+        return True
 
 
 def _provided_token(headers, query_token="", allow_query=True):
@@ -386,8 +419,28 @@ class _BodyError(Exception):
         self.msg = msg
 
 
+def _redact_path(path):
+    """D4-P2：访问日志脱敏——把 query 里的 token/token 类参数打码，避免明文令牌落盘。"""
+    try:
+        s = str(path or "")
+        if "?" not in s:
+            return s
+        base, _, qs = s.partition("?")
+        parts = urllib.parse.parse_qsl(qs, keep_blank_values=True)
+        out = []
+        for k, v in parts:
+            if k.lower() in ("token", "access_token", "auth", "jwt", "key", "api_key"):
+                out.append("%s=***" % k)
+            else:
+                out.append("%s=%s" % (k, v))
+        return base + "?" + "&".join(out)
+    except Exception:
+        return str(path or "")
+
+
 def _access_log(reqid, method, path, status, ms):
     """M-10+A-22：结构化访问日志（reqid/方法/路径/状态码/耗时），写 stderr 与 app.log。"""
+    path = _redact_path(path)
     line = "%s %s -> %s %dms reqid=%s" % (method, path, status, int(ms), reqid)
     try:
         sys.stderr.write("[access] %s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), line))
@@ -407,6 +460,7 @@ class H(BaseHTTPRequestHandler):
     def _json(self, code, obj):
         b = json.dumps(obj, ensure_ascii=False).encode()
         self._status = code
+        self._resp_started = True
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(b)))
@@ -421,6 +475,7 @@ class H(BaseHTTPRequestHandler):
     def _html(self, code, html, ctype="text/html; charset=utf-8"):
         b = (html or "").encode("utf-8", "ignore")
         self._status = code
+        self._resp_started = True
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(b)))
@@ -452,6 +507,7 @@ class H(BaseHTTPRequestHandler):
                 "application/javascript" if rel.endswith(".js") else (
                     "text/css" if rel.endswith(".css") else "application/octet-stream"))
         self._status = 200
+        self._resp_started = True
         self.send_response(200)
         self.send_header("Content-Type", ctype + "; charset=utf-8")
         if rel == "index.html":
@@ -508,6 +564,8 @@ class H(BaseHTTPRequestHandler):
         reqid = uuid.uuid4().hex[:12]
         self._reqid = reqid
         self._status = None
+        # D4-P2：标记响应是否已开始写，避免异常兜底再写一份 500 破坏响应流。
+        self._resp_started = False
         _t0 = time.time()
         try:
             _tok = _token_value()
@@ -536,6 +594,9 @@ class H(BaseHTTPRequestHandler):
             body = self._body() if method != "GET" else {}
             # 访问校验页：POST /__auth 校验令牌并下发 Cookie（供局域网浏览器免每次输入）。
             if _need and path == "/__auth" and method == "POST":
+                _aip = str((_ca[0] if isinstance(_ca, (tuple, list)) else _ca) or "")
+                if _auth_fail_blocked(_aip):
+                    return self._json(429, {"ok": False, "error": "too many attempts, retry later", "reqid": reqid})
                 provided = ""
                 try:
                     ct = str(self.headers.get("Content-Type") or "")
@@ -552,6 +613,7 @@ class H(BaseHTTPRequestHandler):
                 except Exception:
                     provided = ""
                 if _tok and provided == _tok:
+                    _auth_fail_clear(_aip)
                     self.send_response(303)
                     self.send_header("Set-Cookie", _auth_cookie_header(_tok, self.headers))
                     self.send_header("Location", (_cookie_path().rstrip("/") or "") + "/")
@@ -559,6 +621,7 @@ class H(BaseHTTPRequestHandler):
                     self.end_headers()
                     self._status = 303
                     return True
+                _auth_fail_hit(_aip)
                 html, ctype = _login_page()
                 return self._json(401, {"ok": False, "error": "invalid token", "reqid": reqid})
             # 本机可查询访问令牌（供飞牛桌面端提示，不对外暴露）。
@@ -612,6 +675,10 @@ class H(BaseHTTPRequestHandler):
                 log.err("http.500", e, "reqid=%s %s %s" % (reqid, method, path))
             except Exception:
                 pass
+            # D4-P2：响应已开始写出时不再补写 500（会拼出第二份响应/破坏帧），仅关闭连接。
+            if getattr(self, "_resp_started", False):
+                self.close_connection = True
+                return True
             return self._json(500, {"ok": False, "error": "internal server error", "reqid": reqid})
         finally:
             _access_log(reqid, method, self.path, self._status or 0,

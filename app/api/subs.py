@@ -824,7 +824,13 @@ def _h_share_parse(h, path, method, q, body, mg):
 def _h_share_list(h, path, method, q, body, mg):
     sc_ = (q.get("shareCode") or [""])[0]
     rc_ = (q.get("receiveCode") or [""])[0]
-    dp_ = int((q.get("depth") or ["3"])[0] or 3)
+    try:
+        _dp_raw = int((q.get("depth") or ["3"])[0] or 3)
+    except Exception:
+        h._json(400, {"error": "depth 参数非法"})
+        return True
+    # D4-P2：depth 限定在合理区间，防止超大深度造成递归遍历资源耗尽。
+    dp_ = max(1, min(10, _dp_raw))
     if not sc_:
         h._json(400, {"error": "shareCode 必填"})
         return True
