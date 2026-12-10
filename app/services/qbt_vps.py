@@ -130,8 +130,14 @@ def _ssh_args():
     host = _g("QBT_VPS_SSH_HOST", "")
     if not host:
         raise RuntimeError("未配置 QBT_VPS_SSH_HOST")
-    args = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20",
-            "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+    # D3-P2-（host key）：不再无条件关闭主机密钥校验并丢到 /dev/null。默认仍 accept-new
+    # 以兼容首次连接（首次自动记录），但可通过 QBT_VPS_SSH_STRICT=1 要求严格校验已记录主机。
+    _strict = str(_g("QBT_VPS_SSH_STRICT", "") or "").strip().lower() in ("1", "true", "yes", "on")
+    if _strict:
+        _hk_args = ["-o", "StrictHostKeyChecking=yes"]
+    else:
+        _hk_args = ["-o", "StrictHostKeyChecking=accept-new"]
+    args = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20"] + _hk_args + [
             "-p", _g("QBT_VPS_SSH_PORT", "22")]
     key = _g("QBT_VPS_SSH_KEY", "")
     if key:

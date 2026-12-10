@@ -44,7 +44,18 @@ def test_ssh_args_include_key_and_port(monkeypatch):
     assert "-p" in a and "10022" in a
     assert "-i" in a and "/k/id_rsa" in a
     assert a[-1] == "root@1.2.3.4"
-    assert "StrictHostKeyChecking=no" in a
+    # D3-P2：默认 accept-new（首次自动记录），不再无条件 StrictHostKeyChecking=no + /dev/null
+    assert "StrictHostKeyChecking=accept-new" in a
+    assert "UserKnownHostsFile=/dev/null" not in a
+
+
+def test_ssh_args_strict_mode(monkeypatch):
+    monkeypatch.setattr(qbt_vps, "_g", lambda k, d="": {
+        "QBT_VPS_SSH_HOST": "1.2.3.4", "QBT_VPS_SSH_PORT": "10022",
+        "QBT_VPS_SSH_USER": "root", "QBT_VPS_SSH_KEY": "/k/id_rsa",
+        "QBT_VPS_SSH_STRICT": "1"}.get(k, d))
+    a = qbt_vps._ssh_args()
+    assert "StrictHostKeyChecking=yes" in a
 
 
 def test_worker_cmd_quotes_and_passes_options(monkeypatch):

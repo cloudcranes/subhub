@@ -276,7 +276,8 @@ def preview_123(url_or_key, pwd="", only_video=True, max_nodes=2000):
             if f["rel"].startswith(pfx):
                 f["rel"] = f["rel"][len(pfx):]
     return {"ok": True, "share_key": key, "share_name": pv.get("share_name") or "",
-            "top_name": top, "total": len(files), "files": files}
+            "top_name": top, "total": len(files), "files": files,
+            "truncated": bool(pv.get("truncated"))}
 
 
 def save_123_share(url_or_key, pwd="", target_path="", only_video=True,

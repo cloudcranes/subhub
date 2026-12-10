@@ -1,5 +1,7 @@
 """subhub 配置：从同目录 .env 读取（密钥全部运行时取，不硬编码）。"""
 import os
+import threading as _threading
+_RELOAD_LOCK = _threading.RLock()
 
 _ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
 
@@ -195,22 +197,29 @@ def reload():
 
     P2-12：对「上次载入、本次 .env 已删除」的键做差集清理，从 ENV 中移除；
     os.environ 仅在其中的值仍等于旧 .env 值时才移除，避免误删外部注入的变量。
+
+    D1-P2（P2-1）：
+      - 全程加 _RELOAD_LOCK，避免「部分键已删、部分键未更新」的中间态被并发读者看到；
+      - 写回 os.environ 时用 setdefault 语义：仅当该键在真实进程环境中不存在时才写入，
+        不覆盖运维注入的真实环境变量（与 import 期 setdefault 一致）。
     """
     global EMBY_CID
-    d = _build_env(_DEFAULTS)
-    # 差集：ENV 中存在但新配置（默认+env+.env）已不包含的旧键
-    _stale = [k for k in list(ENV.keys()) if k not in d]
-    if _stale:
-        _old = {k: ENV.get(k) for k in _stale}
-        for k in _stale:
-            ENV.pop(k, None)
-            if os.environ.get(k) == _old.get(k):
-                os.environ.pop(k, None)
-    ENV.update(d)
-    EMBY_CID = g("EMBY_CID", "6543013")
-    for k, v in ENV.items():
-        os.environ[k] = v
-    return ENV
+    with _RELOAD_LOCK:
+        d = _build_env(_DEFAULTS)
+        # 差集：ENV 中存在但新配置（默认+env+.env）已不包含的旧键
+        _stale = [k for k in list(ENV.keys()) if k not in d]
+        if _stale:
+            _old = {k: ENV.get(k) for k in _stale}
+            for k in _stale:
+                ENV.pop(k, None)
+                if os.environ.get(k) == _old.get(k):
+                    os.environ.pop(k, None)
+        ENV.update(d)
+        EMBY_CID = g("EMBY_CID", "6543013")
+        # 不覆盖真实进程环境变量：仅补齐 os.environ 中尚不存在的键
+        for k, v in ENV.items():
+            os.environ.setdefault(k, v)
+        return ENV
 
 # 分类 -> 123 EMBY 子目录 cid（父=EMBY 6543013）
 CATEGORY_CID = {

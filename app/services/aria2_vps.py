@@ -94,8 +94,14 @@ def _abs_path(key, default):
 
 def _ssh_args():
     require_config()
-    args = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20",
-            "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+    # D3-P2-（host key）：默认 accept-new（首次自动记录，后续不匹配即拒），
+    # 可通过 ARIA2_VPS_SSH_STRICT=1 要求严格校验已记录主机密钥。
+    _strict = str(_g("ARIA2_VPS_SSH_STRICT", "") or "").strip().lower() in ("1", "true", "yes", "on")
+    if _strict:
+        _hk_args = ["-o", "StrictHostKeyChecking=yes"]
+    else:
+        _hk_args = ["-o", "StrictHostKeyChecking=accept-new"]
+    args = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20"] + _hk_args + [
             "-p", _g("ARIA2_VPS_SSH_PORT", "10022")]
     key = _g("ARIA2_VPS_SSH_KEY", "")
     if key:

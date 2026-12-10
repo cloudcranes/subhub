@@ -231,9 +231,18 @@ def share_info(share_key):
     return r.get("data") or {}
 
 
+_LAST_SHARE_TRUNC = threading.local()
+
+
 def share_list(share_key, pwd="", parent_id="0", max_pages=20):
-    """读取分享内文件列表（匿名）。返回 InfoList。"""
+    """读取分享内文件列表（匿名）。返回 InfoList。
+
+    D3-09：翻页达上限 max_pages 时置线程局部截断标记 last_share_list_truncated()，
+    上层（preview_share）据此把「翻页上限截断」并入 truncated，避免静默少集。
+    """
+    _LAST_SHARE_TRUNC.v = False
     out = []
+    more = False
     for page in range(1, max_pages + 1):
         q = {
             "limit": "100", "next": "0", "orderBy": "file_name", "orderDirection": "asc",
@@ -251,8 +260,17 @@ def share_list(share_key, pwd="", parent_id="0", max_pages=20):
         out.extend(items)
         nxt = str(data.get("Next"))
         if nxt == "-1" or not items:
+            more = False
             break
+        more = True
+    if more:  # 循环跑满 max_pages 且仍有下一页 → 截断
+        _LAST_SHARE_TRUNC.v = True
     return out
+
+
+def last_share_list_truncated():
+    """最近一次 share_list（当前线程）是否因翻页上限而截断。"""
+    return bool(getattr(_LAST_SHARE_TRUNC, "v", False))
 
 
 def preview_share(share_key, pwd="", depth=3, max_nodes=400):
@@ -267,7 +285,7 @@ def preview_share(share_key, pwd="", depth=3, max_nodes=400):
     if not root:
         return {"success": False, "error": "分享为空（0 文件）", "tree": []}
     tree = []
-    state = {"n": 0, "trunc": False, "err": None}
+    state = {"n": 0, "trunc": False, "page_trunc": False, "err": None}
 
     def walk(items, d, relbase):
         if state["err"]:
@@ -288,6 +306,8 @@ def preview_share(share_key, pwd="", depth=3, max_nodes=400):
             if isdir and d + 1 < depth:
                 try:
                     sub = share_list(share_key, pwd, str(it.get("FileId")))
+                    if last_share_list_truncated():
+                        state["page_trunc"] = True
                 except Exception as e:
                     # 子目录列举失败不能当成空目录：否则分享预览会静默少集，
                     # 上层按缺失转存后仍永远补不齐。
@@ -296,10 +316,11 @@ def preview_share(share_key, pwd="", depth=3, max_nodes=400):
                 walk(sub, d + 1, rel)
 
     walk(root, 0, "")
+    _trunc = bool(state["trunc"] or state["page_trunc"])
     if state["err"]:
         return {"success": False, "error": "分享子目录预览失败：%s" % state["err"],
-                "tree": tree, "truncated": state["trunc"]}
-    return {"success": True, "tree": tree, "truncated": state["trunc"],
+                "tree": tree, "truncated": _trunc}
+    return {"success": True, "tree": tree, "truncated": _trunc,
             "share_name": info.get("ShareName") or "", "is_split": info.get("is_split"),
             "split_role": info.get("split_role")}
 
