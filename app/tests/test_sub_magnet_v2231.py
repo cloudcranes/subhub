@@ -426,3 +426,22 @@ def test_apply_best_magnet_when_transfer_yields_nothing(monkeypatch):
     monkeypatch.setattr(T, "_magnet_apply", lambda sub, jid: calls.append((sub, jid)) or sentinel)
     out = T._apply_best(_sub(), job_id=88)
     assert out is sentinel and len(calls) == 1 and calls[0][1] == 88
+
+
+def test_plan_respects_quality_cap(monkeypatch):
+    """订阅 1080p 时不能选 2160p 整季包，避免 4K 大包占满 VPS 磁盘。"""
+    _on(monkeypatch)
+    files4k = [{"name": "剧.S01E%02d.2160p.mkv" % e, "size_bytes": 8_000_000_000}
+               for e in range(1, 3)]
+    files1080 = [{"name": "剧.S01E%02d.1080p.mkv" % e, "size_bytes": 2_000_000_000}
+                for e in range(1, 3)]
+    a = _item("剧[全2集].2160p.WEB-DL", _magnet(91), "a" * 40, size=16_000_000_000)
+    a["files"] = files4k
+    b = _item("剧[全2集].1080p.WEB-DL", _magnet(92), "b" * 40, size=4_000_000_000)
+    b["files"] = files1080
+    monkeypatch.setattr(sub_magnet.magnet_search, "search",
+                        lambda q, limit=50, season=0: {"ok": True, "items": [a, b], "errors": []})
+    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes", lambda c, n: set())
+    p = sub_magnet.plan_for_sub(_sub(quality="1080p"), apply=False)
+    assert p["covered"] == ["S01E01", "S01E02"]
+    assert [g["info_hash"] for g in p["magnet"]] == ["b" * 40]

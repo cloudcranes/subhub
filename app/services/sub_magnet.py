@@ -23,6 +23,36 @@ from core import config, db, log
 from services import episodes, magnet_download, magnet_search, normalize
 
 _YEAR_TAIL_RE = re.compile(r"\s*[（(]\s*(\d{4})\s*[)）]\s*$")
+_PIX_RANK = {"480p": 1, "720p": 2, "1080p": 3, "2160p": 4}
+
+
+def _quality_rank(name):
+    try:
+        q = normalize._parse_quality(str(name or ""))
+    except Exception:
+        q = ""
+    return _PIX_RANK.get(q, 0)
+
+
+def _quality_cap(sub):
+    """订阅清晰度作为硬上限；auto/空表示不限制。"""
+    q = str((sub or {}).get("quality") or "").strip().lower()
+    if q in ("", "auto", "any", "all"):
+        return 0
+    try:
+        q = normalize._parse_quality(q) or q
+    except Exception:
+        pass
+    return _PIX_RANK.get(q, 0)
+
+
+def _max_pack_bytes():
+    """整季包体积上限；0/负数表示不限制。默认 20GB，避免把 50GB+ 4K 包塞进小盘。"""
+    try:
+        gb = float(config.g("MAGNET_MAX_PACK_GB", "20") or 20)
+    except Exception:
+        gb = 20.0
+    return int(gb * 1024 ** 3) if gb > 0 else 0
 
 
 def _retry_h():
@@ -105,7 +135,7 @@ def _year_of_show_dir(show_dir):
     return m.group(1) if m else ""
 
 
-def _pack_files(it):
+def _pack_files(it, quality_cap=0):
     """整季包：把种子内文件清单解析成 [{name,size_bytes,ext,eps}]（只留能解析出集号的视频）。"""
     out = []
     for f in (it.get("files") or []):
@@ -113,6 +143,8 @@ def _pack_files(it):
             continue
         nm = str(f.get("name") or "").strip()
         if not nm:
+            continue
+        if quality_cap and _quality_rank(nm) > quality_cap:
             continue
         ext = os.path.splitext(nm)[1].lower()
         if ext not in magnet_search.VIDEO_EXTS:
@@ -254,12 +286,21 @@ def plan_for_sub(sub, apply=False):
 
     # (season, ep) -> {"it": 磁力条目, "file": 种子内文件名或 None}
     best = {}
+    quality_cap = _quality_cap(sub)
+    max_pack = _max_pack_bytes()
     for it in items:
         title = str(it.get("title") or "")
         magnet = str(it.get("magnet") or "")
         if not magnet:
             continue
-        files = _pack_files(it)
+        # 清晰度高于订阅上限的整季包直接跳过，避免 4K 大包占满小磁盘。
+        if quality_cap and _quality_rank(title) > quality_cap:
+            continue
+        files = _pack_files(it, quality_cap)
+        if files and max_pack and int(it.get("size_bytes") or 0) > max_pack:
+            log.warn("sub_magnet.pack_skip", "too_large %s %s" % (
+                it.get("size_bytes"), title))
+            continue
         if files:
             for f in files:
                 for (s, e) in f["eps"]:
