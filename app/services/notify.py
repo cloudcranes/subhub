@@ -6,10 +6,48 @@
   NOTIFY_TG_CHAT          Telegram chat_id
 """
 import json
+import threading
 import urllib.request
 import urllib.parse
 
 from core import config
+
+# D1-P2：通知发送改为后台异步，避免同步 urlopen(8s) 阻塞持锁的主流程/调度 tick。
+_NOTIFY_Q = []
+_NOTIFY_CV = threading.Condition()
+_NOTIFY_STARTED = [False]
+
+
+def _notify_worker():
+    while True:
+        with _NOTIFY_CV:
+            while not _NOTIFY_Q:
+                _NOTIFY_CV.wait()
+            fn = _NOTIFY_Q.pop(0)
+        try:
+            fn()
+        except Exception:
+            pass
+
+
+def _ensure_worker():
+    if _NOTIFY_STARTED[0]:
+        return
+    with _NOTIFY_CV:
+        if _NOTIFY_STARTED[0]:
+            return
+        _NOTIFY_STARTED[0] = True
+    t = threading.Thread(target=_notify_worker, name="notify-worker", daemon=True)
+    t.start()
+
+
+def _enqueue(fn):
+    _ensure_worker()
+    with _NOTIFY_CV:
+        # 队列上限，防止异常场景无限堆积。
+        if len(_NOTIFY_Q) < 500:
+            _NOTIFY_Q.append(fn)
+            _NOTIFY_CV.notify()
 
 
 def configured():
@@ -32,7 +70,21 @@ def _post_form(url, form, timeout=8):
 
 
 def send(text, title=""):
-    """向所有已配置渠道发送纯文本通知，吞掉异常，返回 {ok, errors[]}。"""
+    """向所有已配置渠道发送纯文本通知，吞掉异常，返回 {ok, errors[]}。
+
+    D1-P2：实际 HTTP 发送投递到后台线程，本函数立即返回（不再阻塞调用方持锁主流程）。
+    """
+    text = (text or "").strip()
+    if not text and not title:
+        return {"ok": False, "errors": ["empty"]}
+    if not configured():
+        return {"ok": True, "sent": 0, "errors": [], "queued": False}
+    _enqueue(lambda: _send_sync(text, title))
+    return {"ok": True, "queued": True}
+
+
+def _send_sync(text, title=""):
+    """同步发送（仅供后台 worker 调用）。"""
     text = (text or "").strip()
     if not text and not title:
         return {"ok": False, "errors": ["empty"]}

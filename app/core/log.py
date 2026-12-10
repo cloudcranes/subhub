@@ -110,12 +110,22 @@ class _FileLock(object):
     def __init__(self, path):
         self._lockpath = path + ".lock"
         self._fh = None
+        self._degraded = False
 
     def __enter__(self):
         try:
             self._fh = open(self._lockpath, "a+")
-        except Exception:
+        except Exception as e:
+            # D6-P2：降级无锁必须留痕（stderr，避免递归写日志），否则无从发现日志交错。
             self._fh = None
+            if not self._degraded:
+                self._degraded = True
+                try:
+                    import sys as _sys
+                    _sys.stderr.write("[log] lock open failed, degraded to lock-free: %s: %s\n" % (
+                        self._lockpath, e))
+                except Exception:
+                    pass
             return self
         try:
             if _fcntl is not None:
