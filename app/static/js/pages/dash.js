@@ -7,18 +7,27 @@ function kpi(label, value, sub, cls, act) {
   return `<div${_attr}><div class="kl">${esc(label)}</div><div class="kv">${esc(value)}</div><div class="ks">${esc(sub || '')}</div></div>`;
 }
 async function loadDash() {
+  // Phase5：代次守卫——多次 loadDash 交错时，只有最后一次的响应允许渲染，
+  // 避免慢响应覆盖新数据；有缓存时刷新失败也不静默，给出提示。
+  const _gen = (window._dashGen = (window._dashGen || 0) + 1);
   const _c = Cache.get('dash', 600000), _cm = Cache.get('metrics', 600000);
   if (_c) { try { renderDash(_c, _cm); } catch (e) {} }
   try {
     const r = await api('/api/dashboard');
+    if (_gen !== window._dashGen) return;   // 已有更新的请求接管
     Cache.set('dash', r);
     let m = null;
     try { m = await api('/api/metrics'); if (m) Cache.set('metrics', m); } catch (e) { /* 指标为可选增强 */ }
+    if (_gen !== window._dashGen) return;
     renderDash(r, m);
   } catch (e) {
+    if (_gen !== window._dashGen) return;
     if (!_c) {
       toast('仪表盘加载失败：' + e.message, 'err');
       stateView('#dashgrid', {error: e, retry: loadDash, text: '仪表盘加载失败：' + e.message});
+    } else {
+      // 有缓存时刷新失败：不清空旧数据，但提示用户数据可能过期
+      toast('仪表盘刷新失败，当前显示缓存数据：' + e.message, 'warn');
     }
   }
 }

@@ -454,16 +454,26 @@ async function loadSubs() {
 }
 async function loadArchivedMeta() {
   if (!SUBARCH.length) return;
+  // Phase5：代次守卫 + AbortController——归档列表被重新加载（loadSubs 替换 SUBARCH）后，
+  // 旧的 meta 请求不能再用旧响应覆盖新列表，否则归档订阅永远停在「待运行」。
+  const _gen = (window._subarchGen = (window._subarchGen || 0) + 1);
+  const _idsAtStart = SUBARCH.map(x => int(x.id)).join(',');
   try {
     const CHUNK = 16;
     for (let off = 0; off < SUBARCH.length; off += CHUNK) {
+      if (_gen !== window._subarchGen) return;               // 已有更新的加载接管
       const full = await api(`/api/pan/subscriptions?meta=1&archived=1&limit=${CHUNK}&offset=${off}`, {timeout: 30000});
+      if (_gen !== window._subarchGen) return;
+      if (SUBARCH.map(x => int(x.id)).join(',') !== _idsAtStart) return;  // 归档集合已变，放弃本次合并
       const byId = {};
       (Array.isArray(full) ? full : []).forEach(x => { byId[x.id] = x; });
       SUBARCH = SUBARCH.map(x => byId[x.id] ? Object.assign({}, x, byId[x.id]) : x);
       if (SUBFILTER === 'archived') renderSubs();
     }
-  } catch (e) {}
+  } catch (e) {
+    // Phase5：不再完全静默；保留旧数据但记录警示（仅在仍是当前代时提示）
+    if (_gen === window._subarchGen) { try { console.warn('归档订阅状态同步失败：', e && e.message); } catch (_) {} }
+  }
 }
 async function archiveSub(id, on, enable) {
   try {
@@ -598,16 +608,22 @@ function onSubSearch(v) { SUBQ = (v || '').trim(); renderSubs(); }
 async function panPlan(id, btn) {
   /* C-2：单订阅预演后台化——复用 batch/plan 端点 + 1500ms 轮询状态，抽屉内不确定进度 + 取消；
      不再做 timeout:70000 的同步长轮询 */
+  // Phase5：in-flight + 代次守卫——重复点击只保留最后一次；旧 job 的轮询不得覆盖新抽屉。
+  if (window._panPlanState && window._panPlanState.busy) return;
+  const _gen = (window._panPlanGen = (window._panPlanGen || 0) + 1);
+  const _st = window._panPlanState = {busy: true, gen: _gen, stopped: false};
   if (btn) setBusy(btn, true, '预演中…');
-  let job = null;
+  let job = null, owner = '';
   try {
     const r = await api('/api/pan/subscriptions/batch/plan', {method: 'POST', body: JSON.stringify({ids: [int(id)]}), timeout: 15000});
-    job = r && r.job; _planOwner = (r && r.owner) || '';
+    job = r && r.job; owner = (r && r.owner) || ''; _planOwner = owner;
   } catch (e) {
+    _st.busy = false;
     if (btn) setBusy(btn, false);
     toast('预演失败：' + e.message, 'err');
     return;
   }
+  _st.busy = false;
   if (btn) setBusy(btn, false);
   if (!job) { toast('预演启动失败', 'err'); return; }
   openDrawer('预演 · 订阅 #' + id, `
@@ -616,25 +632,39 @@ async function panPlan(id, btn) {
       <div class="small" id="ppHint" style="margin-top:6px">正在后台聚合并生成预演…</div>
       <div style="margin-top:12px"><button id="ppCancel" class="ghost btn-mini">取消</button></div>
     </div>`, {sub: '仅预演，不会写入任何文件'});
-  let stopped = false, fails = 0, elapsed = 0;
-  const stop = () => { stopped = true; };
+  const stop = () => { _st.stopped = true; };
+  // 本抽屉的身份标记：只有当前代且抽屉仍是自己创建的，才允许写入/继续轮询
+  const _mine = () => (_gen === window._panPlanGen && !_st.stopped && !!$('#ppHint'));
+  const _failDrawer = (msg) => {
+    if (!_mine()) return;
+    const box = $('#ppHint');
+    if (box) box.innerHTML = '<span class="err">' + esc(msg) + '</span> <button class="ghost btn-mini" id="ppRetry">重试</button>';
+    const rb = $('#ppRetry'); if (rb) rb.onclick = () => { closeDrawer(); panPlan(id, null); };
+  };
   const cbtn = $('#ppCancel');
   if (cbtn) cbtn.onclick = async () => {
     stop();
-    try { await api('/api/pan/subscriptions/batch/plan/cancel', {method: 'POST', body: JSON.stringify({job, owner: _planOwner})}); } catch (e) {}
+    try { await api('/api/pan/subscriptions/batch/plan/cancel', {method: 'POST', body: JSON.stringify({job, owner})}); } catch (e) {}
     cbtn.disabled = true;
     const h = $('#ppHint'); if (h) h.textContent = '已取消';
     toast('已取消预演', '');
   };
   const mask = $('#drawerMask');
-  if (mask) mask.addEventListener('click', e => { if (e.target === mask || e.target.closest('[data-close]')) stop(); });
+  if (mask) {
+    const _mk = (e) => { if (e.target === mask || e.target.closest('[data-close]')) stop(); };
+    mask.addEventListener('click', _mk);
+    // 抽屉关闭时解绑，避免随 mask 复用累积监听
+    const _cleanup = () => { try { mask.removeEventListener('click', _mk); } catch (e) {} };
+    _st.cleanup = _cleanup;
+  }
+  let fails = 0, elapsed = 0;
   const tick = async () => {
-    if (stopped) return;
-    if (!$('#ppHint')) return;             // 抽屉已关闭
+    if (!_mine()) return;
     elapsed += 1500;
-    if (elapsed > 120000) { toast('预演耗时较长，请稍后在任务页查看', 'warn'); return; }
+    if (elapsed > 120000) { _failDrawer('预演耗时较长，请稍后在任务页查看'); return; }
     try {
       const s = await api('/api/pan/subscriptions/batch/plan/status?job=' + encodeURIComponent(job), {timeout: 15000});
+      if (!_mine()) return;
       fails = 0;
       if (s.status === 'done') {
         const r0 = (s.results || [])[0] || null;
@@ -643,19 +673,20 @@ async function panPlan(id, btn) {
         if (!rich) {
           /* 后台任务仅回传摘要；再取一次完整预演（命中 _plan 缓存，通常秒返回） */
           try { const fp = await api('/api/pan/subscriptions/' + id + '/plan', {timeout: 30000}); if (fp && !fp.preparing) plan = fp; } catch (e) {}
+          if (!_mine()) return;
         }
         if (plan) renderPlan(id, plan); else { closeDrawer(); toast('预演无结果', 'warn'); }
         return;
       }
       if (s.status === 'cancelled') { const h = $('#ppHint'); if (h) h.textContent = '已取消'; return; }
-      if (s.status === 'error') { toast('预演出错：' + (s.error || '未知错误'), 'err'); return; }
+      if (s.status === 'error') { _failDrawer('预演出错：' + (s.error || '未知错误')); return; }
       const done = int(s.done) || 0, tot = int(s.total) || 0;
       const h = $('#ppHint'); if (h) h.textContent = '正在后台聚合…' + (tot ? '（' + done + '/' + tot + '）' : '');
     } catch (e) {
       fails++;
-      if (fails > 3) { toast('状态刷新失败：' + e.message, 'err'); return; }
+      if (fails > 3) { _failDrawer('状态刷新失败：' + e.message); return; }
     }
-    if (!stopped) setTimeout(tick, 1500);
+    if (_mine()) setTimeout(tick, 1500);
   };
   setTimeout(tick, 1500);
 }
@@ -846,7 +877,13 @@ async function batchPlan(btn) {
     };
     // 抽屉被关闭（点 ✕/遮罩/data-close）时立即停表；DOM 检测在 tick 内兜底
     const mask = $('#drawerMask');
-    if (mask) mask.addEventListener('click', e => { if (e.target === mask || e.target.closest('[data-close]')) _bpStop(); });
+    if (mask) {
+      const _mk = e => { if (e.target === mask || e.target.closest('[data-close]')) _bpStop(); };
+      mask.addEventListener('click', _mk);
+      // Phase5：解绑，避免随 mask 复用累积监听
+      if (window._bpMaskCleanup) { try { window._bpMaskCleanup(); } catch (_) {} }
+      window._bpMaskCleanup = () => { try { mask.removeEventListener('click', _mk); } catch (_) {} };
+    }
     tick();
   } catch (e) { toast('批量预演失败：' + e.message, 'err'); }
   finally { setBusy(btn, false); }

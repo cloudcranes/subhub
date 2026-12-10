@@ -348,13 +348,27 @@ async function loadAuth() {
   } catch (e) { b.textContent = '读取失败'; }
 }
 async function toggleAuth() {
-  const b = $('#authbtn'), on = b && b.dataset.on === '1';
+  // Phase5：切换访问令牌是安全降级（关闭后局域网免认证），关闭前需二次确认；
+  // 并加 in-flight 守卫，避免 dataset.on 异步填充期间读改写 TOCTOU 触发重复切换。
+  if (window._authBusy) { toast('正在切换，请稍候', 'warn'); return; }
+  const b = $('#authbtn');
+  if (!b || b.dataset.on == null || b.dataset.on === '') { toast('状态尚未就绪，请稍候再试', 'warn'); return; }
+  const on = b.dataset.on === '1';
+  if (on) {
+    const ok = await confirmDialog('关闭访问令牌要求后，局域网内任何设备都能免认证访问本程序（含写入/删除）。确定关闭？', {
+      title: '关闭访问令牌', confirmText: '关闭认证', danger: true
+    });
+    if (!ok) return;
+  }
+  if (window._authBusy) { toast('正在切换，请稍候', 'warn'); return; }
+  window._authBusy = true;
   try {
     const r = await api('/api/settings/auth', {method: 'POST', body: JSON.stringify({enabled: !on})});
     toast('访问令牌要求已' + (r.required ? '开启' : '关闭'), 'ok');
     if (!r.required) { const body = $('#tokbody'); if (body) body.innerHTML = '点击「显示令牌」查看当前访问令牌。'; }
     loadAuth();
   } catch (e) { toast('切换失败：' + e.message, 'err'); }
+  finally { window._authBusy = false; }
 }
 
 /* T-03：设置页 dirty 提示 + 分组锚点 */

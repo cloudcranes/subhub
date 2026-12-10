@@ -264,11 +264,16 @@ function renderTasks() {
 }
 async function taskMore() {
   if (TASK_MORE_BUSY || !TASK_HAS_MORE) return;   // M10：请求下一批（服务端 before_id 游标）
+  // Phase5：代次守卫——loadTasks 整体替换 TASKS 期间，旧分页结果不得追回到新列表。
+  const _gen = (window._taskListGen = (window._taskListGen || 0) + 1);
+  const _sigAtStart = _TASK_SIG;
   TASK_MORE_BUSY = true;
   try {
     let url = '/api/tasks?limit=' + TASK_PAGE_SIZE;
     if (TASK_CURSOR != null) url += '&before_id=' + TASK_CURSOR;
     const r = await api(url, {timeout: 20000});
+    // 列表已被 loadTasks 重新加载（代次变化 或 TASKS 首屏已变）→ 丢弃本次追加
+    if (_gen !== window._taskListGen) return;
     const add = (r && r.jobs) || [];
     const seen = new Set(TASKS.map(j => Number(j.id)));
     add.forEach(j => { const id = Number(j.id); if (!seen.has(id)) { TASKS.push(j); seen.add(id); } });
@@ -323,6 +328,8 @@ async function gotoTask(id) {
 
 async function loadTasks(silent) {
   const my = ++TASK_REQ;
+  // Phase5：整体重载列表 → 递增分页代次，令在途的 taskMore 追加作废
+  window._taskListGen = (window._taskListGen || 0) + 1;
   try {
     const _c = Cache.get('tasks', 3600000);
     if (Array.isArray(_c) && _c.length && !TASKS.length) { TASKS = _c; renderTaskStats(taskSummary(TASKS)); renderTasks(); }
@@ -662,6 +669,10 @@ async function stopAllTransfer(btn) {
 
 /* ===== P2-4 复核编辑 ===== */
 async function openReviewEditor(id) {
+  // Phase5：进入复核会替换抽屉内容，必须停掉任务详情轮询并清掉详情 id，
+  // 否则旧 job 的轮询 body/footer 会覆盖复核抽屉。
+  jobStopPoll();
+  _JOB_DETAIL_ID = null;
   let rec = null;
   try {
     const r = await api('/api/review/list?limit=200', {timeout: 15000});

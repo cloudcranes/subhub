@@ -166,12 +166,16 @@ async function orgPreview() {
 }
 
 async function orgApply() {
+  // Phase5：in-flight 守卫——避免并发两次 apply 在同一批条目上（后端 library_apply 无跨请求互斥）。
+  if (window._orgApplyBusy) { toast('整理已在进行中，请稍候', 'warn'); return; }
   const ids = [...ORG.sel];
   if (!ids.length) return;
   const ok = await confirmDialog(`将对 ${ids.length} 个条目执行目录移动/改名/文件整理。会先生成 manifest，可用 manifest 回滚；确认执行？`, {
     title: '确认整理 123 文件', confirmText: '确认执行'
   });
   if (!ok) return;
+  if (window._orgApplyBusy) { toast('整理已在进行中，请稍候', 'warn'); return; }
+  window._orgApplyBusy = true;
   try {
     const r = await api('/api/library/audit/apply', {
       method: 'POST', body: JSON.stringify({ item_ids: ids, dry_run: false, confirm: true }), timeout: 30000
@@ -181,21 +185,28 @@ async function orgApply() {
     ORG.job = Number(r.job || 0);
     orgPollApply(ORG.job);
   } catch (e) { toast('执行失败：' + e.message, 'err'); }
+  finally { window._orgApplyBusy = false; }
 }
 
 function orgPollApply(jid) {
   if (!jid) return;
-  const timer = setInterval(async () => {
+  // Phase5：定时器挂到 ORG.timer，切换/重入时清理，避免叠加；每 tick 有 in-flight 守卫。
+  if (ORG.timer) { clearInterval(ORG.timer); ORG.timer = null; }
+  let _inflight = false;
+  ORG.timer = setInterval(async () => {
+    if (_inflight) return;
+    _inflight = true;
     try {
       const r = await api('/api/jobs/' + jid, { timeout: 12000 });
       if (!r || !r.ok) return;
       if (r.status === 'running' || r.status === 'queued') return;
-      clearInterval(timer);
+      clearInterval(ORG.timer); ORG.timer = null;
       toast(r.message || '整理结束', r.status === 'done' ? 'ok' : 'err');
       ORG.audit = null; ORG.sel.clear();
       await loadOrganize(false);
       loadOrgManifests();
     } catch (e) { /* retry */ }
+    finally { _inflight = false; }
   }, 3000);
 }
 

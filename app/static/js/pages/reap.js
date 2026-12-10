@@ -88,11 +88,22 @@ async function reapAsync(url, body, loading) {
   } catch (e) { reapOut('出错：' + e.message); if (box) box.innerHTML = ''; }
 }
 async function reapApply() {
+  // Phase5：in-flight 守卫——在途期间禁止再次确认，避免本地文件被重复删除（不可恢复）。
+  if (window._reapBusy) { toast('清理已在进行中，请稍候', 'warn'); return; }
   if (!(await confirmDialog('确认执行本地清理？\n将永久删除符合条件的本地文件（云端 + strm 为备份，删除不可恢复）。', {confirmText:'执行清理', danger:true}))) return;
-  const p = _reapParams(); p.confirm = true;
-  await reapAsync('/api/reap/apply', p, '已提交，执行中，请稍候…');
+  if (window._reapBusy) { toast('清理已在进行中，请稍候', 'warn'); return; }   // confirm 期间可能已被另一次点击置位
+  window._reapBusy = true;
+  try {
+    const p = _reapParams(); p.confirm = true;
+    await reapAsync('/api/reap/apply', p, '已提交，执行中，请稍候…');
+  } finally { window._reapBusy = false; }
 }
 async function reapPurge() {
+  if (window._reapBusy) { toast('清理已在进行中，请稍候', 'warn'); return; }
   if (!(await confirmDialog('清空回收站中超过 7 天的文件？', {confirmText:'清空回收站', danger:true}))) return;
-  await reapAsync('/api/reap/trash', {confirm: true, older_days: 7}, '已提交，清理中…');
+  if (window._reapBusy) { toast('清理已在进行中，请稍候', 'warn'); return; }
+  window._reapBusy = true;
+  try {
+    await reapAsync('/api/reap/trash', {confirm: true, older_days: 7}, '已提交，清理中…');
+  } finally { window._reapBusy = false; }
 }

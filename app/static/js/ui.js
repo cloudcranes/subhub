@@ -148,8 +148,14 @@ async function showPreview(sc, rc, opts) {
   });
   const body = $('#drawerMask .drawer-body');
   const act = $('#pvact');
+  // Phase5：锁定本次抽屉的节点身份。60s 解析期间用户可能关闭/换抽屉，
+  // 结果只能写入仍存活且属于自己的 body/act，否则丢弃——避免写入脱离 DOM 的死节点。
+  const _myBody = body;
+  const _alive = () => (_myBody && document.body.contains(_myBody) && _myBody === $('#drawerMask .drawer-body'));
+  const _myAct = act;
   try {
     const r = await api(`/api/pan/share/list?shareCode=${encodeURIComponent(sc)}&receiveCode=${encodeURIComponent(rc || '')}&depth=3`, {timeout: 60000});
+    if (!_alive()) return;
     if (!r || !r.success) {
       body.innerHTML = `<div class="notice warn">解析失败，未开启转存：${esc((r && r.error) || '未知错误')}</div>`;
       return;
@@ -171,21 +177,21 @@ async function showPreview(sc, rc, opts) {
       body.innerHTML = `<p class="small">共 ${tree.length} 项${r.truncated ? '（已截断）' : ''}</p><div class="preview-tree">` +
         tree.map(n => `<div class="pvnode" style="padding-left:${n.depth * 18}px"><span class="nm ${n.isDir ? 'pvdir' : ''}">${n.isDir ? '📁' : '🎬'} ${esc(n.name)}</span>${(!n.isDir && n.size) ? `<span class="sz">${fmtSize(n.size)}</span>` : ''}</div>`).join('') + '</div>';
     }
-    if (act) {
-      act.disabled = false;
-      act.onclick = async () => {
+    if (_myAct && document.body.contains(_myAct)) {
+      _myAct.disabled = false;
+      _myAct.onclick = async () => {
         let picks = null;
         if (pickable) {
           picks = [...body.querySelectorAll('.pvck:checked')].map(x => x.dataset.rel);
           if (!picks.length) { toast('请至少勾选一项'); return; }
         }
-        setBusy(act, true, '处理中…');
+        setBusy(_myAct, true, '处理中…');
         try { if (opts.onAction) await opts.onAction(picks); closeDrawer(); }
-        catch (e) { toast('操作失败：' + e.message, 'err'); setBusy(act, false); }
+        catch (e) { toast('操作失败：' + e.message, 'err'); setBusy(_myAct, false); }
       };
     }
   } catch (e) {
-    if (body) body.innerHTML = `<div class="notice warn">出错，未开启转存：${esc(e.message)}</div>`;
+    if (_alive()) body.innerHTML = `<div class="notice warn">出错，未开启转存：${esc(e.message)}</div>`;
   }
 }
 

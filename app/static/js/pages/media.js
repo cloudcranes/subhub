@@ -223,12 +223,19 @@ async function cloudRename(i) {
 }
 async function cloudDel(i) {
   const x = CLOUD_ITEMS[i]; if (!x) return;
+  // Phase5：in-flight 守卫——避免同一 123 路径被并发删除两次。
+  const _key = 'clouddel:' + (x.path || '');
+  window._cloudDelSet = window._cloudDelSet || new Set();
+  if (window._cloudDelSet.has(_key)) { toast('该目录正在删除中，请稍候', 'warn'); return; }
   if (!(await confirmDialog('将「' + x.name + '」移入 123 云盘回收站？\n可在 123 云盘恢复，但请确认不是正在播放的目录。', {confirmText:'删除', danger:true}))) return;
+  if (window._cloudDelSet.has(_key)) { toast('该目录正在删除中，请稍候', 'warn'); return; }
+  window._cloudDelSet.add(_key);
   try {
     const r = await api('/api/cloud/delete', {method: 'POST', body: JSON.stringify({path: x.path}), timeout: 30000});
     if (!r.success) throw new Error(r.error || '删除失败');
     toast('已移入回收站', 'ok'); loadCloud();
   } catch (e) { toast('删除失败：' + e.message, 'err'); }
+  finally { window._cloudDelSet.delete(_key); }
 }
 async function strmRun(btn) {
   if (!btn && typeof event !== 'undefined' && event) btn = event.currentTarget || event.target;
