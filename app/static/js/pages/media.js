@@ -139,7 +139,7 @@ function feiniuCard(x, i) {
   return `<button class="fitem" onclick="openFeiniuItem('${attrJS(x.guid)}')">
     <div class="fposter"><span class="fph">${initial}</span>${img}</div>
     <div class="fname">${esc(name)}</div>
-    <div class="fmeta">${esc(x.kind || '')}${x.year ? ' · ' + esc(x.year) : ''}${x.type === 'TV' && x.number_of_seasons ? ' · ' + x.number_of_seasons + ' 季' : ''}${x.type === 'TV' && int(x.number_of_episodes) ? ' · ' + int(x.number_of_episodes) + ' 集' : ''}</div>
+    <div class="fmeta">${esc(x.kind || '')}${x.year ? ' · ' + esc(x.year) : ''}${x.type === 'TV' && x.number_of_seasons ? ' · ' + esc(x.number_of_seasons) + ' 季' : ''}${x.type === 'TV' && int(x.number_of_episodes) ? ' · ' + int(x.number_of_episodes) + ' 集' : ''}</div>
   </button>`;
 }
 
@@ -148,13 +148,13 @@ async function openFeiniuItem(guid) {
     const d = await api('/api/feiniu/item?guid=' + encodeURIComponent(guid), {timeout: 30000});
     const epNow = int(d.number_of_episodes) || 0;
     const epText = (d.type === 'TV' && d.number_of_seasons)
-      ? (' · ' + d.number_of_seasons + ' 季 ' + epNow + ' 集')
+      ? (' · ' + esc(d.number_of_seasons) + ' 季 ' + esc(epNow) + ' 集')
       : '';
     let html = `<div class="fdhead">${d.poster ? `<img class="fdposter" src="${esc(d.poster)}" alt="">` : ''}
       <div><h3>${esc(feiniuName(d))}</h3><div class="small">${esc(d.kind || '')}${d.year ? ' · ' + esc(d.year) : ''}${epText}</div>
       ${d.overview ? `<p class="small fdov">${esc(d.overview)}</p>` : ''}</div></div>`;
     if (d.seasons && d.seasons.length) {
-      html += '<div class="ep-list">' + d.seasons.map(s => `<details class="season" ${s.season === 1 ? 'open' : ''}><summary>${esc(s.title)} · ${s.episode_count} 集</summary>` +
+      html += '<div class="ep-list">' + d.seasons.map(s => `<details class="season" ${s.season === 1 ? 'open' : ''}><summary>${esc(s.title)} · ${esc(s.episode_count)} 集</summary>` +
         s.episodes.map(e => `<div class="ep-row"><span class="epno">S${String(e.season || s.season || 0).padStart(2,'0')}E${String(e.episode || 0).padStart(2,'0')}</span><span class="ept">${esc(e.title || '')}</span><span class="eps">${feiniuSize(e.size)}</span></div>`).join('') + '</details>').join('') + '</div>';
     } else if (d.files && d.files.length) {
       html += '<div class="ep-list">' + d.files.map(f => `<div class="ep-row"><span class="ept mono">${esc(f.path || '')}</span><span class="eps">${feiniuSize(f.size)}</span></div>`).join('') + '</div>';

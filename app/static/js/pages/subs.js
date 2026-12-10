@@ -315,7 +315,10 @@ function subCountText() {
 
 /* 海报单独批量拉取：不依赖耗时较长的 123 目录完成度扫描，先让卡片出图 */
 async function loadSubPosters() {
+  // D5-P2：代次守卫——切页/重复进入时旧的海报请求结果不再覆写当前视图。
+  const _gen = (window._posterGen = (window._posterGen || 0) + 1);
   const r = await api('/api/pan/subscriptions/posters', {timeout: 30000});
+  if (_gen !== window._posterGen) return;
   const map = (r && r.posters) || {};
   let changed = false;
   SUBS.forEach(x => {
@@ -1077,9 +1080,12 @@ async function saveEdit(btn) {
 /* M-22：订阅详情「计算中」自动轮询刷新（无需手动点重新加载） */
 let _DETAIL_TIMER = null, _DETAIL_ID = null;
 function detailStopPoll() { if (_DETAIL_TIMER) { clearTimeout(_DETAIL_TIMER); _DETAIL_TIMER = null; } }
-function detailAutoRefresh(id) {
+function detailAutoRefresh(id, _n) {
   detailStopPoll();
   _DETAIL_ID = id;
+  const n = (typeof _n === 'number' ? _n : 0);
+  // D5-P2：限制最大自动刷新次数（20 次 ≈ 1 分钟），避免后端长期 computing 时无限轮询。
+  if (n >= 20) return;
   _DETAIL_TIMER = setTimeout(async () => {
     const mark = document.querySelector('#drawerMask [data-detail-id]');
     if (!mark || mark.getAttribute('data-detail-id') !== String(id)) { detailStopPoll(); return; }
@@ -1087,7 +1093,7 @@ function detailAutoRefresh(id) {
       const r = await api('/api/pan/subscriptions/' + id + '/detail', {timeout: 15000});
       if (r && r.ok && !r.computing) { detailSub(id); return; }
     } catch (e) {}
-    if (_DETAIL_ID === id) detailAutoRefresh(id);
+    if (_DETAIL_ID === id) detailAutoRefresh(id, n + 1);
   }, 3000);
 }
 async function detailSub(id) {
@@ -1165,7 +1171,7 @@ function cronPreview(inputId, prevId) {
       const runs = r.runs || [];
       // M-20：无匹配时间时展示后端 note 兜底，避免空白
       if (!runs.length) { pv.innerHTML = '<span class="small">' + esc(r.note || '该表达式近期无匹配时间') + '</span>'; return; }
-      pv.innerHTML = '未来运行：<b>' + runs.join('</b> · <b>') + '</b>';
+      pv.innerHTML = '未来运行：<b>' + runs.map(esc).join('</b> · <b>') + '</b>';
     } catch (e) { pv.innerHTML = ''; }
   }, 300);
 }
