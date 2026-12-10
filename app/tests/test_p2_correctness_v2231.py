@@ -71,7 +71,12 @@ def test_a14_set_cur_jobid_roundtrip_and_cleanup():
 
 # ──────────────────────── A-15：_move_picks_from_tmp ok 判定 ─────────────────
 def _stub_move_env(monkeypatch, *, ex_names, move_results):
-    from services import transfer, normalize
+    from services import transfer, normalize, episodes
+    # _move_picks_from_tmp 现今会在集级去重阶段调用 resolve_show_dir_multi +
+    # _scan_eps_strict（真实 network 扫描）。测试必须同 stub，否则会走真实 123 列举：
+    # 无凭据时抛「未配置」，有凭据时打到真实接口 —— 两者都会让断言失真。
+    monkeypatch.setattr(episodes, "resolve_show_dir_multi", lambda cat, names: ("123", "剧X"))
+    monkeypatch.setattr(episodes, "_scan_eps_strict", lambda fid: set())
     monkeypatch.setattr(transfer.guards, "check_space", lambda need: (True, "ok"))
     monkeypatch.setattr(transfer.guards, "cross_dir_dupes", lambda cat, pn, bases: [])
     monkeypatch.setattr(transfer, "_cd2_list_dirs",

@@ -198,6 +198,12 @@ def login(force=False):
         tok = _load_disk_token()
         if tok:
             return tok
+    # 401 后的强制重登默认冷却 30 分钟：token 被安卓端挤掉时，
+    # 不再每个请求都重新登录，避免反复把安卓端踢下线。
+    # 冷却期内直接复用现有 token——这是一条无需账号密码的短路，
+    # 必须在凭据校验之前判定，否则测试/无凭据环境下会误抛「未配置」。
+    if force and _TOKEN["token"] and now - _LAST_LOGIN < _RELOGIN_COOLDOWN:
+        return _TOKEN["token"]
     user = (g("PAN123_USER", "") or "").strip()
     pwd = g("PAN123_PASS", "") or ""
     if not user or not pwd:
@@ -206,8 +212,6 @@ def login(force=False):
         now = time.time()
         if not force and _TOKEN["token"] and _TOKEN["exp"] > now + 300:
             return _TOKEN["token"]
-        # 401 后的强制重登默认冷却 30 分钟：token 被安卓端挤掉时，
-        # 不再每个请求都重新登录，避免反复把安卓端踢下线。
         if force and _TOKEN["token"] and now - _LAST_LOGIN < _RELOGIN_COOLDOWN:
             return _TOKEN["token"]
         r = _req(LOGIN_URL, {"passport": user, "password": pwd, "remember": True}, auth=False)
