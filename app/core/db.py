@@ -548,6 +548,40 @@ def prune_backups(keep=7, bdir=None):
     return n
 
 
+def prune_history(job_keep=2000, notif_keep=1000):
+    """D6-P2：保留策略——裁剪历史通知与已终结 job，防止无界增长。
+
+    只删「已完成/失败/跳过」等终态 job 与已读旧通知；不触碰台账
+    (transferred_item / magnet_ledger) 与仍在 queued/running 的 job。
+    返回 {jobs, notifs} 删除数量。
+    """
+    res = {"jobs": 0, "notifs": 0}
+    try:
+        _job_keep = max(100, int(job_keep or 2000))
+        _notif_keep = max(100, int(notif_keep or 1000))
+    except Exception:
+        _job_keep, _notif_keep = 2000, 1000
+    try:
+        with _lock, connx() as c:
+            # 只保留最新 N 条终态 job；排队/运行中的绝不删。
+            cur = c.execute(
+                "DELETE FROM job WHERE status NOT IN ('queued','running','downloading') "
+                "AND id NOT IN (SELECT id FROM job ORDER BY id DESC LIMIT ?)",
+                (_job_keep,))
+            res["jobs"] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+            cur = c.execute(
+                "DELETE FROM notif WHERE id NOT IN "
+                "(SELECT id FROM notif ORDER BY id DESC LIMIT ?)",
+                (_notif_keep,))
+            res["notifs"] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+    except Exception as e:
+        try:
+            log.warn("db.prune_history", e)
+        except Exception:
+            pass
+    return res
+
+
 def add_pan_sub(name, keyword, category, media_type="tv", interval_hours=3,
                 rename_regex=None, rename_repl=None, ep_template=None, cron=None,
                 quality="2160p", max_episodes_per_run=0, season=0, archived=0, tmdb_id=0,

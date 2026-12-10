@@ -796,6 +796,12 @@ def _db_backup_loop():
                     db.prune_backups(7)
                 except Exception:
                     pass
+                # D6-P2：顺带裁剪历史 job/notif，防止无界增长。
+                try:
+                    pr = db.prune_history()
+                    log.info("db.prune_history", "jobs=%s notifs=%s" % (pr.get("jobs"), pr.get("notifs")))
+                except Exception:
+                    pass
                 log.info("db.backup", "ok path=%s bytes=%s" % (res.get("path"), res.get("bytes")))
             else:
                 log.err("db.backup.fail", None, "path=%s err=%s integrity=%s" % (
