@@ -41,6 +41,10 @@ def handle(h, path, method, q, body):
         if res is None:
             h._json(404, {"ok": False, "error": "job not found", "job_id": jid})
             return True
+        if res.get("ok") is False:
+            # 修正无处落盘（无关联台账行）：复核保持开启，返回 409 让前端提示重试
+            h._json(409, res)
+            return True
         h._json(200, res)
         return True
 

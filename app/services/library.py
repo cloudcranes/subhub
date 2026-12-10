@@ -53,14 +53,26 @@ def find_series(title, root=None):
     if not nt or not os.path.isdir(root):
         return None
     best = None
+    best_sim = -1.0
     for name, path in _series_dirs(root):
         nn = _norm(_strip_year(name))
         if not nn:
             continue
         if nn == nt:
             return path
-        if (nt in nn or nn in nt) and best is None:
-            best = path
+        if nt in nn or nn in nt:
+            # 子串包含命中可能有多个（如「深夜食堂」vs「深夜食堂2」「深夜食堂 东京故事」）。
+            # 原来只取第一个命中，会漏转/转错季。这里按相似度（长度接近 + 公共前缀）
+            # 选最贴近标题的那个，而不是列表里第一个。
+            _common = 0
+            for a, b in zip(nt, nn):
+                if a != b:
+                    break
+                _common += 1
+            sim = _common / float(max(len(nt), len(nn)) or 1)
+            if sim > best_sim:
+                best_sim = sim
+                best = path
     return best
 
 

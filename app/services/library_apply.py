@@ -17,11 +17,11 @@ import uuid
 from collections import defaultdict
 
 from core import categories, config, db, log
-from core.state import HERE, VIDEO_EXTS
+from core.state import DATA_DIR, HERE, VIDEO_EXTS
 from integrations import pan123
 from services import library_audit, normalize, strm
 
-_DATA_DIR = os.path.join(HERE, "data")
+_DATA_DIR = DATA_DIR
 MANIFEST_DIR = os.path.join(_DATA_DIR, "library_manifests")
 _MAX_ITEMS = 10
 _MAX_FILES = 200

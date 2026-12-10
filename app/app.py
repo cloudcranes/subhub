@@ -15,6 +15,14 @@ from api import reap as reap_api
 from services import downloader, xunlei_trash
 
 db.init()
+# P0-3：把旧 APPDEST/data 迁到持久化目录（升级即丢的 manifest/overrides/缓存）。
+try:
+    state.migrate_legacy_data()
+except Exception as _e:
+    try:
+        log.err("app.migrate_legacy_data", _e)
+    except Exception:
+        pass
 
 _API_GROUPS = (cd2api, overview, search, subs, cloud, feiniu, tasks, settings, reap_api, dashboard, downloads, review, runtime, xunlei, library)
 
@@ -202,6 +210,36 @@ def _ip_is_loopback(ip):
 def _is_local_effective(client_address, headers):
     """A-05/D-01：经可信代理解析后的真实来源，仅回环/unix 视为本机可信。"""
     return _ip_is_loopback(_effective_client_ip(client_address, headers))
+
+
+def _is_unix_conn(handler):
+    """请求是否来自 APPDEST/app.sock（fnOS trim_http_cgi 网关转发路径）。
+
+    网关路径无法证明真实来源是本机：任何已登录 fnOS 的账号（含非管理员）都会经它进来，
+    所以它不能当作「本机可信」来发放访问令牌。
+    """
+    try:
+        return bool(getattr(getattr(handler, "server", None), "is_unix", False))
+    except Exception:
+        return False
+
+
+def _token_disclosure_allowed(handler, client_address, headers):
+    """访问令牌明文下发闸门。
+
+    默认（SUBHUB_TOKEN_DISCLOSURE=loopback）只允许回环 TCP 直连；unix 网关路径一律拒绝，
+    避免非管理员 fnOS 账号经网关拿到令牌后越权。
+    飞牛桌面端提示依赖网关路径时，可设 SUBHUB_TOKEN_DISCLOSURE=local 恢复旧行为。
+    """
+    try:
+        mode = str(config.g("SUBHUB_TOKEN_DISCLOSURE", "loopback") or "loopback").strip().lower()
+    except Exception:
+        mode = "loopback"
+    if mode in ("local", "1", "true", "yes", "on"):
+        return _is_local_effective(client_address, headers)
+    if _is_unix_conn(handler):
+        return False
+    return _is_local_effective(client_address, headers)
 
 
 _LAN_WRITE_PATHS = frozenset({
@@ -506,8 +544,9 @@ class H(BaseHTTPRequestHandler):
                 html, ctype = _login_page()
                 return self._json(401, {"ok": False, "error": "invalid token", "reqid": reqid})
             # 本机可查询访问令牌（供飞牛桌面端提示，不对外暴露）。
+            # 网关（unix socket）路径默认拒绝：非管理员 fnOS 账号也能经网关进来。
             if method == "GET" and path == "/api/access_token":
-                if not _is_local_effective(_ca, self.headers):
+                if not _token_disclosure_allowed(self, _ca, self.headers):
                     return self._json(403, {"ok": False, "error": "local only", "reqid": reqid})
                 return self._json(200, {"ok": True, "token": _tok})
             if method == "GET" and path in ("/", "/index.html"):
@@ -564,6 +603,8 @@ class H(BaseHTTPRequestHandler):
 class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
     allow_reuse_address = True
+    # 供 _is_unix_conn 识别网关转发路径（令牌下发闸门用）
+    is_unix = True
 
 
 def _serve_unix():
@@ -616,6 +657,33 @@ def _runtime_cleanup_loop():
         time.sleep(6 * 3600)
 
 
+def _db_backup_loop():
+    """P0-4：每日在线备份 + 完整性检查 + 只保留最近 7 份。
+
+    首次延迟 10 分钟（避开启动高峰），之后每 24 小时一次。备份失败只记日志，
+    不阻塞主流程；完整性检查非 ok 时按 err 记日志便于告警。
+    """
+    time.sleep(600)
+    while True:
+        try:
+            res = db.backup()
+            if res.get("ok"):
+                try:
+                    db.prune_backups(7)
+                except Exception:
+                    pass
+                log.info("db.backup", "ok path=%s bytes=%s" % (res.get("path"), res.get("bytes")))
+            else:
+                log.err("db.backup.fail", None, "path=%s err=%s integrity=%s" % (
+                    res.get("path"), res.get("error"), res.get("integrity")))
+        except Exception as e:
+            try:
+                log.err("db.backup.loop", e)
+            except Exception:
+                pass
+        time.sleep(24 * 3600)
+
+
 if __name__ == "__main__":
     # A-26：启动时显式初始化统一日志（幂等；轮转/级别可配置）
     try:
@@ -636,6 +704,7 @@ if __name__ == "__main__":
     except Exception:
         pass
     threading.Thread(target=_runtime_cleanup_loop, daemon=True).start()
+    threading.Thread(target=_db_backup_loop, daemon=True).start()
 
     def _cd2_probe():
         """启动自检：CD2 鉴权失效会让所有 cs 转存/空间检查静默降级，必须留痕。"""

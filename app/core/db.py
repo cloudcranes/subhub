@@ -5,7 +5,30 @@ from core import log
 from contextlib import contextmanager
 
 
-_DB = os.environ.get("SUBHUB_DB") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "subhub.db")
+def _resolve_db_path():
+    """数据库路径必须由 SUBHUB_DB 显式给出。
+
+    历史版本在缺失时回退到 app/subhub.db（APPDEST 内），手动 `python3 app.py`
+    或测试会分裂出第二个库，且 appcenter 升级即丢。这里改为：
+    - 有 SUBHUB_DB → 用它；
+    - 否则用 SUBHUB_ENV 同目录的 subhub.db（PKGVAR，升级不丢）；
+    - 都没有（裸跑无环境）→ 抛错，由调用方给出清晰提示，绝不静默落 APPDEST。
+    """
+    p = (os.environ.get("SUBHUB_DB") or "").strip()
+    if p:
+        return p
+    env = (os.environ.get("SUBHUB_ENV") or "").strip()
+    if env:
+        d = os.path.dirname(os.path.abspath(env))
+        if d and d != "/":
+            return os.path.join(d, "subhub.db")
+    raise RuntimeError(
+        "SUBHUB_DB 未设置：拒绝回退到 APPDEST/app/subhub.db（升级即丢）。"
+        "请显式设置 SUBHUB_DB（或至少 SUBHUB_ENV）指向持久化目录。")
+
+
+_DB = _resolve_db_path()
+_SCHEMA_VERSION = 1  # PRAGMA user_version：init() 完成后写入，用于判断库是否已初始化
 _lock = threading.Lock()
 _TLS = threading.local()  # 线程本地连接复用 + 事务深度（见 _tls_conn / connx）
 
@@ -222,7 +245,8 @@ def touch_pan_sub_run(sid, owner):
 
 
 def init():
-    with connx() as c:
+    # 包 _lock：init 会是唯一未持锁的写事务，与其他线程并发写会导致迁移与建表交错。
+    with _lock, connx() as c:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS pan_sub (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -438,6 +462,90 @@ def init():
             except Exception as e:
                 log.err("db.init.add_dl_col", e, _dn)
     cleanup_orphan_runs()
+    try:
+        with _lock, connx() as c:
+            c.execute("PRAGMA user_version=%d" % _SCHEMA_VERSION)
+    except Exception as e:
+        log.err("db.init.user_version", e)
+
+
+def backup(dest=None):
+    """在线备份当前库到 dest（默认 PERSIST 目录下 backups/subhub-<ts>.db）。
+
+    用 sqlite3 的 backup API（WAL 安全，无需停机），并在备份后做 integrity_check。
+    返回 {ok, path, bytes, integrity}；失败 ok=False。
+    """
+    import datetime
+    src_path = _DB
+    if not dest:
+        base = os.path.dirname(os.path.abspath(src_path)) or "."
+        bdir = os.path.join(base, "backups")
+        try:
+            os.makedirs(bdir, exist_ok=True)
+        except Exception:
+            bdir = "."
+        dest = os.path.join(bdir, "subhub-%s.db" % datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    res = {"ok": False, "path": dest, "bytes": 0, "integrity": ""}
+    try:
+        with _lock:
+            src = conn()
+            dst = sqlite3.connect(dest)
+            try:
+                src.backup(dst)
+                try:
+                    dst.execute("PRAGMA journal_mode=DELETE")
+                except Exception:
+                    pass
+            finally:
+                dst.close()
+                try:
+                    src.close()
+                except Exception:
+                    pass
+        try:
+            res["bytes"] = os.path.getsize(dest)
+        except Exception:
+            pass
+        chk = sqlite3.connect(dest)
+        try:
+            row = chk.execute("PRAGMA integrity_check").fetchone()
+            res["integrity"] = str(row[0]) if row else ""
+        finally:
+            chk.close()
+        res["ok"] = (res["integrity"] == "ok")
+    except Exception as e:
+        res["error"] = str(e)
+        log.err("db.backup", e)
+    return res
+
+
+def integrity_check():
+    """在线完整性检查（返回 'ok' 或错误文本）。"""
+    try:
+        with _lock, connx() as c:
+            row = c.execute("PRAGMA integrity_check").fetchone()
+            return str(row[0]) if row else ""
+    except Exception as e:
+        return "error: %s" % e
+
+
+def prune_backups(keep=7, bdir=None):
+    """只保留最近 keep 份备份（默认 <db目录>/backups）。返回删除数量。"""
+    base = bdir or os.path.join(os.path.dirname(os.path.abspath(_DB)) or ".", "backups")
+    try:
+        files = [os.path.join(base, f) for f in os.listdir(base)
+                 if f.startswith("subhub-") and f.endswith(".db")]
+    except Exception:
+        return 0
+    files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    n = 0
+    for f in files[int(keep):]:
+        try:
+            os.remove(f)
+            n += 1
+        except Exception:
+            pass
+    return n
 
 
 def add_pan_sub(name, keyword, category, media_type="tv", interval_hours=3,
@@ -1114,7 +1222,15 @@ def resolve_review(job_id, season=None, episode=None, name=None, path=None):
 
     返回 {ok, job_id, updated}；job 不存在返回 None。重名（UNIQUE(share_hash,name)）时
     跳过名称更新、仍写回集号/路径，避免整事务回滚。
+
+    找不到关联台账行（或台账行在读写之间消失）时：
+      - 未提交任何修正 → 视为「确认无台账，直接关闭复核」，updated=0 且解除复核；
+      - 提交了修正 → 修正无处落盘，返回 ok=False 且**保留** review=1，
+        避免用户修正被静默丢弃、复核项从列表永久消失且无重试入口。
     """
+    wants_fix = bool(season is not None or episode is not None
+                     or (name is not None and str(name).strip())
+                     or (path is not None and str(path).strip()))
     with _lock, connx() as c:
         jr = c.execute("SELECT * FROM job WHERE id=?", (int(job_id),)).fetchone()
         if not jr:
@@ -1142,13 +1258,18 @@ def resolve_review(job_id, season=None, episode=None, name=None, path=None):
                 if sets:
                     args.append(int(item["id"]))
                     cur = c.execute("UPDATE transferred_item SET " + ", ".join(sets) + " WHERE id=?", args)
-                    updated = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 1
+                    updated = int(cur.rowcount or 0)
             except sqlite3.IntegrityError:
                 # 名称与前一条撞 UNIQUE：仅写回集号/路径，name 保持不变
                 if base_sets:
                     args = list(base_args); args.append(int(item["id"]))
-                    c.execute("UPDATE transferred_item SET " + ", ".join(base_sets) + " WHERE id=?", args)
-                    updated = 1
+                    cur = c.execute("UPDATE transferred_item SET " + ", ".join(base_sets) + " WHERE id=?", args)
+                    updated = int(cur.rowcount or 0)
+        if wants_fix and updated <= 0:
+            # 修正无处落盘：保留复核态，让用户能重试而不是静默丢数据
+            return {"ok": False, "job_id": int(job_id), "updated": 0,
+                    "code": "no_ledger_item",
+                    "error": "未找到可写回的台账行，修正未保存；复核保持开启，可重试"}
         # 复核处置完成即终态：同时把 job.status 置 done（stage/review 一并收口）
         c.execute("UPDATE job SET review=0, stage='done', status='done' WHERE id=?", (int(job_id),))
         return {"ok": True, "job_id": int(job_id), "updated": updated}

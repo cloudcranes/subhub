@@ -21,10 +21,10 @@ import tempfile
 import urllib.request
 
 from core import config, log
-from core.state import HERE
+from core.state import DATA_DIR, HERE
 from services import title_ai
 
-_DATA_DIR = os.path.join(HERE, "data")
+_DATA_DIR = DATA_DIR
 CACHE_FILE = os.path.join(_DATA_DIR, "episode_ai_cache.json")
 _MAX_CACHE = 20000
 

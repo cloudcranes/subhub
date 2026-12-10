@@ -320,10 +320,29 @@ def _env_check_error(key, sv):
     return None
 
 
+def _token_disclosure_allowed(h):
+    """访问令牌明文下发闸门：委托 app._token_disclosure_allowed。
+
+    默认只允许回环 TCP 直连，unix 网关路径拒绝（非管理员 fnOS 账号也能经网关进来）。
+    需要桌面端经网关显示令牌时设 SUBHUB_TOKEN_DISCLOSURE=local。
+    导入失败时 fail closed。
+    """
+    try:
+        import app as _appmod
+        return bool(_appmod._token_disclosure_allowed(
+            h, getattr(h, "client_address", None), getattr(h, "headers", None) or {}))
+    except Exception as e:
+        try:
+            log.err("settings.token_gate", e)
+        except Exception:
+            pass
+        return False
+
+
 def handle(h, path, method, q, body):
     # 局域网访问令牌：仅本机可查看/重置（避免把令牌泄露给局域网他人）。
     if path == "/api/settings/access_token" and method == "GET":
-        if not _is_local(h):
+        if not _token_disclosure_allowed(h):
             h._json(403, {"ok": False, "error": "local only"})
             return True
         from core import accesstoken
@@ -334,7 +353,7 @@ def handle(h, path, method, q, body):
                       "source": "env" if accesstoken.env_locked() else "file"})
         return True
     if path == "/api/settings/access_token/reset" and method == "POST":
-        if not _is_local(h):
+        if not _token_disclosure_allowed(h):
             h._json(403, {"ok": False, "error": "local only"})
             return True
         from core import accesstoken

@@ -11,6 +11,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 from core import config, db, parallel, log
+from core.state import DATA_DIR
 from core.config import CATEGORY_CID, EMBY_CID
 from core import categories
 
@@ -327,6 +328,21 @@ def _sub_lock(sid):
                 lk = threading.Lock()
                 _RUN_LOCKS[sid] = lk
     return lk
+
+
+def _dir_lock(category, target_name, share_code=""):
+    """按「分类 + 目标剧名」对整包/选择性转存做互斥。
+
+    同一部剧可能同时被整包转存与选择性转存、或被手动/调度并发触发；两条路径过去都
+    不持 _sub_lock，导致对同一目标目录并发写、重复建目录、重名检查失效与重复入库。
+    这里用目标维度派生一个稳定的 sid 键复用 _sub_lock 的原子 get-or-create。
+    """
+    try:
+        key = "%s|%s|%s" % (str(category or "").strip(), str(target_name or "").strip(),
+                           str(share_code or ""))
+    except Exception:
+        key = str(category or "")
+    return _sub_lock("dir:" + key)
 
 
 def _strm_show_dir(category, name):
@@ -781,8 +797,7 @@ _PLAN_KEY_REV = "2"  # 预演语义变更时递增，避免旧缓存继续返回
 _PLAN_BUSY = set()
 _PLAN_BUSY_LK = threading.Lock()  # A-11：保护 _PLAN_BUSY 的 check-add，避免并发重复起后台计算
 _PLAN_DISK = None
-_PLAN_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                          "data", "plan_cache.json")
+_PLAN_FILE = os.path.join(DATA_DIR, "plan_cache.json")
 # A-17：_PLAN_DISK 的读-改-写全部在 _PLAN_LK 内完成（RLock，允许 load/store 嵌套）。
 _PLAN_LK = threading.RLock()
 # A-17：后台预演刷新改用固定大小线程池，避免每个 key 无上限起线程。
@@ -1837,6 +1852,18 @@ def _transfer_share(share_code, receive_code, category, target_name, apply=False
     return _clouds.dest().save_group(t, picks, category, target_name or picks[0])
 
 def _run_share_transfer(share_code, receive_code, category, target_name, apply, job_id=None):
+    _lk = _dir_lock(category, target_name, share_code)
+    if not _lk.acquire(blocking=False):
+        if job_id:
+            db.update_job(int(job_id), "skip", "同一目标正在转存中，跳过重复提交")
+        return
+    try:
+        return _run_share_transfer_locked(share_code, receive_code, category, target_name, apply, job_id)
+    finally:
+        _lk.release()
+
+
+def _run_share_transfer_locked(share_code, receive_code, category, target_name, apply, job_id=None):
     # P1-09：优先复用接口层预建的 queued job 行（job_id），否则自建（兼容旧调用）。
     try:
         jid = int(job_id) if job_id else 0
@@ -2269,6 +2296,14 @@ def _save_pan123_group(t, picks, category, target_name):
             except Exception:
                 final = base
         moved.append(final); ex.add(final); ex.add(base)
+        # 关键：把刚成功的集同步进 target_eps，否则同一批里同集的另一个画质
+        # （如 1080p 与 2160p 两个 rel）会因 target_eps 未更新而被重复转存。
+        try:
+            _kf = episodes._leaf_key({"name": final})
+            if _kf is not None:
+                target_eps.add(_kf)
+        except Exception:
+            pass
         _sv_meta.append((base, final, fid))
         if _pg_sid > 0:
             set_progress(_pg_sid, moved=len(moved), msg="转存中 %d/%d" % (len(moved), len(picks)))
@@ -2712,6 +2747,18 @@ def _apply_best(sub, season=None, job_id=None):
 
 
 def _run_selective_transfer(share_code, receive_code, category, target_name, picks, apply, job_id=None):
+    _lk = _dir_lock(category, target_name, share_code)
+    if not _lk.acquire(blocking=False):
+        if job_id:
+            db.update_job(int(job_id), "skip", "同一目标正在转存中，跳过重复提交")
+        return
+    try:
+        return _run_selective_transfer_locked(share_code, receive_code, category, target_name, picks, apply, job_id)
+    finally:
+        _lk.release()
+
+
+def _run_selective_transfer_locked(share_code, receive_code, category, target_name, picks, apply, job_id=None):
     if _need_default_target_name(target_name):
         target_name = _default_target_name(picks)
     # P1-09：优先复用接口层预建的 queued job 行（job_id），否则自建（兼容旧调用）。

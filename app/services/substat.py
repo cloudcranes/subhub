@@ -349,15 +349,18 @@ def _describe(sub, existing_labels=None, force=False):
             except Exception:
                 pass
     if want_season > 0:
-        ex = {(a, b) for (a, b) in ex if int(a) == want_season}
         # 绝对集号对齐：部分长篇（如航海王 S23 用 E1156-E1180）在库内按全剧绝对编号，
-        # 而 TMDB 按季内 1..N 编号。若该季集号全部大于应集上限，则按排序重映射到 1..k。
+        # 而 TMDB 按季内 1..N 编号。重映射必须在「季号过滤」之前完成——否则把库内扁平
+        # /绝对编号的条目按 want_season 先过滤掉后，剩余集号恒为空或残缺，就把整季误判缺失。
+        # 这里先对全部 ex 的绝对集号做重映射（仅当该季集号连续且整体大于应集上限时），
+        # 再按 want_season 过滤。
         exp_nums = [b for (a, b) in expected if int(a) == want_season]
-        nums = sorted(b for (a, b) in ex)
-        # 只有连续编号才做绝对集号重映射；有缺口时重映射会把缺集“补”成完整。
-        if exp_nums and nums and min(nums) > max(exp_nums) and nums == list(range(nums[0], nums[-1] + 1)):
-            relabel = {n: i + 1 for i, n in enumerate(nums)}
-            ex = {(want_season, relabel[b]) for (a, b) in ex}
+        _flat_nums = sorted({b for (_a, b) in ex})
+        if (exp_nums and _flat_nums and min(_flat_nums) > max(exp_nums)
+                and _flat_nums == list(range(_flat_nums[0], _flat_nums[-1] + 1))):
+            relabel = {n: i + 1 for i, n in enumerate(_flat_nums)}
+            ex = {(a, relabel.get(b, b)) for (a, b) in ex}
+        ex = {(a, b) for (a, b) in ex if int(a) == want_season}
     # TMDB 把多季合并成单季（如长篇动画 1 季 85 集），库内仍按 S01-S04 存放：
     # 按全库唯一集数映射到 TMDB 的单季绝对集号，避免把 S02-S04 误判为缺集。
     if want_season == 0 and len(seasons) == 1 and len({int(a) for a, _ in ex}) > 1:

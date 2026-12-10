@@ -18,6 +18,17 @@ PY="$(command -v python3 || echo /usr/bin/python3)"
 if [ -x "${PKGVAR}/venv/bin/python" ]; then
     PY="${PKGVAR}/venv/bin/python"
 fi
+# 关键：venv 存在但缺 requests（如 pip install 曾失败）时不能盲目使用，否则模块级
+# import requests 直接 ImportError、服务静默不可用。探测失败则回退系统 Python。
+if ! "${PY}" -c 'import requests' >/dev/null 2>&1; then
+    SYS_PY="$(command -v python3 || echo /usr/bin/python3)"
+    if "${SYS_PY}" -c 'import requests' >/dev/null 2>&1; then
+        log_msg "venv python missing 'requests', falling back to ${SYS_PY}"
+        PY="${SYS_PY}"
+    else
+        log_msg "ERROR: neither venv nor system python has 'requests'; start will likely fail"
+    fi
+fi
 CMD="cd '${APPDEST}' && exec env SUBHUB_ENV='${PKGVAR}/.env' SUBHUB_DB='${PKGVAR}/subhub.db' SUBHUB_PREFIX='/app/subhub' PORT='${PORT}' '${PY}' '${APPDEST}/app.py'"
 
 log_msg() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"; }
@@ -31,14 +42,37 @@ status() {
     return 1
 }
 
+_port_ready() {
+    # 用 python 探测回环端口可连（8744/8788 由 PORT 决定），最多等 ~15 秒
+    local i=0
+    while [ $i -lt 15 ]; do
+        "${PY}" - "$PORT" <<'PYEOF' >/dev/null 2>&1 && return 0
+import socket, sys
+try:
+    s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=1)
+    s.close()
+except Exception:
+    sys.exit(1)
+PYEOF
+        sleep 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
 start_process() {
     if status; then return 0; fi
     log_msg "Starting subhub ..."
     bash -c "${CMD}" >> "${LOG_FILE}" 2>&1 &
     printf "%s" "$!" > "${PID_FILE}"
-    sleep 1
-    if status; then log_msg "subhub started, pid=$(cat ${PID_FILE})"; else log_msg "subhub start FAILED (see log)"; fi
-    return 0
+    if _port_ready && status; then
+        log_msg "subhub started, pid=$(cat ${PID_FILE}), port=${PORT} ready"
+        return 0
+    fi
+    log_msg "subhub start FAILED: pid/port not ready (see log)"
+    # 进程在但端口不通，或进程已退出：清理 pid 文件，让上层能感知失败
+    if ! check_process "$(cat ${PID_FILE} 2>/dev/null)"; then rm -f "${PID_FILE}"; fi
+    return 1
 }
 
 stop_process() {

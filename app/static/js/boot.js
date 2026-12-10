@@ -80,7 +80,7 @@ setInterval(() => {
 }, 1000 * 15);
 
 /* 通知中心 + 桌面通知/声音 + 订阅进度轮询 */
-let NOTIF_OPEN = false, NOTIFS = [], _NOTIF_MAXID = null;
+let NOTIF_OPEN = false, NOTIFS = [], _NOTIF_SEEN = null;
 function _notifOn() { try { return localStorage.getItem('subhub.notify') === '1'; } catch (e) { return false; } }
 function toggleDesktopNotify() {
   if (_notifOn()) { try { localStorage.setItem('subhub.notify', '0'); } catch (e) {} toast('已关闭桌面通知'); if (NOTIF_OPEN) renderNotif(); return; }
@@ -93,17 +93,22 @@ function toggleDesktopNotify() {
 }
 function _beep() { try { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; const ctx = new C(); const o = ctx.createOscillator(), g = ctx.createGain(); o.connect(g); g.connect(ctx.destination); o.type = 'sine'; o.frequency.value = 880; g.gain.value = 0.05; o.start(); o.stop(ctx.currentTime + 0.13); } catch (e) {} }
 function _deskNotify(n) { try { if (!('Notification' in window) || Notification.permission !== 'granted') return; new Notification('SubHub · ' + ((n && n.level) || '通知'), { body: ((n && n.text) || '').slice(0, 120), tag: 'subhub' }); } catch (e) {} }
+/* 通知 id 有两种形态：自增数字字符串，以及派生通知的 "j<job_id>"（见 api/subs_notify.py）。
+   不能用 int() 归一：int("j1234")=0 会把派生通知和真实 id 0 混为一谈。统一按字符串比较。 */
+function _notifIdStr(n) { return String((n && n.id != null) ? n.id : ''); }
 async function loadNotif(silent) {
   try {
     const r = await api('/api/notifications', { timeout: 10000 });
     NOTIFS = (r && r.items) || [];
     const unread = (r && typeof r.unread === 'number') ? r.unread : NOTIFS.filter(x => !x.read).length;
     _syncNotifDot(unread);
-    const maxid = NOTIFS.length ? int(NOTIFS[0].id) : 0;
-    if (_NOTIF_MAXID === null) { _NOTIF_MAXID = maxid; }
-    else if (maxid > _NOTIF_MAXID) {
-      if (_notifOn()) { const fresh = NOTIFS.filter(x => int(x.id) > _NOTIF_MAXID); if (fresh.length) { _deskNotify(fresh[0]); _beep(); } }
-      _NOTIF_MAXID = maxid;
+    const ids = NOTIFS.map(_notifIdStr);
+    if (_NOTIF_SEEN === null) { _NOTIF_SEEN = new Set(ids); }
+    else {
+      const fresh = NOTIFS.filter(x => !_NOTIF_SEEN.has(_notifIdStr(x)));
+      ids.forEach(i => { if (i) _NOTIF_SEEN.add(i); });
+      if (_NOTIF_SEEN.size > 2000) { _NOTIF_SEEN = new Set(ids); }
+      if (fresh.length && _notifOn()) { _deskNotify(fresh[0]); _beep(); }
     }
     if (NOTIF_OPEN) renderNotif();
   } catch (e) {}
@@ -119,12 +124,14 @@ function _syncNotifDot(n) {
   dot.title = u > 0 ? ('未读 ' + u + ' 条') : '';
 }
 async function notifReadOne(id) {
-  id = int(id);
-  NOTIFS = NOTIFS.map(x => int(x.id) === id ? Object.assign({}, x, {read: 1}) : x);
+  // 必须透传原始 id：后端 subs_notify.py 识别 "j<job>" 派生通知；传 0 会被当成
+  // mark_notifs_read() 全量已读且不可恢复。
+  const key = String(id == null ? '' : id);
+  if (!key) return;
+  NOTIFS = NOTIFS.map(x => _notifIdStr(x) === key ? Object.assign({}, x, {read: 1}) : x);
   _syncNotifDot();
   renderNotif();
-  // 单条已读：POST {id}；后端若暂未支持 id，则降级为全部已读（不影响前端展示）
-  try { await api('/api/notifications/read', {method: 'POST', body: JSON.stringify({id: id})}); } catch (e) {}
+  try { await api('/api/notifications/read', {method: 'POST', body: JSON.stringify({id: key})}); } catch (e) {}
 }
 function notifSetKind(k) { _NOTIF_KIND = k || 'all'; renderNotif(); }
 function renderNotif() {
@@ -143,7 +150,7 @@ function renderNotif() {
   const list = (_NOTIF_KIND === 'all') ? NOTIFS : NOTIFS.filter(n => (n.kind || '其他') === _NOTIF_KIND);
   if (!list.length) { p.innerHTML = head + filterBar + '<div class="empty">暂无通知</div>'; return; }
   p.innerHTML = head + filterBar + list.map(n =>
-    '<div class="notif-item ' + esc(n.level || '') + (n.read ? '' : ' unread') + '"' + (n.read ? '' : ' onclick="notifReadOne(' + int(n.id) + ')" title="点击标记已读"') + '><span class="ni-dot"></span><div class="ni-body"><div class="ni-t">' + esc(n.text) + '</div><div class="ni-time small">' + esc(ago(n.ts)) + (n.read ? '' : ' · 未读') + '</div></div></div>'
+    '<div class="notif-item ' + esc(n.level || '') + (n.read ? '' : ' unread') + '"' + (n.read ? '' : ' data-ni="' + esc(_notifIdStr(n)) + '" onclick="notifReadOne(this.dataset.ni)" title="点击标记已读"') + '><span class="ni-dot"></span><div class="ni-body"><div class="ni-t">' + esc(n.text) + '</div><div class="ni-time small">' + esc(ago(n.ts)) + (n.read ? '' : ' · 未读') + '</div></div></div>'
   ).join('');
 }
 function toggleNotif() {

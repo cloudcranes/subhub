@@ -265,7 +265,31 @@ def rank_candidates(cands, topk=8, pref="quality", prefer_quality="", query=""):
     from integrations import pan
     _info_list().clear()
     scored = []
-    for c in (cands or [])[:max(0, int(topk))]:
+    # P1：先按标题匹配度/已有信号做一次排序再截断，避免候选多于 topk 时"截断发生在
+    # 打分之前"——原来直接对 (cands)[:topk] 截断，若列表未按相关性排序会漏掉更好的
+    # 候选（top 之外的真命中被丢弃 → 漏转 + 12h 退避）。这里对明显标题不匹配的往后放，
+    # 命中关键词/标题完全等价的往前放，再用原 topk 作为打分上限。
+    _cands = list(cands or [])
+    if query:
+        def _pre_rank(c):
+            texts = [x for x in (c.get("title") or "", c.get("note", ""), c.get("desc", "")) if x]
+            best = 0.0
+            _hit = 0
+            for x in texts:
+                try:
+                    ok, tm = title_matches(query, x)
+                except Exception:
+                    ok, tm = False, 0.0
+                if ok:
+                    _hit = 1
+                if tm > best:
+                    best = tm
+            return (_hit, best)
+        try:
+            _cands.sort(key=_pre_rank, reverse=True)
+        except Exception:
+            pass
+    for c in _cands[:max(0, int(topk))]:
         sc = c.get("shareCode")
         if not sc:
             continue

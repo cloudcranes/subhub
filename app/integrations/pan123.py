@@ -313,6 +313,18 @@ def _is_rate_limit(msg):
         return False
 
 
+_LAST_TRUNCATED = threading.local()
+
+
+def last_list_truncated():
+    """最近一次 _list_dir（当前线程）是否因翻页上限而截断。
+
+    截断意味着「已列举到的集合可能不完整」；调用方（尤其判断缺失集的地方）
+    必须把它当成扫描失败/不完整，而不是当成目录为空——否则会误判整季缺失而重复转存。
+    """
+    return bool(getattr(_LAST_TRUNCATED, "v", False))
+
+
 def _list_dir(parent_id, max_pages=40, page_size=500, tries=3):
     """列目录（自动翻页 + 失败重试）。
 
@@ -325,6 +337,7 @@ def _list_dir(parent_id, max_pages=40, page_size=500, tries=3):
     """
     last_err = ""
     _rate_hit = False
+    _LAST_TRUNCATED.v = False
     for attempt in range(max(1, int(tries or 1))):
         _rate_hit = False
         out = []
@@ -374,6 +387,14 @@ def _list_dir(parent_id, max_pages=40, page_size=500, tries=3):
                 break
             page += 1
         if ok:
+            # 翻页上限命中（还有下一页但已达 max_pages）：标记截断，别让调用方
+            # 误把不完整列表当成完整目录。
+            truncated = bool(total is not None and len(out) < total) or (
+                page > max_pages and len(items) >= page_size)
+            _LAST_TRUNCATED.v = truncated
+            if truncated:
+                print("[pan123] _list_dir truncated parent=%s got=%d total=%s max_pages=%d"
+                      % (parent_id, len(out), total, max_pages), flush=True)
             return out
         if attempt + 1 < max(1, int(tries or 1)):
             if _rate_hit:

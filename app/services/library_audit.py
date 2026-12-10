@@ -17,11 +17,11 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from core import categories, config, db, log
-from core.state import HERE, VIDEO_EXTS
+from core.state import DATA_DIR, HERE, VIDEO_EXTS
 from integrations import pan123
 from services import normalize, tmdb
 
-_DATA_DIR = os.path.join(HERE, "data")
+_DATA_DIR = DATA_DIR
 AUDIT_FILE = os.path.join(_DATA_DIR, "library_audit.json")
 OVERRIDE_FILE = os.path.join(_DATA_DIR, "library_overrides.json")
 _CACHE = {"at": 0.0, "data": None}

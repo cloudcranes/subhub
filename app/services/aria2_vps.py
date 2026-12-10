@@ -365,6 +365,7 @@ def run_job(job_id, source, kind, category, show, year, season, episode,
         remain = deadline - time.time()
         if remain <= 0:
             _kill(proc)
+            _cancel_remote(detail)
             return {"ok": False, "fallback": False, "timeout": True,
                     "error": "VPS aria2 任务超时（%d 秒）" % timeout,
                     "detail": dict(detail, tail=tail)}
@@ -373,6 +374,7 @@ def run_job(job_id, source, kind, category, show, year, season, episode,
         except queue.Empty:
             if cancel and cancel():
                 _kill(proc)
+                _cancel_remote(detail)
                 return {"ok": False, "stopped": True,
                         "error": "已停止 VPS aria2 任务", "detail": detail}
             continue
@@ -456,6 +458,59 @@ def _kill(proc):
         except Exception:
             pass
 
+
+def _cancel_remote(detail):
+    """超时/取消时在 VPS 端停掉 aria2 任务并回收目录。
+
+    历史事故：_kill(proc) 只杀本地 ssh 进程，远端 aria2c 继续下载并上传，
+    造成重复上传 + VPS 磁盘堆积（曾把 /opt/aria2/downloads 撑到 43G 撑满根盘）。
+    这里通过 SSH 到 VPS：按 RPC 对属于本 job 目录的 gid 执行 forceRemove，
+    再删掉 job_<id> 目录。尽力而为，失败不影响返回。
+    """
+    if not detail:
+        return
+    download_root = str(detail.get("download_root") or "/opt/aria2/downloads").rstrip("/")
+    jid = str(detail.get("job_id") or "")
+    rpc_url = str(detail.get("rpc_url") or "").strip()
+    secret_file = str(detail.get("rpc_secret_file") or "/opt/aria2/rpc-secret")
+    safe_jid = "".join(ch for ch in jid if ch.isalnum() or ch in "-_")
+    job_dir = os.path.join(download_root, "job_" + safe_jid) if safe_jid else ""
+    parts = ["set -e"]
+    if rpc_url:
+        rpc_script = (
+            "import sys,json,urllib.request\n"
+            "secret,url,job=sys.argv[1],sys.argv[2],sys.argv[3]\n"
+            "def call(m,p):\n"
+            "    params=([\"token:\"+secret] if secret else [])+p\n"
+            "    data=json.dumps({'jsonrpc':'2.0','id':'x','method':m,'params':params}).encode()\n"
+            "    req=urllib.request.Request(url,data=data,headers={'Content-Type':'application/json'})\n"
+            "    return json.loads(urllib.request.urlopen(req,timeout=8).read())\n"
+            "gids=[]\n"
+            "for m in ('aria2.tellActive','aria2.tellWaiting'):\n"
+            "    try:\n"
+            "        r=call(m, [] if m=='aria2.tellActive' else [0,1000])\n"
+            "        gids+=[x.get('gid') for x in (r or {}).get('result',[]) or [] if x.get('gid')]\n"
+            "    except Exception: pass\n"
+            "for g in gids:\n"
+            "    try:\n"
+            "        st=call('aria2.tellStatus',[g,['dir']])\n"
+            "        d=(st or {}).get('result',{}).get('dir','')\n"
+            "        if job and job in d: call('aria2.forceRemove',[g])\n"
+            "    except Exception: pass\n"
+        )
+        parts.append(
+            'SECRET=$(cat %s 2>/dev/null); '
+            'python3 -c %s "$SECRET" %s %s 2>/dev/null || true'
+            % (shlex.quote(secret_file), shlex.quote(rpc_script),
+               shlex.quote(rpc_url.rstrip('/') + '/jsonrpc'), shlex.quote(safe_jid)))
+    if job_dir:
+        parts.append("rm -rf %s" % shlex.quote(job_dir))
+    script = "\n".join(parts) + "\n"
+    try:
+        subprocess.run(_ssh_args() + ["bash", "-s"], input=script, text=True,
+                       capture_output=True, timeout=60)
+    except Exception:
+        pass
 
 def test_ssh(timeout=None):
     """SSH 连通性自检（配置缺失时返回可读错误，不抛）。"""

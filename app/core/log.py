@@ -42,7 +42,8 @@ def _env_int(key, default):
 # 运行期可被 setup_logging 覆盖的模块级配置
 _MAX_BYTES = _env_int("SUBHUB_LOG_MAX_BYTES", 2 * 1024 * 1024)
 _KEEP = _env_int("SUBHUB_LOG_KEEP", 3)
-_LEVEL = str(os.environ.get("SUBHUB_LOG_LEVEL") or "debug").strip().lower()
+# 默认 info：debug 会记录大量噪声（含完整请求路径），只在显式 SUBHUB_LOG_LEVEL=debug 时开。
+_LEVEL = str(os.environ.get("SUBHUB_LOG_LEVEL") or "info").strip().lower()
 _PATH_OVERRIDE = None
 _CONFIGURED = False
 
@@ -80,15 +81,27 @@ def log_path():
     return _log_path()
 
 
+def _persist_dir():
+    """与 core.state.PERSIST_DIR 同口径：appcenter 升级会整体替换 APPDEST，
+    日志必须落在 PKGVAR（SUBHUB_ENV / SUBHUB_DB 同级）。此处不 import core.state，
+    避免 core 内部循环依赖。"""
+    for key in ("SUBHUB_ENV", "SUBHUB_DB"):
+        p = (os.environ.get(key) or "").strip()
+        if p:
+            d = os.path.dirname(os.path.abspath(p))
+            if d and d != "/":
+                return d
+    # core/log.py -> core/ -> app/
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
 def _log_path():
     p = os.environ.get("SUBHUB_LOG")
     if p:
         return p
     if _PATH_OVERRIDE:
         return _PATH_OVERRIDE
-    # core/log.py -> core/ -> app/
-    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base, "app.log")
+    return os.path.join(_persist_dir(), "app.log")
 
 
 class _FileLock(object):

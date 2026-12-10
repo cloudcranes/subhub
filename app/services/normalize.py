@@ -425,6 +425,24 @@ def _pan_items(parent_id):
         return []
 
 
+def _pan_items_strict(parent_id):
+    """严格列举：失败或被截断时抛错，绝不返回 []。
+
+    _pan_items 的宽松版会把「123 限流/网络失败/翻页截断」当成空目录返回 []；
+    用于删除（trash_item）判定时，这会把仍含残留文件的目录误判为空目录而整体删除，
+    且外层 `except: pass` 把错误吞掉、无日志。破坏性路径必须走本函数。
+    """
+    items = pan123._list_dir(parent_id) or []
+    try:
+        if getattr(pan123, "last_list_truncated", lambda: False)():
+            raise RuntimeError("目录 %s 列举被截断，无法确认是否为空" % parent_id)
+    except RuntimeError:
+        raise
+    except Exception:
+        pass
+    return items
+
+
 def _pan_find_dir(parent_id, name):
     base = re.sub(r"\s*[（(]\s*\d{4}\s*[)）]\s*$", "", (name or "")).strip()
     for it in _pan_items(parent_id):
@@ -759,23 +777,29 @@ def reorganize_show(category, target_name, year=None, apply=True, template=None,
                 _rec("rename", file_id=sid_, old=sp["old"], new=sp["new"])
         okn_side += 1
         details.append({"from": sp["old"], "to": sp["new"], "ok": True})
-    # 清理合并后的空旧目录：先清空的季子目录，再清旧目录本身
+    # 清理合并后的空旧目录：先清空的季子目录，再清旧目录本身。
+    # 破坏性操作：必须用严格列举；任何一次列举失败/截断都中止回收（宁可留残留目录，
+    # 也不能因限流把仍含文件的目录整体删了），且失败写日志不静默吞。
     if old_id != new_id:
         try:
-            for sub in _pan_items(old_id):
+            for sub in _pan_items_strict(old_id):
                 if int(sub.get("Type") or 0) != 1:
                     continue
                 sub_id = str(sub.get("FileId"))
-                if not _pan_items(sub_id):
+                if not _pan_items_strict(sub_id):
                     if _rec:
                         _rec("trash", file_id=sub_id, name=sub.get("FileName"))
                     pan123.trash_item(sub)
-            if not _pan_items(old_id):
+            if not _pan_items_strict(old_id):
                 if _rec:
                     _rec("trash", file_id=old_id, name=old_name)
                 pan123.trash_item(old_item)
-        except Exception:
-            pass
+        except Exception as e:
+            try:
+                from core import log as _log
+                _log.err("normalize.recycle_empty_dir", e, "old_id=%s" % old_id)
+            except Exception:
+                pass
     total = len(plans)
     if total == 0:
         # A-12：无可整理文件不能算成功，否则调用方/用户会误以为已入库。

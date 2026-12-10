@@ -7,6 +7,7 @@ import threading
 import requests
 
 from core import config, log
+from core.state import DATA_DIR
 from core.cache import LRUDict
 
 _SEARCH = LRUDict(512)   # R-15 有界化
@@ -22,8 +23,7 @@ _TTL = 12 * 3600
 _SCHEMA = 2
 
 # 磁盘缓存：TMDB 拉取成功即落盘；拉取失败（限流/网络）时沿用上次成功结果。
-_CACHE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                           "data", "tmdb_detail_cache.json")
+_CACHE_FILE = os.path.join(DATA_DIR, "tmdb_detail_cache.json")
 _DISK = None
 _DLK = threading.Lock()
 

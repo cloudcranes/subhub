@@ -12,16 +12,58 @@ import pytest
 
 # ── 1. resolve_review 收口 job.status ────────────────────────────────
 def test_resolve_review_sets_job_done(fresh_db):
+    """有台账行时：修正写回 transferred_item，job 收口为 done/review=0。"""
     db = fresh_db
     jid = db.add_job("pan_run", "tg", "manual_review", "待复核",
                      detail={"raw_name": "X.mp4", "path": "/p"}, sid=0, stage="manual_review")
     db.flag_review(jid, "待人工复核", {"raw_name": "X.mp4", "path": "/p"})
+    db.record_item("h1", "X.mp4", raw_name="X.mp4", job_id=int(jid))
     with db.connx() as c:
         before = dict(c.execute("SELECT review FROM job WHERE id=?", (int(jid),)).fetchone())
     assert int(before["review"]) == 1
 
     res = db.resolve_review(jid, season=2, episode=3)
-    assert res and res.get("ok")
+    assert res and res.get("ok") is True, res
+    assert int(res.get("updated") or 0) == 1, res
+
+    with db.connx() as c:
+        jr = dict(c.execute("SELECT status, review, stage FROM job WHERE id=?", (int(jid),)).fetchone())
+        it = dict(c.execute("SELECT season, episode FROM transferred_item WHERE job_id=?",
+                            (int(jid),)).fetchone())
+    assert jr["status"] == "done", jr
+    assert int(jr["review"]) == 0, jr
+    assert jr["stage"] == "done", jr
+    assert int(it["season"]) == 2 and int(it["episode"]) == 3, it
+
+
+def test_resolve_review_keeps_review_open_without_ledger_row(fresh_db):
+    """提交了修正但找不到台账行：ok=False + 保留 review=1，禁止静默丢用户修正。"""
+    db = fresh_db
+    jid = db.add_job("pan_run", "tg", "manual_review", "待复核",
+                     detail={"raw_name": "X.mp4", "path": "/p"}, sid=0, stage="manual_review")
+    db.flag_review(jid, "待人工复核", {"raw_name": "X.mp4", "path": "/p"})
+
+    res = db.resolve_review(jid, season=2, episode=3)
+    assert res and res.get("ok") is False, res
+    assert res.get("code") == "no_ledger_item", res
+    assert int(res.get("updated") or 0) == 0, res
+
+    with db.connx() as c:
+        jr = dict(c.execute("SELECT status, review, stage FROM job WHERE id=?", (int(jid),)).fetchone())
+    assert int(jr["review"]) == 1, jr
+    assert jr["status"] != "done", jr
+    assert jr["stage"] != "done", jr
+
+
+def test_resolve_review_dismiss_without_fix_closes_review(fresh_db):
+    """未提交任何修正（纯关闭）：无台账行也照常解除复核并收口 done。"""
+    db = fresh_db
+    jid = db.add_job("pan_run", "tg", "manual_review", "待复核",
+                     detail={"raw_name": "X.mp4", "path": "/p"}, sid=0, stage="manual_review")
+    db.flag_review(jid, "待人工复核", {"raw_name": "X.mp4", "path": "/p"})
+
+    res = db.resolve_review(jid)
+    assert res and res.get("ok") is True, res
 
     with db.connx() as c:
         jr = dict(c.execute("SELECT status, review, stage FROM job WHERE id=?", (int(jid),)).fetchone())

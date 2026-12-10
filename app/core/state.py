@@ -9,6 +9,67 @@ from core import config
 # app/ 目录（本文件位于 app/core/ 下，取上两级）
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC = os.path.join(HERE, "static")
+
+
+def _persist_dir():
+    """可写持久化目录。
+
+    appcenter 升级会整体替换 APPDEST（即 HERE），所以令牌、缓存、manifest、日志
+    一律不能落在 HERE 下。优先用 SUBHUB_ENV / SUBHUB_DB 所在目录（PKGVAR），
+    都没有时（开发/测试）回退 app/。
+    """
+    for key in ("SUBHUB_ENV", "SUBHUB_DB"):
+        p = (os.environ.get(key) or "").strip()
+        if p:
+            d = os.path.dirname(os.path.abspath(p))
+            if d and d != "/":
+                return d
+    return HERE
+
+
+PERSIST_DIR = _persist_dir()
+DATA_DIR = os.path.join(PERSIST_DIR, "data")
+
+
+def migrate_legacy_data():
+    """一次性把 APPDEST/data 迁到 PERSIST_DIR/data。
+
+    appcenter 升级会整体替换 APPDEST，旧版本把 library_manifests / library_overrides /
+    各类缓存都写在 APPDEST/data 下，升级即丢。只在目标文件不存在时复制，保留 manifest
+    与 overrides 等不可再生的用户数据；失败不抛异常（缓存可重建，manifest 丢失才是真损失）。
+    """
+    src = os.path.join(HERE, "data")
+    dst = DATA_DIR
+    try:
+        if os.path.abspath(src) == os.path.abspath(dst) or not os.path.isdir(src):
+            return False
+        os.makedirs(dst, exist_ok=True)
+    except Exception:
+        return False
+    import shutil
+    copied = 0
+    for root, _dirs, files in os.walk(src):
+        rel = os.path.relpath(root, src)
+        target_root = dst if rel == "." else os.path.join(dst, rel)
+        try:
+            os.makedirs(target_root, exist_ok=True)
+        except Exception:
+            continue
+        for fn in files:
+            s = os.path.join(root, fn)
+            d = os.path.join(target_root, fn)
+            if os.path.exists(d):
+                continue
+            try:
+                shutil.copy2(s, d)
+                copied += 1
+            except Exception:
+                pass
+    if copied:
+        print("[state] migrated %d legacy data file(s) %s -> %s" % (copied, src, dst), flush=True)
+    return True
+
+
 PORT = config.safe_int("PORT", 8788, 1, 65535)
 AUTO = config.g("SUBHUB_AUTO", "0") == "1"   # 自动跑网盘订阅（默认关，可用 .env 开启）
 AUTO_STATE = {"auto": AUTO}

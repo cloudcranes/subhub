@@ -153,11 +153,22 @@ def resolve_show_dir_multi(category, names):
         return None, (cleaned[0] if cleaned else "")
     if len(cands) == 1:
         return cands[0]
+    # 多候选目录按"集数最多"挑首选目；但 _scan_eps 在列举失败/被限流/被截断时
+    # 会抛 EpisodeScanError——绝不能把它当成 cnt=0 后照样选 cands[0]（那会选中空壳
+    # 目录 → 误判整剧缺失 → 重复转存）。这里逐个尝试：能成功扫描的候选才参与排序，
+    # 全部扫描失败则直接上抛，让调用方中止本轮而不是盲目选第一个。
     best = None
+    scan_errors = []
     for fid, nm in cands:
-        cnt = len(_scan_eps(fid))
+        try:
+            cnt = len(_scan_eps(fid))
+        except EpisodeScanError as e:
+            scan_errors.append(str(e))
+            continue
         if best is None or cnt > best[0]:
             best = (cnt, fid, nm)
+    if best is None:
+        raise EpisodeScanError("多候选目录扫描全部失败：%s" % ("; ".join(scan_errors[:3]) or "未知"))
     return best[1], best[2]
 
 
@@ -203,6 +214,14 @@ def _scan_eps(folder_id, _depth=0, _season=None, _seen=None):
         fs = pan123._list_dir(folder_id)
     except Exception:
         fs = []
+    # 截断 = 目录没列全；不能当成"这个目录只有这些集"，否则会误判缺集→重复转存。
+    try:
+        if getattr(pan123, "last_list_truncated", lambda: False)():
+            raise EpisodeScanError("目录 %s 列举被截断（页数上限），无法确定完整集数" % folder_id)
+    except EpisodeScanError:
+        raise
+    except Exception:
+        pass
     for f in fs:
         nm = f.get("FileName") or ""
         try:

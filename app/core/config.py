@@ -86,6 +86,9 @@ _DEFAULTS = {
     # 显式信任局域网写操作（默认关闭）：仅放开非管理面业务写（如订阅执行/停止），
     # /api/settings、/api/reap、/api/cloud 等管理/破坏性路径仍要求回环或令牌。
     "SUBHUB_TRUST_LAN_WRITES": "0",
+    # 访问令牌明文下发闸门：loopback（默认）只允许回环 TCP 直连，unix 网关路径拒绝；
+    # local 恢复旧行为（网关路径也下发），仅在需要飞牛桌面端显示令牌时启用。
+    "SUBHUB_TOKEN_DISCLOSURE": "loopback",
     # TMDB（v2.25.2）：Key 与 API 地址可在设置页「高级设置→服务连接」维护。
     # BASE 可改 http:// 以绕开某些环境下的出站 HTTPS 抖动（SSL_ERROR_SYSCALL）。
     "TMDB_API_KEY": "",

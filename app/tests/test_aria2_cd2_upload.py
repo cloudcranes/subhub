@@ -199,7 +199,7 @@ def test_pan123_mode_uses_upload_file_not_cd2(monkeypatch, tmp_path):
     p = _P()
     monkeypatch.setattr(W, "_read_secret", lambda p: "s")
     monkeypatch.setattr(W, "_pan123", lambda cfg: p)
-    monkeypatch.setattr(W, "_host_path", lambda path, root: str(f))
+    monkeypatch.setattr(W, "_host_path", lambda path, root, job_dir=None: str(f))
     monkeypatch.setattr(W, "_rename_to", lambda path, target: str(f))
 
     def _rpc(url, secret, method, params, timeout=None):
@@ -233,7 +233,7 @@ def test_run_default_mode_uses_cd2_upload(monkeypatch, tmp_path):
     p = _P123()
     monkeypatch.setattr(W, "_read_secret", lambda p: "s")
     monkeypatch.setattr(W, "_pan123", lambda cfg: p)
-    monkeypatch.setattr(W, "_host_path", lambda path, root: str(f))
+    monkeypatch.setattr(W, "_host_path", lambda path, root, job_dir=None: str(f))
     monkeypatch.setattr(W, "_rename_to", lambda path, target: str(f))
 
     def _rpc(url, secret, method, params, timeout=None):

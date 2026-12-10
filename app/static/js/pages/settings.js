@@ -299,7 +299,16 @@ async function loadToken() {
       </div></div>
       <p class="small" style="grid-column:1/-1">局域网访问地址形如 http://本机IP:8788/ ，首次输入令牌即可，浏览器会记住 30 天。</p>`;
     window.__TOKEN = r.token || '';
-  } catch (e) { b.innerHTML = `<div class="notice warn">读取失败：${esc(e.message)}</div>`; }
+  } catch (e) {
+    const m = String((e && e.message) || '');
+    if (/local only/.test(m)) {
+      b.innerHTML = '<div class="notice warn">令牌仅允许本机回环直连读取（http://127.0.0.1:8788/）。'
+        + '经飞牛网关访问时不显示；如需在网关下显示，请在 .env 设 SUBHUB_TOKEN_DISCLOSURE=local '
+        + '（注意：任何已登录飞牛账号都能看到令牌）。</div>';
+    } else {
+      b.innerHTML = `<div class="notice warn">读取失败：${esc(m || '未知错误')}</div>`;
+    }
+  }
 }
 async function copyToken() {
   const t = window.__TOKEN || '';

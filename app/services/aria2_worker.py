@@ -152,16 +152,20 @@ def _select_pack_files(url, secret, gid, nmap):
     return idx
 
 
-def _host_path(path, root):
+def _host_path(path, root, job_dir=None):
     """把 aria2 返回的 path 解析成 VPS 宿主机上真实存在的文件路径。
 
     顺序（live 事故：aria2 的 path 可能与实际落盘目录不一致）：
     1. 原路径存在 → 原样；
     2. `/downloads/` 前缀（容器视角）→ 拼 download_root；
     3. 已是 `root/` 前缀且存在 → 原样；
-    4. 否则按 basename 在 root 下最多 4 层 os.walk 找同名文件：唯一 → 用；
-       多个 → 取体积最大的（同名多版本时通常是最完整的那个）；
+    4. 否则按 basename 找同名文件：**优先只在当前 job_dir（job_<id>/）内找**，
+       找不到再退到 root 下最多 4 层 os.walk；唯一 → 用，多个 → 取体积最大的；
     5. 都没有 → 抛 RuntimeError（带原路径与 root，便于 live 排障）。
+
+    job_dir 限定：历史上第 4 步在整个 download_root 下 walk，会跨 job_<id>/ 命中
+    别的任务留下的同名文件（例如同一部剧的上一轮残留），导致上传错文件并重复入库。
+    优先在本 job 目录内匹配可避免这种跨任务串号。
     """
     p = str(path or "")
     if p and os.path.exists(p):
@@ -175,7 +179,20 @@ def _host_path(path, root):
     if root and p.startswith(root + "/") and os.path.exists(p):
         return p
     base = os.path.basename(p or "")
-    if base and root and os.path.isdir(root):
+    if not base:
+        raise RuntimeError("下载文件不存在：%s（root=%s）" % (p or "(空路径)", root or "(空 root)"))
+    # 优先本 job 目录，避免跨 job 命中同名文件
+    jd = str(job_dir or "").rstrip("/")
+    if jd and os.path.isdir(jd):
+        hits = []
+        for dirpath, _dirnames, filenames in os.walk(jd):
+            if base in filenames:
+                hits.append(os.path.join(dirpath, base))
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            return max(hits, key=lambda f: os.path.getsize(f))
+    if root and os.path.isdir(root):
         hits = []
         for dirpath, dirnames, filenames in os.walk(root):
             depth = dirpath[len(root):].count(os.sep)
@@ -187,7 +204,8 @@ def _host_path(path, root):
             return hits[0]
         if hits:
             return max(hits, key=lambda f: os.path.getsize(f))
-    raise RuntimeError("下载文件不存在：%s（root=%s）" % (p or "(空路径)", root or "(空 root)"))
+    raise RuntimeError("下载文件不存在：%s（root=%s, job_dir=%s）" % (
+        p or "(空路径)", root or "(空 root)", jd or "(空)"))
 
 
 def _safe_name(name):
@@ -510,7 +528,7 @@ def run(cfg):
                 failed.append({"src": src, "error": "种子内未找到该文件"})
                 continue
             try:
-                path = _host_path(f["path"], root)
+                path = _host_path(f["path"], root, _job_dir_of(cfg))
                 size = int(f.get("length") or 0) or os.path.getsize(path)
                 dst = str(row.get("dst") or "").strip()
                 if dst and not os.path.splitext(dst)[1]:
@@ -542,7 +560,7 @@ def run(cfg):
 
     # ---------- 单文件（原逻辑） ----------
     picked = _pick_file(files)
-    path = _host_path(picked["path"], root)
+    path = _host_path(picked["path"], root, _job_dir_of(cfg))
     size = int(picked.get("length") or 0) or (os.path.getsize(path) if os.path.exists(path) else 0)
     emit({"stage": "renaming", "file": os.path.basename(path)})
     target = cfg.get("target_name") or ""
