@@ -175,16 +175,23 @@ def test_reap_preview_range_reject(fresh_db):
 
 def test_cd2_delete_permanent_needs_confirm(monkeypatch):
     from api import cd2api
+    monkeypatch.setattr(cd2api, "_mgmt_denied", lambda h: False)
     called = {"n": 0}
     monkeypatch.setattr(cd2api.cd2, "delete_permanent",
                         lambda p: called.__setitem__("n", called["n"] + 1) or {"ok": True})
     h = H()
-    cd2api.handle(h, "/api/cd2/file/delete-permanent", "POST", {}, {"path": "/x"})
+    cd2api.handle(h, "/api/cd2/file/delete-permanent", "POST", {}, {"path": "/123云盘/EMBY/国漫/x.mkv"})
     assert h.response[1]["ok"] is False and "confirm" in h.response[1]["error"]
     assert called["n"] == 0  # 未确认时不得执行删除
 
+    # Phase4：超出媒体库根的路径即使确认也必须拒绝
+    hx = H()
+    cd2api.handle(hx, "/api/cd2/file/delete-permanent", "POST", {}, {"path": "/etc/passwd", "confirm": True})
+    assert hx.response[1]["ok"] is False
+    assert called["n"] == 0
+
     h2 = H()
-    cd2api.handle(h2, "/api/cd2/file/delete-permanent", "POST", {}, {"path": "/x", "confirm": True})
+    cd2api.handle(h2, "/api/cd2/file/delete-permanent", "POST", {}, {"path": "/123云盘/EMBY/国漫/x.mkv", "confirm": True})
     assert called["n"] == 1
 
 

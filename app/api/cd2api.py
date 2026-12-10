@@ -148,6 +148,20 @@ def handle(h, path, method, q, body):
             if not p or p in ("/", "\\"):
                 h._json(200, {"ok": False, "error": "invalid path"})
                 return True
+            # Phase4：永久删除必须限定在媒体库根目录下，避免删到挂载内其它任意路径。
+            # 拒绝 "." / ".." / NUL（路径穿越），并要求前缀为 /123云盘/EMBY。
+            if "\x00" in p:
+                h._json(200, {"ok": False, "error": "invalid path"})
+                return True
+            _segs = [x for x in p.replace("\\", "/").split("/") if x and x != "."]
+            if any(x == ".." for x in _segs):
+                h._json(200, {"ok": False, "error": "invalid path：不允许 .. 路径穿越"})
+                return True
+            _normp = "/" + "/".join(_segs)
+            _root = "/123云盘/EMBY"
+            if not (_normp == _root or _normp.startswith(_root + "/")):
+                h._json(200, {"ok": False, "error": "path 超出媒体库根目录范围"})
+                return True
             _audit(h, "cd2_delete_permanent", path=p)
             h._json(200, cd2.delete_permanent(p))
             return True

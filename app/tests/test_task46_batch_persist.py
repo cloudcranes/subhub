@@ -97,9 +97,10 @@ def test_cancel_persisted_across_memory_loss(env, monkeypatch):
     assert env.handle(h, "/api/pan/subscriptions/batch/plan", "POST", {},
                       {"ids": [2000, 2001, 2002]}) is True
     job = h.obj["job"]
+    owner = h.obj.get("owner") or ""
     hc = _H()
     assert env.handle(hc, "/api/pan/subscriptions/batch/plan/cancel", "POST", {},
-                      {"job": job}) is True
+                      {"job": job, "owner": owner}) is True
     assert hc.obj["ok"] is True
     env._BATCH_JOBS.clear()  # 内存丢失后仍应从 DB 读到取消态
     obj = _wait_done(env, job)

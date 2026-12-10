@@ -329,12 +329,12 @@ def _provided_token(headers, query_token="", allow_query=True):
 _MGMT_PREFIXES = ("/api/settings", "/api/app/restart", "/api/cloudstatus", "/api/auto", "/api/sources",
                   "/api/xunlei/trash", "/api/cd2", "/api/reap", "/api/cloud")
 
-# 只读预演用 POST 承载参数，但不写文件/不产生持久副作用；局域网浏览器无令牌也应可用。
-# 仅放行这两个精确路径，其他非回环写请求仍强制 X-SubHub-Token/Bearer。
-_READONLY_POST_PATHS = frozenset({
-    "/api/pan/subscriptions/batch/plan",
-    "/api/pan/subscriptions/batch/plan/cancel",
-})
+# 只读预演用的 POST 路径白名单：这里只放「真正无副作用」的路径。
+# Phase4：batch/plan 与 batch/plan/cancel 并非只读——batch/plan 会写 DB job 并异步
+# 扫 123 目录 + TMDB（打上游配额），cancel 会按 job id 改任意任务状态（无归属校验）。
+# 因此把二者移出免令牌白名单，改由常规令牌/本地回环校验保护（登录浏览器带
+# subhub_token Cookie 仍可用；纯 LAN 无令牌写请求被拒）。
+_READONLY_POST_PATHS = frozenset()
 
 
 def _is_readonly_post(path):

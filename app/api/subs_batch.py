@@ -71,7 +71,7 @@ def _bp_load(job_id):
             "results": results, "done": len(results),
             "status": str(row.get("status") or d.get("status") or "running"),
             "cancel": bool(d.get("cancel")), "error": str(d.get("error") or ""),
-            "subs": subs}
+            "owner": str(d.get("owner") or ""), "subs": subs}
 
 
 def _bp_save(job, status=None, message=None):
@@ -81,6 +81,7 @@ def _bp_save(job, status=None, message=None):
     d = {"ts": job.get("ts"), "total": job.get("total"), "order": job.get("order") or [],
          "results": job.get("results") or {}, "cancel": bool(job.get("cancel")),
          "error": job.get("error") or "", "subs": job.get("subs") or {},
+         "owner": job.get("owner") or "",
          "status": status, "done": len(job.get("results") or {})}
     try:
         _T.db.update_job(int(job["id"]), status, message if message is not None else "", d)
@@ -247,8 +248,13 @@ def _h_batch_plan(h, path, method, q, body, mg):
         sid = int(x["id"])
         order.append(sid)
         subs_map[sid] = x
+    # Phase4：为本次预演 job 生成归属令牌；只有持 owner 的调用方能取消（避免按 job id
+    # 取消任意任务）。回归兼容：owner 缺省时 cancel 仍按旧行为，但审计记录。
+    import secrets as _secrets
+    _owner = _secrets.token_hex(16)
     detail = {"ts": now_ts, "total": len(subs), "order": order, "results": {},
-              "cancel": False, "error": "", "subs": subs_map, "status": "running"}
+              "cancel": False, "error": "", "subs": subs_map, "status": "running",
+              "owner": _owner}
     try:
         jid = _T.db.add_job(_T._BATCH_JOB_KIND, "批量预演", "running",
                             "开始（%d 项）" % len(subs), detail=detail)
@@ -260,7 +266,8 @@ def _h_batch_plan(h, path, method, q, body, mg):
     with _T._BATCH_LK:
         _T._BATCH_JOBS[job_id] = {"job": job_id, "ts": now_ts, "status": "running"}
     _T.threading.Thread(target=_T._batch_plan_worker, args=(jid,), daemon=True).start()
-    h._json(200, {"ok": True, "job": job_id, "total": len(subs), "status": "running"})
+    h._json(200, {"ok": True, "job": job_id, "total": len(subs), "status": "running",
+                  "owner": _owner})
     return True
 
 
@@ -300,6 +307,12 @@ def _h_batch_plan_cancel(h, path, method, q, body, mg):
     job = _T._bp_load(job_id)
     if not job:
         h._json(404, {"ok": False, "error": "job not found"})
+        return True
+    # Phase4：归属校验——若该 job 记录了 owner，则取消方必须提供匹配的 owner。
+    _want = str(job.get("owner") or "")
+    _got = str(body.get("owner") or ((q.get("owner") or [""])[0]) or "")
+    if _want and _got != _want:
+        h._json(403, {"ok": False, "error": "forbidden：缺省或错误的预演归属令牌"})
         return True
     job["cancel"] = True
     if job.get("status") == "running":

@@ -123,11 +123,13 @@ def test_access_token_remote_forbidden(monkeypatch):
     assert h.response[0] == 403
 
 
-# ── A-01：只读预演 POST 在局域网免令牌，其他写请求仍需令牌 ──────────────
+# ── A-01/Phase4：batch/plan 与 cancel 有持久副作用，不再走免令牌只读白名单 ────
 def test_readonly_preview_posts_skip_nonlocal_token():
+    # Phase4：这两个端点会写 DB job / 扫上游 / 改任务状态，已移出只读白名单，
+    # 必须与普通写请求一样要求令牌（或本地回环）。
     for p in ("/api/pan/subscriptions/batch/plan",
               "/api/pan/subscriptions/batch/plan/cancel"):
-        assert appmod._is_readonly_post(p) is True
+        assert appmod._is_readonly_post(p) is False
     for p in ("/api/pan/subscriptions/batch/plan/status",
               "/api/pan/subscriptions/1/run",
               "/api/reap/apply",

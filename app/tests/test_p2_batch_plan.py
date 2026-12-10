@@ -110,9 +110,10 @@ def test_cancel(env, monkeypatch):
     assert env.handle(h, "/api/pan/subscriptions/batch/plan", "POST", {},
                       {"ids": [1000, 1001, 1002]}) is True
     job = h.obj["job"]
+    owner = h.obj.get("owner") or ""
     hc = _H()
     assert env.handle(hc, "/api/pan/subscriptions/batch/plan/cancel", "POST", {},
-                      {"job": job}) is True
+                      {"job": job, "owner": owner}) is True
     assert hc.code == 200 and hc.obj["ok"] is True
     obj = _wait_done(env, job)
     # 允许 cancelled（及时取消）或 done（太快已跑完）

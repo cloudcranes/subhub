@@ -39,8 +39,19 @@ def _clean(p):
     p = (p or ROOT_PREFIX).strip()
     if not p.startswith("/"):
         p = "/" + p
-    p = "/" + "/".join(x for x in p.split("/") if x)
-    return p or ROOT_PREFIX
+    # A-01/Phase4：拒绝路径穿越。CD2/123 是否折叠 ".." 在不同后端不一致，
+    # 若放任 "/123云盘/EMBY/../x" 通过，ROOT_PREFIX 前缀校验会被绕过（逃逸到根）。
+    # 任何 "." / ".." 段直接判非法（抛 ValueError，由调用方转 4xx），并拒绝 NUL。
+    if "\x00" in p:
+        raise ValueError("非法路径：包含空字节")
+    segs = []
+    for x in p.split("/"):
+        if x in ("", "."):
+            continue
+        if x == "..":
+            raise ValueError("非法路径：不允许 .. 路径穿越")
+        segs.append(x)
+    return "/" + "/".join(segs) if segs else "/"
 
 
 def _root_id():
@@ -132,7 +143,11 @@ def _resolve_any(path):
 
 def _strm_target(p, new_name):
     """从 `/123云盘/EMBY/<cat>/<show>/...` 解析 (category, show)；改剧名目录时用新名。"""
-    rel = _clean(p)[len(ROOT_PREFIX) + 1:]
+    try:
+        cp = _clean(p)
+    except ValueError:
+        return "", ""
+    rel = cp[len(ROOT_PREFIX) + 1:] if cp.startswith(ROOT_PREFIX + "/") else cp[len(ROOT_PREFIX):].lstrip("/")
     segs = [x for x in rel.split("/") if x]
     if len(segs) < 2:
         return "", ""
@@ -157,8 +172,19 @@ def _trigger_strm_best_effort(p, new_name):
 
 
 def handle(h, path, method, q, body):
+    # Phase4：_clean 现在会对 "." / ".." / NUL 抛 ValueError；在入口统一兜底转 400，
+    # 避免异常冒泡成 500 或泄露内部堆栈。
+    def _safe_clean(val):
+        try:
+            return _clean(val), True
+        except ValueError as e:
+            h._json(400, {"success": False, "error": str(e)})
+            return None, False
+
     if path == "/api/cloud/list" and method == "GET":
-        p = _clean((q.get("path") or [ROOT_PREFIX])[0])
+        p, _ok = _safe_clean((q.get("path") or [ROOT_PREFIX])[0])
+        if not _ok:
+            return True
         if not (p == ROOT_PREFIX or p.startswith(ROOT_PREFIX + "/")):
             h._json(403, {"success": False, "error": "path 超出媒体库根目录范围"})
             return True
@@ -193,7 +219,9 @@ def handle(h, path, method, q, body):
         if not p or not nn:
             h._json(400, {"error": "path 和 new_name 必填"})
             return True
-        _cleanp = _clean(p)
+        _cleanp, _ok = _safe_clean(p)
+        if not _ok:
+            return True
         if not (_cleanp == ROOT_PREFIX or _cleanp.startswith(ROOT_PREFIX + "/")):
             h._json(403, {"success": False, "error": "path 超出媒体库根目录范围"})
             return True
@@ -249,10 +277,27 @@ def handle(h, path, method, q, body):
         return True
 
     if path == "/api/cloud/mkdir" and method == "POST":
+        # Phase4：建目录属破坏性/管理操作，补管理面鉴权（原来完全缺失）。
+        if _mgmt_denied(h):
+            h._json(403, {"success": False, "error": "forbidden"})
+            return True
         parent, name = body.get("parent", ""), (body.get("name") or "").strip()
         if not name:
             h._json(400, {"error": "name 必填"})
             return True
+        # name 不允许含分隔符/穿越，避免在 CD2/123 上建出越权目录。
+        if ("/" in name) or ("\\" in name) or name in (".", "..") or "\x00" in name:
+            h._json(400, {"success": False, "error": "name 非法"})
+            return True
+        # parent 必须落在媒体库根目录下（与 list/rename/delete 同口径）。
+        _parentp, _ok = _safe_clean(parent)
+        if not _ok:
+            return True
+        if not (_parentp == ROOT_PREFIX or _parentp.startswith(ROOT_PREFIX + "/")):
+            h._json(403, {"success": False, "error": "parent 超出媒体库根目录范围"})
+            return True
+        parent = _parentp
+        _audit(h, "cloud_mkdir", path=parent, name=name)
         try:
             r = cd2.create_folder(parent, name)
             if str(r.get("status")) == "0" and r.get("success"):
@@ -271,7 +316,9 @@ def handle(h, path, method, q, body):
             h._json(403, {"success": False, "error": "forbidden"})
             return True
         p = body.get("path", "")
-        _cleanp = _clean(p)
+        _cleanp, _ok = _safe_clean(p)
+        if not _ok:
+            return True
         if not (_cleanp == ROOT_PREFIX or _cleanp.startswith(ROOT_PREFIX + "/")):
             h._json(200, {"success": False, "error": "path 超出媒体库根目录范围"})
             return True

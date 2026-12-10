@@ -44,6 +44,28 @@ def _download_source_allowed(key):
     return str(key or "").strip().lower() in allow
 
 
+def _validate_target(target):
+    """Phase4：校验 123 目标路径 target。
+
+    target 会作为相对路径拼到 123 根（ensure_folder_path("0", target)）下建目录。
+    为了防止把内容写到媒体库根以外的任意位置（如 "/etc"、含 ".." 逃逸、NUL），
+    这里统一归一：拒 NUL、拒 "." / ".." 段、去掉首尾斜杠，返回相对路径（空串=根，
+    表示沿用默认目录）。返回 (clean_target, ok)。
+    """
+    t = str(target or "").strip()
+    if "\x00" in t:
+        return "", False
+    t = t.replace("\\", "/")
+    segs = []
+    for x in t.split("/"):
+        if x in ("", "."):
+            continue
+        if x == "..":
+            return "", False
+        segs.append(x)
+    return "/".join(segs), True
+
+
 def _local_upload_allowed(path):
     """M-02：/api/downloads/fastlocal 服务端路径校验。
 
@@ -309,6 +331,10 @@ def handle(h, path, method, q, body):
         if not url:
             h._json(400, {"ok": False, "error": "缺少分享链接 url"})
             return True
+        target, _tok = _validate_target(target)
+        if not _tok:
+            h._json(400, {"ok": False, "error": "target 路径非法（不允许 .. 或空字节）"})
+            return True
 
         def _w():
             res = fast123.save_123_share(url, pwd, target_path=target,
@@ -339,6 +365,10 @@ def handle(h, path, method, q, body):
         if not (isinstance(files, list) and files) and not url:
             h._json(400, {"ok": False, "error": "缺少 url 或 files 清单"})
             return True
+        target, _tok = _validate_target(target)
+        if not _tok:
+            h._json(400, {"ok": False, "error": "target 路径非法（不允许 .. 或空字节）"})
+            return True
         have_files = isinstance(files, list) and bool(files)
 
         def _w():
@@ -359,6 +389,10 @@ def handle(h, path, method, q, body):
             return True
         dirpath = (body.get("path") or "").strip()
         target = (body.get("target") or "").strip()
+        target, _tok = _validate_target(target)
+        if not _tok:
+            h._json(400, {"ok": False, "error": "target 路径非法（不允许 .. 或空字节）"})
+            return True
         # M-02：收紧为仅允许 spool/白名单根目录内的真实路径，避免任意本机文件外传。
         real = _local_upload_allowed(dirpath)
         if not real:

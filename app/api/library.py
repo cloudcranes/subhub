@@ -68,8 +68,22 @@ def _h_audit_import(h, path, method, q, body):
         h._json(400, {"ok": False, "error": "需要 text/plain 的 gzip JSON 请求体"})
         return True
     try:
+        # Phase4：gzip 解压前先限制解压后大小，防 zip/gzip 炸弹把 8MB 请求体膨胀成 GB 级 OOM。
+        # 解压输出超过 MAX_DECOMPRESSED（默认 64MB）即中止；同时 item 数量上限在校验时再看。
         if raw[:2] == b"\x1f\x8b":
-            raw = gzip.decompress(raw)
+            _dobj = gzip.GzipFile(fileobj=io.BytesIO(raw))
+            _limit = 64 * 1024 * 1024
+            _chunks = []
+            _size = 0
+            while True:
+                _buf = _dobj.read(1024 * 1024)
+                if not _buf:
+                    break
+                _size += len(_buf)
+                if _size > _limit:
+                    raise ValueError("解压后数据过大（超过 %d MB）" % (_limit // (1024 * 1024)))
+                _chunks.append(_buf)
+            raw = b"".join(_chunks)
         d = json.loads(raw.decode("utf-8"))
         if not isinstance(d, dict) or not isinstance(d.get("items"), list):
             raise ValueError("缺少 items 数组")

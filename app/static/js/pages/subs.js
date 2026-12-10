@@ -593,6 +593,7 @@ function setSubFilter(f, el) {
   $$('#subs .chips .chip').forEach(x => x.classList.toggle('on', x === el));
   renderSubs();
 }
+let _planOwner = '';
 function onSubSearch(v) { SUBQ = (v || '').trim(); renderSubs(); }
 async function panPlan(id, btn) {
   /* C-2：单订阅预演后台化——复用 batch/plan 端点 + 1500ms 轮询状态，抽屉内不确定进度 + 取消；
@@ -601,7 +602,7 @@ async function panPlan(id, btn) {
   let job = null;
   try {
     const r = await api('/api/pan/subscriptions/batch/plan', {method: 'POST', body: JSON.stringify({ids: [int(id)]}), timeout: 15000});
-    job = r && r.job;
+    job = r && r.job; _planOwner = (r && r.owner) || '';
   } catch (e) {
     if (btn) setBusy(btn, false);
     toast('预演失败：' + e.message, 'err');
@@ -620,7 +621,7 @@ async function panPlan(id, btn) {
   const cbtn = $('#ppCancel');
   if (cbtn) cbtn.onclick = async () => {
     stop();
-    try { await api('/api/pan/subscriptions/batch/plan/cancel', {method: 'POST', body: JSON.stringify({job})}); } catch (e) {}
+    try { await api('/api/pan/subscriptions/batch/plan/cancel', {method: 'POST', body: JSON.stringify({job, owner: _planOwner})}); } catch (e) {}
     cbtn.disabled = true;
     const h = $('#ppHint'); if (h) h.textContent = '已取消';
     toast('已取消预演', '');
@@ -803,7 +804,7 @@ async function batchPlan(btn) {
   setBusy(btn, true, '预演中…');
   try {
     const r = await api('/api/pan/subscriptions/batch/plan', {method: 'POST', body: JSON.stringify({ids}), timeout: 15000});
-    const job = r && r.job;
+    const job = r && r.job; _planOwner = (r && r.owner) || '';
     if (!job) { toast('没有订阅', 'warn'); return; }
     const total = int(r.total) || 0;
     _bpStop();
@@ -839,7 +840,7 @@ async function batchPlan(btn) {
     const cbtn = $('#bpCancel');
     if (cbtn) cbtn.onclick = async () => {
       _bpStop();
-      try { await api('/api/pan/subscriptions/batch/plan/cancel', {method: 'POST', body: JSON.stringify({job})}); } catch (e) {}
+      try { await api('/api/pan/subscriptions/batch/plan/cancel', {method: 'POST', body: JSON.stringify({job, owner: _planOwner})}); } catch (e) {}
       const pe = $('#bpProg'); if (pe) pe.textContent = '已取消';
       cbtn.disabled = true;
     };
