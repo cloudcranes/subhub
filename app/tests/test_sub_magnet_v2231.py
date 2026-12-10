@@ -445,3 +445,17 @@ def test_plan_respects_quality_cap(monkeypatch):
     p = sub_magnet.plan_for_sub(_sub(quality="1080p"), apply=False)
     assert p["covered"] == ["S01E01", "S01E02"]
     assert [g["info_hash"] for g in p["magnet"]] == ["b" * 40]
+
+
+def test_item_season_keeps_season_zero():
+    """D2-P2-10：特别篇 Season 0 不得被 `or` 吞成正片 S01。"""
+    assert sub_magnet._item_season("剧 S00E01", 1) == 0
+    assert sub_magnet._item_season("剧 S02E03", 1) == 2
+    # 无季标记 → 回退传入的 season_no
+    assert sub_magnet._item_season("剧 无季标记", 3) == 3
+
+
+def test_label_sort_key_handles_large_episode():
+    """D2-P2-11：集号 >=100 也能正确排序，不再固定 6 字符切片。"""
+    labels = ["S01E100", "S01E9", "S01E02"]
+    assert sorted(labels, key=sub_magnet._label_sort_key) == ["S01E02", "S01E9", "S01E100"]

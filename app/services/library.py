@@ -5,6 +5,7 @@ import re
 from core import config
 from core.state import STRM_ROOT
 from services import episodes
+from services import normalize
 
 
 def _norm(s):
@@ -93,13 +94,36 @@ def scan(title, root=None):
             base_season = _season_of(rel)
             if pairs:
                 for s, e in pairs:
-                    sn = int(s or base_season or 1)
+                    # D2-P2-15：episodes 解析出的季号保留 Season 0（特别篇），
+                    # 不再 `s or base_season or 1` 把 S00 吞成父目录季/第1季。
+                    _s = None
+                    try:
+                        _s = normalize._season_or_none(fn)
+                    except Exception:
+                        _s = None
+                    if _s is not None:
+                        sn = int(_s)
+                    elif s not in (None, ""):
+                        sn = int(s)
+                    else:
+                        sn = int(base_season) if base_season else 1
                     seasons.setdefault(sn, set()).add(int(e))
             else:
-                # 兜底：取文件名里首个数字
-                m = re.search(r"(?:^|[^0-9])(\d{1,4})(?:[^0-9]|$)", fn)
-                if m:
-                    seasons.setdefault(base_season or 1, set()).add(int(m.group(1)))
+                # 兜底：优先用严格季解析；无季标记再退回首个数字，但跳过明显的年份（1900-2099）
+                _sn = None
+                try:
+                    _sn = normalize._season_or_none(fn)
+                except Exception:
+                    _sn = None
+                if _sn is not None:
+                    seasons.setdefault(int(_sn), set()).add(int(re.findall(r"\d{1,4}", fn)[-1]))
+                else:
+                    m = re.search(r"(?:^|[^0-9])(\d{1,4})(?:[^0-9]|$)", fn)
+                    if m:
+                        _num = int(m.group(1))
+                        # 文件名里 4 位数在 1900-2099 且是本段唯一数字时按年份跳过
+                        if not (1900 <= _num <= 2099 and len(re.findall(r"\d{1,4}", fn)) == 1):
+                            seasons.setdefault(base_season or 1, set()).add(_num)
     return {
         "found": True,
         "path": os.path.relpath(path, config.g("STRM_ROOT", STRM_ROOT)),

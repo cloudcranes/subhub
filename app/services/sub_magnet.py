@@ -92,12 +92,26 @@ def _ex_pairs(existing, default_season):
     return out
 
 
+def _label_sort_key(lb):
+    """D2-P2-11：解析 SxxExx 标签排序，集号 >=100 也能正确排序（不再固定 6 字符切片）。"""
+    m = re.match(r"(?i)S(\d+)E(\d+)", str(lb or ""))
+    if m:
+        return (int(m.group(1)), int(m.group(2)))
+    return (10 ** 6, 10 ** 6)
+
+
 def _item_season(title, season_no):
+    # D2-P2-10：用严格季解析（保留 Season 0），避免 `0 or x` 把特别篇吞成正片 S01。
     try:
-        iseason = int(normalize._parse_season(title) or 0)
+        iseason = normalize._season_or_none(title)
     except Exception:
-        iseason = 0
-    return iseason or int(season_no or 1)
+        iseason = None
+    if iseason is not None:
+        return iseason
+    try:
+        return int(season_no) if season_no not in (None, "") else 1
+    except Exception:
+        return 1
 
 
 def _keywords(sub):
@@ -376,7 +390,7 @@ def plan_for_sub(sub, apply=False):
 
     magnets = list(groups.values())
     covered = sorted({lb for g in magnets for lb in g["episodes"]},
-                     key=lambda x: (int(x[1:3]), int(x[4:6])))
+                     key=_label_sort_key)
     existing_labels = sorted(episodes._label(p) for p in ex_pairs)
     return {
         "ok": True,

@@ -78,7 +78,9 @@ def _aria2_plan(name, category):
     raw = str(name or "").strip()
     ext = os.path.splitext(raw)[1].lstrip(".").lower() or "mkv"
     year = _nz._year_of(raw) or ""
-    season = _nz._parse_season(raw) or 1
+    # D2-P2-12：严格季解析（保留 Season 0），不再用 `or 1` 把特别篇吞成 S01。
+    _sn = _nz._season_or_none(raw)
+    season = _sn if _sn is not None else 1
     ep = _nz._parse_episode(raw)
     quality = _nz._infer_quality(raw) or ""
     show = _show_name(raw)
