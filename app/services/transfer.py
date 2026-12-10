@@ -1486,6 +1486,12 @@ def _run_pan(sid, apply, job_id=None):
                 finally:
                     with _ORPHAN_LOCK:
                         _keep = _LEASE_KEEP.pop(sid, False)
+                        # D1-P2-5：先清取消位，再摘除孤儿标记，避免「摘除后新任务已启动、
+                        # 本线程随后 clear_cancel 误清新任务取消位」的窗口。
+                        try:
+                            clear_cancel(sid)
+                        except Exception:
+                            pass
                         # A-02/D-08：无论 keep 与否都清除孤儿标记，否则超时一次后
                         # 该订阅会被 _ORPHAN 阻挡最长 2×run_max_seconds 无法重跑。
                         _ORPHAN.pop(sid, None)
@@ -1499,10 +1505,6 @@ def _run_pan(sid, apply, job_id=None):
                             db.release_pan_sub_run(sid, owner)
                         except Exception:
                             pass
-                    try:
-                        clear_cancel(sid)
-                    except Exception:
-                        pass
                     try:
                         _set_cur_jobid(0)   # A-14：worker 结束时清理线程级 job 上下文
                     except Exception:
