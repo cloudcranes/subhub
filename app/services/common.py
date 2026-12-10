@@ -12,7 +12,7 @@
 """
 import re
 
-from core import config, db
+from core import config, db, log
 
 # run_job 统一返回契约的键集合（文档化常量，供测试与归一化 helper 使用）。
 JOB_RESULT_KEYS = ("ok", "stopped", "error", "msg", "detail", "fallback")
@@ -75,7 +75,8 @@ def update_job(job_id, message, detail=None, status="running", coerce_int=False)
             jid = int(job_id) if coerce_int else job_id
             db.update_job(jid, status, str(message)[:480], detail or {})
         return True
-    except Exception:
+    except Exception as e:
+        log.warn("common.update_job", e)
         return False
 
 
@@ -92,8 +93,8 @@ def fail_job(job_id, message, detail=None, fallback=None, coerce_int=False):
         if job_id:
             jid = int(job_id) if coerce_int else job_id
             db.update_job(jid, "fail", str(message)[:480], detail or {})
-    except Exception:
-        pass
+    except Exception as e:
+        log.warn("common.fail_job", e)
     return out
 
 

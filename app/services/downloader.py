@@ -558,7 +558,11 @@ def control(tid, action):
 
 
 def clear_done():
-    _exec("DELETE FROM download_task WHERE status IN ('done','cancelled')")
+    try:
+        _exec("DELETE FROM download_task WHERE status IN ('done','cancelled')")
+    except Exception as e:
+        log.err("downloader.clear_done", e)
+        return {"ok": False, "error": "清理失败：数据库繁忙，请稍后重试"}
     return {"ok": True}
 
 
@@ -581,11 +585,16 @@ def _dispatch():
 
 def _loop():
     _wd_tick = 0
+    _spin_err = 0
     while True:
         try:
             _dispatch()
-        except Exception:
-            pass
+            _spin_err = 0
+        except Exception as e:
+            # D1-P2：调度循环空转不能静默——首次与每 60 次打日志，避免日志刷屏
+            _spin_err += 1
+            if _spin_err == 1 or _spin_err % 60 == 0:
+                log.err("downloader.loop", e)
         # P3 watchdog：每 ~60s 扫一次 downloading 行，把「owner 进程已死」或
         # 「心跳 run_started_at 已超 STALL 秒未刷新」的任务复位为 queued，
         # 避免进程崩溃/线程卡死后任务永久停在 downloading（既不重试也不报错）。

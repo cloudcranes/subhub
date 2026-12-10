@@ -23,10 +23,23 @@ def test_job_stage_counts(fresh_db):
     b = db.add_job("pan_run", "y", "running", "go")
     db.update_job(a, "done", "ok")
     db.update_job(b, "fail", "bad")
-    db.set_job_stage(a, "organizing")  # 显式覆盖为 organizing
+    # D1-P2（P2-4）：终态 job 不允许被孤儿线程回改为中间态（organizing），
+    # 此处用仍处 running 的 job 验证 stage 显式覆盖能力。
+    c = db.add_job("pan_run", "z", "running", "go")
+    db.set_job_stage(c, "organizing")  # 显式覆盖为 organizing（job 尚未终态）
     cnt = db.job_stage_counts()
     assert cnt.get("organizing") == 1
     assert cnt.get("failed") == 1
+
+
+def test_set_job_stage_rejects_reopen_terminal(fresh_db):
+    """D1-P2（P2-4）：已终态 job 的 stage 不能被回改为中间态。"""
+    db = fresh_db
+    a = db.add_job("pan_run", "x", "running", "go")
+    db.update_job(a, "done", "ok")           # 进入终态：status=done, stage=done
+    db.set_job_stage(a, "organizing")        # 应被拒绝
+    row = [r for r in db.list_jobs_light(10) if r["id"] == a][0]
+    assert row["stage"] == "done"
 
 
 def test_review_count(fresh_db):

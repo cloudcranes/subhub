@@ -315,8 +315,8 @@ def init():
         """)
         try:  # WAL：读写并发更顺，降低「database is locked」
             c.execute("PRAGMA journal_mode=WAL")
-        except Exception:
-            pass
+        except Exception as e:
+            log.warn("db.wal_pragma", e)
         # 阶段 A 尾巴：transferred_item 增加 job_id（关联产生该台账行的 job），幂等迁移 + 索引
         _tcols = {r[1] for r in c.execute("PRAGMA table_info(transferred_item)")}
         if "job_id" not in _tcols:
@@ -1107,16 +1107,6 @@ def job_stage_all():
     return job_stage_counts(active_only=False)
 
 
-def job_status_counts():
-    """按 job.status 分组计数（供运行态快照 /api/runtime 使用，只读）。"""
-    with connx() as c:
-        rows = c.execute("SELECT status, COUNT(*) n FROM job GROUP BY status")
-        out = {}
-        for r in rows:
-            out[str(r["status"] or "")] = int(r["n"] or 0)
-        return out
-
-
 def review_count():
     """待人工复核的 job 数（review=1）。"""
     with connx() as c:
@@ -1137,10 +1127,30 @@ def list_items(limit=100, sid=0):
 
 
 # ── 阶段 A：job.stage / 人工复核 ────────────────────────────────────────
+# D1-P2（P2-4）：终态 stage 集合。已进入终态的 job 不允许孤儿线程/迟到 worker
+# 再把 stage 改回 organizing 等中间态，避免 status 与 stage 不一致污染统计。
+_TERMINAL_STAGES = ("done", "failed")
+_TERMINAL_STATUSES = ("done", "fail", "skip", "stopped", "timeout", "interrupted", "orphaned")
+
+
 def set_job_stage(jid, stage):
-    """编排阶段：queued / running / organizing / done / failed / manual_review。"""
+    """编排阶段：queued / running / organizing / done / failed / manual_review。
+
+    D1-P2（P2-4）：若该 job 已是终态（status 终态 或 stage 已是 done/failed），
+    拒绝把它改回中间态（如 organizing），防止孤儿线程回改终态 job。
+    """
+    stage = str(stage or "")
     with _lock, connx() as c:
-        c.execute("UPDATE job SET stage=? WHERE id=?", (str(stage or ""), int(jid)))
+        row = c.execute("SELECT status, stage FROM job WHERE id=?", (int(jid),)).fetchone()
+        if row is not None:
+            cur_status = str(row["status"] or "")
+            cur_stage = str(row["stage"] or "")
+            if (cur_status in _TERMINAL_STATUSES or cur_stage in _TERMINAL_STAGES) \
+                    and stage not in _TERMINAL_STAGES:
+                log.warn("db.set_job_stage.ignored",
+                         "jid=%s status=%s stage=%s->%s" % (jid, cur_status, cur_stage, stage))
+                return
+        c.execute("UPDATE job SET stage=? WHERE id=?", (stage, int(jid)))
 
 
 def flag_review(jid, message=None, detail=None):
@@ -1412,7 +1422,11 @@ def list_jobs_light(limit=2000, since=None, statuses=None, kind=None):
 
 
 def job_status_counts(since=None):
-    """按 status 聚合计数（不取任何行内容），供概要统计使用。"""
+    """按 status 聚合计数（不取任何行内容），供运行态快照 /api/runtime 与概要统计使用。
+
+    D1-P2：原先存在两份同名实现（无参死代码 + 本带 since 版本），已合并为本函数，
+    并让异常分支可观测（log 而非静默返回 {}）。
+    """
     sql = "SELECT status, COUNT(*) AS n FROM job"
     args = []
     if since is not None:
@@ -1426,7 +1440,8 @@ def job_status_counts(since=None):
     try:
         with connx() as c:
             return {str(r["status"] or ""): int(r["n"]) for r in c.execute(sql, tuple(args))}
-    except Exception:
+    except Exception as e:
+        log.warn("db.job_status_counts", e)
         return {}
 
 
