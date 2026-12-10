@@ -5,6 +5,7 @@
 提交新任务，避免一次把全部积压订阅塞进队列。运行租约用于跨进程防重复。
 """
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -127,19 +128,27 @@ def _submit(sid):
 
 
 def _scheduler():
+    # D1-P2-15：ttl_cleanup 内含 CD2 网络调用，可能阻塞数秒。放到独立后台线程做，
+    # 绝不阻塞调度主循环（否则一次慢 CD2 会让整 tick 停滞、cron 漏跑）。
+    def _ttl_loop():
+        while True:
+            try:
+                guards.ttl_cleanup()
+            except Exception as e:
+                try:
+                    _log("ttl_cleanup error: %r" % (e,))
+                except Exception:
+                    pass
+            # 约每 10 分钟清理一次
+            time.sleep(600)
     try:
-        guards.ttl_cleanup()
-    except Exception:
-        pass
+        threading.Thread(target=_ttl_loop, name="ttl_cleanup", daemon=True).start()
+    except Exception as e:
+        _log("ttl_cleanup thread start failed: %r" % (e,))
     _tick = 0
     while True:
         try:
             _tick += 1
-            if _tick % 10 == 1:  # 约每 10 分钟清理一次过期临时目录
-                try:
-                    guards.ttl_cleanup()
-                except Exception:
-                    pass
 
             if AUTO_STATE["auto"]:
                 now = time.time()

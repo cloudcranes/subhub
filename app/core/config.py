@@ -105,8 +105,18 @@ def _load(path):
                 line = line.strip()
                 if not line or line.startswith("#") or "=" not in line:
                     continue
+                # D1-P2-2：兼容 `export KEY=VALUE` 前缀与包裹的引号（单/双），
+                # 避免把首尾引号或 "export " 当成值的一部分。
+                if line.lower().startswith("export "):
+                    line = line[7:].lstrip()
+                    if "=" not in line:
+                        continue
                 k, v = line.split("=", 1)
-                d[k.strip()] = v.strip()
+                k = k.strip()
+                v = v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
+                d[k] = v
     except FileNotFoundError:
         pass
     return d
