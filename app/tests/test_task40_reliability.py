@@ -128,10 +128,16 @@ def test_a05_timeout_lease_released_by_orphan(fresh_db, monkeypatch):
             break
         time.sleep(0.01)
     assert _seen is not None
-    # 等孤儿线程真正退出 → 由它释放租约
-    time.sleep(1.2)
+    # 等孤儿线程真正退出 → 由它释放租约（轮询窗口，消除负载下调度抖动）
+    _dl = time.time() + 5.0
     row2 = db.conn().execute(
         "SELECT run_started_at FROM pan_sub WHERE id=?", (sid,)).fetchone()
+    while time.time() < _dl:
+        row2 = db.conn().execute(
+            "SELECT run_started_at FROM pan_sub WHERE id=?", (sid,)).fetchone()
+        if row2["run_started_at"] is None:
+            break
+        time.sleep(0.02)
     assert row2["run_started_at"] is None
 
 

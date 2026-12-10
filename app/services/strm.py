@@ -57,6 +57,9 @@ def _strm_dir_for(category, name):
     cat = rel[5:] if rel.startswith("EMBY/") else rel
     cat = cat.strip("/")
     name = str(name).strip("/")
+    # D3-P2：拒绝路径穿越，避免异常剧名把 strm 写入 STRM_ROOT 之外。
+    if not name or name in (".", "..") or ".." in name.replace("\\", "/").split("/"):
+        return None
     d = os.path.join(root, cat, name)
     if os.path.isdir(d):
         return d
