@@ -823,6 +823,14 @@ def set_pan_sched(sid, **fields):
         c.execute("UPDATE pan_sub SET %s WHERE id=?" % sets, list(kv.values()) + [sid])
 
 
+def bump_fail_count(sid):
+    """D1-P2-20：原子自增 fail_count，返回新值。避免基于入口快照自增导致并发/重试下计数失真。"""
+    with _lock, connx() as c:
+        c.execute("UPDATE pan_sub SET fail_count=COALESCE(fail_count,0)+1 WHERE id=?", (int(sid),))
+        r = c.execute("SELECT fail_count FROM pan_sub WHERE id=?", (int(sid),)).fetchone()
+        return int((r["fail_count"] if r and r["fail_count"] is not None else 1))
+
+
 _STAGE_BY_STATUS = {
     "running": "running",
     "done": "done",

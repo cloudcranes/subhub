@@ -1540,7 +1540,10 @@ def _run_pan(sid, apply, job_id=None):
                     metrics.observe("run_duration_ms", _dur_ms)
                 except Exception:
                     pass
-                fc = int(sub.get("fail_count") or 0) + 1
+                try:
+                    fc = db.bump_fail_count(sid)
+                except Exception:
+                    fc = int(sub.get("fail_count") or 0) + 1
                 nr = _backoff_next(fc)
                 try:
                     db.update_job(jid, "timeout", res["msg"], res)
@@ -1666,7 +1669,10 @@ def _run_pan(sid, apply, job_id=None):
                 set_progress(sid, running=False, phase="source_error", moved=0, msg=res.get("msg", ""))
                 notify.send(res.get("msg", ""), title="SubHub 源异常 · %s（%d 分钟后重试）" % (sub.get("name"), _mins))
             else:
-                fc = int(sub.get("fail_count") or 0) + 1
+                try:
+                    fc = db.bump_fail_count(sid)
+                except Exception:
+                    fc = int(sub.get("fail_count") or 0) + 1
                 nr = _backoff_next(fc)
                 db.set_pan_sched(sid, last_run=db.now(), last_status="fail", fail_count=fc, next_retry=nr)
                 set_progress(sid, running=False, phase="fail", moved=0, msg=res.get("msg", ""))
@@ -1678,7 +1684,10 @@ def _run_pan(sid, apply, job_id=None):
                     pass
         except Exception as e:
             log.err("transfer.run_pan", e, "sid=%s" % sid)
-            fc = int(sub.get("fail_count") or 0) + 1
+            try:
+                fc = db.bump_fail_count(sid)
+            except Exception:
+                fc = int(sub.get("fail_count") or 0) + 1
             nr = _backoff_next(fc)
             # P3：异常收口的状态写每一步独立 try。此前 update_job / set_pan_sched 若因
             # DB 锁(如 SQLITE_BUSY)抛错，会让 except 分支本身再抛，异常从 except 逃逸到
@@ -1838,8 +1847,14 @@ def _ledger(share_hash, category, target_name, final, raw_base, path="", file_id
                                  job_id=(job_id if job_id is not None else _cur_job()))
             if metrics:
                 metrics.inc("item_recorded" if new else "item_refreshed")
-    except Exception:
-        pass
+    except Exception as e:
+        # D1-P2-21：台账写失败不再静默——记日志并可观测，否则审计/跨分类查重会漏。
+        _tflog("ledger.record_item 失败 share=%s final=%s: %r" % (share_hash, final, e))
+        try:
+            if metrics:
+                metrics.inc("ledger_fail")
+        except Exception:
+            pass
     if is_video and not want_ok:
         jid = _cur_job()
         if jid > 0:
