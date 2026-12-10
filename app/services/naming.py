@@ -7,6 +7,7 @@
 本模块仅依赖 core/state 与 integrations（cd2 / pan），不 import transfer / normalize，
 因此导入顺序任意都不会有循环。
 """
+import threading
 import time
 
 from core import log
@@ -69,17 +70,23 @@ def _cd2_list_dirs(catpath, retries=0):
     """用 CD2(强制刷新) 列出某目录下的子目录，返回 [{name,path}]。
 
     带重试等待 CloudSaver 直写后 CD2 缓存刷新。
+    D2-P2-4：CD2 失败不再静默返回 []（会被当成"目录为空"→新建重复目录）；
+    失败时置线程局部标志 _LAST_CD2_ERR，调用方据此显式失败，与 _cd2_list_dirs2 口径一致。
     """
+    _LAST_CD2_ERR.v = ""
     last = []
     for i in range(retries + 1):
         try:
             r = cd2.list_dir(catpath, force=True)
             files = r.get("files", []) or []
             if str(r.get("status")) != "0":
-                # 兼容接口：仍返回 []，但必须留痕，否则 CD2 失效会被当成"目录为空"
-                log.warn("naming.cd2", None, "列目录失败 %s：status=%s %s" % (
-                    catpath, r.get("status"), (r.get("errmsg") or "").strip()))
+                # 兼容接口：返回 []，但记录失败原因，调用方须检查 last_cd2_error()
+                _LAST_CD2_ERR.v = "status=%s %s" % (r.get("status"), (r.get("errmsg") or "").strip())
+                log.warn("naming.cd2", None, "列目录失败 %s：%s" % (catpath, _LAST_CD2_ERR.v))
+            else:
+                _LAST_CD2_ERR.v = ""
         except Exception as e:
+            _LAST_CD2_ERR.v = "EXC %s" % e
             log.warn("naming.cd2", e, "列目录异常 %s" % catpath)
             files = []
         last = [{"name": f.get("name"),
@@ -89,3 +96,11 @@ def _cd2_list_dirs(catpath, retries=0):
             return last
         time.sleep(1.5)
     return last
+
+
+_LAST_CD2_ERR = threading.local()
+
+
+def last_cd2_error():
+    """最近一次 _cd2_list_dirs（当前线程）的失败原因；空串表示成功。"""
+    return str(getattr(_LAST_CD2_ERR, "v", "") or "")

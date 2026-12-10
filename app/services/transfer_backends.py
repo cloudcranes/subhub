@@ -235,6 +235,16 @@ def _copy_xl_group(t, picks, category, target_name):
     catpath = _T.categories.base(cat)
     _T._ensure_cat(cat)
     dirs = _T._cd2_list_dirs(catpath, retries=1)
+    _clerr = ""
+    try:
+        from services import naming as _nm
+        _clerr = _nm.last_cd2_error()
+    except Exception:
+        _clerr = ""
+    if _clerr:
+        # D2-P2-4：CD2 列举失败时不能当成"空目录"→新建重复剧目录。显式失败并允许重试。
+        return {"ok": False, "msg": "目标目录枚举失败，已中止以免新建重复目录：%s" % _clerr,
+                "moved": [], "skipped": [], "done": False, "retry": True}
     tn = re.sub(r'[\\/:*?"<>|]', "_", (target_name or "未命名").strip() or "未命名")
     picked_name, tgt = tn, None
     base_tn = re.sub(r"\s*\(\d{4}\)\s*$", "", tn).strip()
@@ -472,6 +482,14 @@ def _ali_find_target(cat, target_name):
     catpath = _T.categories.base(cat)
     _T._ensure_cat(cat)
     dirs = _T._cd2_list_dirs(catpath, retries=1)
+    try:
+        from services import naming as _nm
+        _clerr = _nm.last_cd2_error()
+    except Exception:
+        _clerr = ""
+    if _clerr:
+        # D2-P2-4：枚举失败不得当成空目录去新建重复剧目录；抛出让 _copy_ali_group 上层判失败。
+        raise RuntimeError("目标目录枚举失败，已中止以免新建重复目录：%s" % _clerr)
     tn = re.sub(r'[\\/:*?"<>|]', "_", (target_name or "未命名").strip() or "未命名")
     base_tn = re.sub(r"\s*\(\d{4}\)\s*$", "", tn).strip()
     for d in dirs:
