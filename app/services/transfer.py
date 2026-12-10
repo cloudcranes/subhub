@@ -304,10 +304,11 @@ _SUBLOCKS_GUARD = threading.Lock()
 
 def _transfer_sources():
     """允许作为「转存来源」的云盘白名单（PAN_TRANSFER_SOURCES，逗号分隔：quark/123/aliyun/xunlei）。
-    默认只允许 123 与迅雷云盘；空值同样回退到该白名单，避免误放开其他来源。"""
+    默认只允许 123（迅雷云盘链路已废弃，见 core/config.py 注释）；空值同样回退到 123，
+    不再默认放开已废弃的 xunlei。"""
     raw = str(config.g("PAN_TRANSFER_SOURCES", "") or "").strip()
     if not raw:
-        raw = "123,xunlei"
+        raw = "123"
     return [s.strip().lower() for s in re.split(r"[,;]", raw) if s.strip()]
 
 

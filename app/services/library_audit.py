@@ -131,18 +131,25 @@ def _keep_rank(rec, season, episode):
     return 3
 
 
-def _collect_files(folder_id, folder_name, depth=0, max_depth=2):
+def _collect_files(folder_id, folder_name, depth=0, max_depth=2, _err=None):
+    """递归收集视频文件。
+
+    D2-P2-6：列举失败不再静默吞成「0 个文件」——把失败记录进 _err 标志位，
+    调用方据此把该剧标成 scan_error（不产生写操作，但不会虚高 missing_episode）。
+    """
     out = []
     try:
         items = pan123._list_dir(folder_id) or []
     except Exception as e:
         log.err("library.audit.list", e, folder_id)
+        if _err is not None:
+            _err.append(str(e))
         return out
     for it in items:
         if int(it.get("Type") or 0) == 1:
             if depth < max_depth:
                 out.extend(_collect_files(str(it.get("FileId")), it.get("FileName") or "",
-                                          depth + 1, max_depth))
+                                          depth + 1, max_depth, _err))
             continue
         name = it.get("FileName") or ""
         if not _is_video(name):
@@ -219,7 +226,9 @@ def scan_category(category, resolve_fn=None):
 
     def _one(pair):
         fid, name = pair
-        files = _collect_files(fid, name)
+        _scan_err = []
+        files = _collect_files(fid, name, _err=_scan_err)
+        scan_error = bool(_scan_err)
         eps, unparsed = [], []
         for f in files:
             season, ep, ep_end = _episode_of(f, f.get("dir_name") or "", allow_ai=True)
@@ -279,6 +288,7 @@ def scan_category(category, resolve_fn=None):
             "seasons": sorted({e["season"] for e in eps}),
             "episode_set": sorted(pair_set),
             "total_files": len(files),
+            "scan_error": scan_error,
         }
 
     if not dirs:
@@ -437,7 +447,9 @@ def _expected_pairs(match):
             n = int(s.get("episode_count") or 0)
         except Exception:
             continue
-        if sn <= 0:
+        # D2-P2-8：特别篇（season 0 / S00）也要进 expected，否则库内已有的 S00Exx
+        # 会被算成 extra_episode 产生噪声。仅跳过负季号。
+        if sn < 0:
             continue
         out.extend((sn, ep) for ep in range(1, n + 1))
     return out
@@ -496,6 +508,11 @@ def evaluate_entry(entry, match):
     expected = _expected_pairs(match) if mt == "tv" else []
     actual = [tuple(x) for x in (entry.get("episode_set") or [])
               if isinstance(x, (list, tuple)) and len(x) >= 2]
+    # D2-P2-6：目录列举失败时盘点不可信——标 scan_error，且不据此判缺集/多余集，
+    # 避免把「扫不到」误报成 missing_episode（也不产生任何写操作）。
+    if entry.get("scan_error"):
+        issues.append("scan_error")
+        return {"issues": issues, "actions": actions, "completion": {}}
     layout = ""
     if mt == "tv" and expected:
         if match.get("number_of_seasons") and len(entry.get("seasons") or []) and \
@@ -609,7 +626,7 @@ def _mark_duplicates(entries):
 def _summary(entries):
     s = {"total": len(entries), "tv": 0, "movie": 0, "matched": 0, "ambiguous": 0,
          "unmatched": 0, "duplicates": 0, "parallel_versions": 0, "noncompliant": 0,
-         "missing_episode": 0, "wrong_category": 0, "no_year": 0}
+         "missing_episode": 0, "wrong_category": 0, "no_year": 0, "scan_error": 0}
     for e in entries:
         if e.get("kind") == "movie":
             s["movie"] += 1
@@ -631,6 +648,8 @@ def _summary(entries):
             s["wrong_category"] += 1
         if "no_year" in issues:
             s["no_year"] += 1
+        if "scan_error" in issues:
+            s["scan_error"] += 1
     return s
 
 
@@ -750,6 +769,7 @@ def audit_library(category=None, refresh=False, limit=0, offset=0, scan_fn=None,
         "category": category or "",
         "summary": _summary(entries),
         "total": total,
+        "page_count": len(page),
         "offset": off,
         "limit": lim,
         "items": page,

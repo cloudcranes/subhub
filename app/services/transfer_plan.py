@@ -14,9 +14,13 @@ import time
 
 def _plan_key(sub):
     import services.transfer as _T
+    # D2-P2-2：缓存键纳入 quality/keyword/enabled —— 订阅改清晰度或关键词后，
+    # TTL 内的旧预演结果不应再被复用。
     return "|".join(str(x) for x in (
         _T._PLAN_KEY_REV, sub.get("id"), (sub.get("name") or "").strip(), sub.get("category") or "",
-        sub.get("media_type") or "", int(sub.get("season") or 0), int(sub.get("tmdb_id") or 0)))
+        sub.get("media_type") or "", int(sub.get("season") or 0), int(sub.get("tmdb_id") or 0),
+        (sub.get("quality") or "").strip().lower(), (sub.get("keyword") or "").strip(),
+        int(sub.get("enabled") if sub.get("enabled") is not None else 1)))
 
 
 def _plan_ttl():
@@ -70,6 +74,12 @@ def _plan_cache_get(key):
             ent = (float(de.get("_ts") or 0), de.get("v"))
             _T._PLAN_CACHE[key] = ent
     if ent and ent[1] is not None:
+        # D2-P2-3：瞬时失败态只在其短负缓存窗口内有效。
+        _v = ent[1]
+        if isinstance(_v, dict):
+            _nt = _v.get("_neg_ttl")
+            if _nt and time.time() - ent[0] >= float(_nt):
+                return None
         return ent
     return None
 
@@ -83,13 +93,27 @@ def _plan_store(key, res):
         # 同时把候选聚合+预览重跑一遍（线上 noepisode 的订阅就这样无限转圈）。
         if not isinstance(res, dict) or res.get("preparing"):
             return
+        # D2-P2-3：瞬时失败态（上游异常/限流/无源等可能很快恢复）不长期缓存，
+        # 只做很短的负缓存，避免上游恢复后预演仍返回旧失败结果；确定性终态仍正常缓存。
+        _code = str(res.get("code") or "")
+        _transient = bool(res.get("error")) and _code in (
+            "source_error", "no_source", "no_candidate", "rate_limited", "upstream_error", "timeout")
         now = time.time()
         _T._PLAN_CACHE[key] = (now, res)
         # A-17：dict 的读-改-写（含淘汰）全程持锁；写完在锁内拷贝快照，落盘放到锁外，
         # 避免慢磁盘 IO 阻塞其它预览读取。
+        # D2-P2-3：瞬时失败态只做短负缓存（PAN_PLAN_NEG_TTL，默认 60s），不落长 TTL。
+        _neg = 60
+        try:
+            _neg = max(10, int(_T.config.g("PAN_PLAN_NEG_TTL", "60") or 60))
+        except Exception:
+            _neg = 60
+        _v = dict(res)
+        if _transient:
+            _v["_neg_ttl"] = _neg
         with _T._PLAN_LK:
             d = _T._plan_disk_load()
-            d[key] = {"_ts": now, "v": res}
+            d[key] = {"_ts": now, "v": _v}
             try:
                 _maxd = int(_T.config.g("PAN_PLAN_DISK_MAX", "512") or 512)
             except Exception:
