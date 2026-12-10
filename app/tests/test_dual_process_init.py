@@ -56,4 +56,10 @@ def test_dual_process_init(tmp_path):
 
 
 if __name__ == "__main__":
+    # 直跑时显式使用临时库，避免绕过 conftest 写真实 subhub.db
+    import os as _os
+    import tempfile as _tf
+    _d = _tf.mkdtemp(prefix="subhub-dirrun-")
+    _os.environ.setdefault("SUBHUB_ENV", _os.path.join(_d, ".env"))
+    _os.environ.setdefault("SUBHUB_DB", _os.path.join(_d, "subhub.db"))
     pytest.main([__file__, "-q"])
