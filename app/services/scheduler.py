@@ -149,6 +149,13 @@ def _scheduler():
     while True:
         try:
             _tick += 1
+            # D1-P2-6：孤儿/残留租约清理不再只在启动期跑一次，改为周期性执行
+            # （约每 10 分钟），及时回收崩溃进程遗留的 running 租约与僵尸 job。
+            if _tick % 10 == 1:
+                try:
+                    db.cleanup_orphan_runs()
+                except Exception as e:
+                    _log("cleanup_orphan_runs error: %r" % (e,))
 
             if AUTO_STATE["auto"]:
                 now = time.time()

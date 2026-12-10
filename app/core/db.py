@@ -233,8 +233,12 @@ def cleanup_orphan_runs():
                     c.execute("UPDATE job SET status='interrupted', "
                               "message=CASE WHEN message IS NULL OR message='' THEN '进程重启中断' "
                               "ELSE message || '（进程重启中断）' END WHERE id=?", (jr["id"],))
-    except Exception:
-        pass
+    except Exception as e:
+        # D1-P2-6：不再静默吞异常——孤儿清理失败需可观测，否则故障被掩盖。
+        try:
+            log.warn("db.cleanup_orphan_runs", e)
+        except Exception:
+            pass
 
 
 def touch_pan_sub_run(sid, owner):
