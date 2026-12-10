@@ -30,13 +30,35 @@ def _write(s):
         os.makedirs(d, exist_ok=True)
     except Exception:
         pass
-    with open(TOKEN_FILE, "w") as f:
-        f.write(str(s) + "\n")
+    # D1-P2-8：原子写 + 一开始就以 0600 创建，消除「先 0644 后 chmod」的暴露窗口，
+    # 也避免写入中途崩溃留下空文件导致令牌重生成、已登录 Cookie 全部失效。
+    tmp = TOKEN_FILE + ".tmp.%d" % os.getpid()
     try:
-        # A-16：访问令牌文件仅属主可读写
-        os.chmod(TOKEN_FILE, 0o600)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        fd = os.open(tmp, flags, 0o600)
+        try:
+            os.write(fd, (str(s) + "\n").encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.chmod(tmp, 0o600)
+        except Exception:
+            pass
+        os.replace(tmp, TOKEN_FILE)
     except Exception:
-        pass
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except Exception:
+            pass
+        # 退化路径：至少保证内容写入
+        with open(TOKEN_FILE, "w") as f:
+            f.write(str(s) + "\n")
+        try:
+            os.chmod(TOKEN_FILE, 0o600)
+        except Exception:
+            pass
 
 
 def _migrate_legacy():

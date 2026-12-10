@@ -46,6 +46,12 @@ def _auth_fail_clear(ip):
         _AUTH_FAIL.pop(ip, None)
 
 
+# D1-P2-13：先初始化统一日志，再执行 db.init()（迁移/WAL/回填会落日志），
+# 否则 import 期的 DB 初始化日志会写到默认 sink、丢失。幂等，__main__ 再调无害。
+try:
+    log.setup_logging()
+except Exception:
+    pass
 db.init()
 # P0-3：把旧 APPDEST/data 迁到持久化目录（升级即丢的 manifest/overrides/缓存）。
 try:
