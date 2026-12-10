@@ -619,6 +619,10 @@ async function jobStop(id) {
   const sid = Number((j && j.sid) || 0);
   if (!sid) { toast('缺少订阅标识，无法停止', 'err'); return; }
   if (!(await confirmDialog('请求停止订阅 #' + sid + ' 的本次运行？', {confirmText: '停止', danger: true}))) return;
+  // D5-P2-21：in-flight 守卫，避免连点重复发停止请求
+  window._jobStopSet = window._jobStopSet || new Set();
+  if (window._jobStopSet.has(sid)) return;
+  window._jobStopSet.add(sid);
   try {
     const r = await api('/api/pan/subscriptions/stop', {method: 'POST', body: JSON.stringify({id: sid})});
     /* C-1：成功后本地就地回显（不整表重绘）；running=false 视为已停止 */
@@ -626,6 +630,7 @@ async function jobStop(id) {
     _markJobStopping(id, stopped ? 'stopped' : 'stopping');
     toast(stopped ? '已停止' : '已请求停止，将在检查点退出', 'ok');
   } catch (e) { toast('停止失败：' + e.message, 'err'); }
+  finally { window._jobStopSet.delete(sid); }
 }
 
 /* ===== B-P2-08 pan_transfer 任务精确停止 ===== */
@@ -702,11 +707,16 @@ async function submitReview(id) {
   if (name && name.value.trim() !== '') payload.name = name.value.trim();
   if (path && path.value.trim() !== '') payload.path = path.value.trim();
   if (!(await confirmDialog('将按修改写回台账并标记该任务为已完成，继续？', {confirmText: '保存', danger: true}))) return;
+  // D5-P2-21：in-flight 守卫，避免重复提交复核
+  window._reviewBusy = window._reviewBusy || new Set();
+  if (window._reviewBusy.has(Number(id))) return;
+  window._reviewBusy.add(Number(id));
   try {
     const r = await api('/api/review/resolve', {method: 'POST', body: JSON.stringify(payload), timeout: 15000});
     if (r && r.ok) { toast('已保存并完成复核', 'ok'); closeDrawer(); await loadTasks(true); }
     else toast('保存失败：' + ((r && r.error) || '未知错误'), 'err');
   } catch (e) { toast('保存失败：' + e.message, 'err'); }
+  finally { window._reviewBusy.delete(Number(id)); }
 }
 async function dismissReview(id) {
   if (!(await confirmDialog('保留原样并解除复核标记？', {confirmText: '解除', danger: false}))) return;
