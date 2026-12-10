@@ -376,22 +376,36 @@ def init():
         # 关键修复（FIX-P1-1）：旧实现只补 stage 为空的行，导致历史上 status=skip/interrupted
         # 等未映射状态、却被 add_job 置为 'queued' 的行永远卡在 queued（实测 40 条脏数据）。
         # 现改为「所有终态/可映射状态一律按 status 覆盖 stage」，把卡住的行纠正到正确阶段。
+        # D1-P2-26：先用一次廉价探测确认「是否存在需要纠正的行」，无则跳过整表重写，
+        # 避免每次启动都全表 UPDATE；脏数据仍能在运行期被纠正。
         try:
-            _term = ("done", "ok", "uptodate", "partial", "dry",
-                     "fail", "error", "timeout", "stopped", "interrupted", "nosource",
-                     "skip", "pending", "manual_review")
-            c.execute(
-                "UPDATE job SET stage = CASE "
-                "WHEN status IN ('done','ok','uptodate','partial','dry') THEN 'done' "
-                "WHEN status IN ('fail','error','timeout','stopped','interrupted','nosource') THEN 'failed' "
-                "WHEN status='skip' THEN 'skipped' "
-                "WHEN status='pending' THEN 'queued' "
-                "WHEN status='manual_review' THEN 'manual_review' "
-                "ELSE stage END "
-                "WHERE status IN (%s)" % ",".join("?" * len(_term)),
-                _term)
+            _need = c.execute(
+                "SELECT 1 FROM job WHERE "
+                "(status IN ('done','ok','uptodate','partial','dry') AND stage IS NOT 'done') OR "
+                "(status IN ('fail','error','timeout','stopped','interrupted','nosource') AND stage IS NOT 'failed') OR "
+                "(status='skip' AND stage IS NOT 'skipped') OR "
+                "(status='pending' AND stage IS NOT 'queued') OR "
+                "(status='manual_review' AND stage IS NOT 'manual_review') "
+                "LIMIT 1").fetchone()
         except Exception:
-            pass
+            _need = True  # 探测失败保守起见照常回填
+        if _need:
+            try:
+                _term = ("done", "ok", "uptodate", "partial", "dry",
+                         "fail", "error", "timeout", "stopped", "interrupted", "nosource",
+                         "skip", "pending", "manual_review")
+                c.execute(
+                    "UPDATE job SET stage = CASE "
+                    "WHEN status IN ('done','ok','uptodate','partial','dry') THEN 'done' "
+                    "WHEN status IN ('fail','error','timeout','stopped','interrupted','nosource') THEN 'failed' "
+                    "WHEN status='skip' THEN 'skipped' "
+                    "WHEN status='pending' THEN 'queued' "
+                    "WHEN status='manual_review' THEN 'manual_review' "
+                    "ELSE stage END "
+                    "WHERE status IN (%s)" % ",".join("?" * len(_term)),
+                    _term)
+            except Exception:
+                pass
         # D-14：running 的 stage 跟随 status 归 'running'（含历史被写成 queued 的行就地修正，零迁移）。
         try:
             c.execute("UPDATE job SET stage='running' WHERE status='running' AND (stage IS NULL OR stage='' OR stage='queued')")
