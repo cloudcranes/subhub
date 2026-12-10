@@ -109,21 +109,57 @@ def _load(path):
         pass
     return d
 
-ENV = dict(_DEFAULTS)
-ENV.update(_load(_ENV_PATH))
+def _build_env(_defaults):
+    """P3/D1-P1-5：构建 ENV 的单一入口。优先级（后者覆盖前者）：
 
-# 可选：从额外的 .env 覆盖（例如 fnOS 打包后放在数据目录 TRIM_PKGVAR/.env，便于用户持久化修改）
-_extra = os.environ.get("SUBHUB_ENV")
-if _extra:
-    try:
-        _e = _load(_extra)
-        if _e:
-            ENV.update(_e)
-    except Exception:
-        pass
+    1. 内置默认（_defaults，覆盖全部已知键）。
+    2. 真实进程环境变量（os.environ）：仅对「已知键」生效（_defaults 的键 + 额外 .env
+       里出现的键），避免把无关的系统变量（PATH/HOME 等）灌进 ENV。这样 systemd/容器
+       注入的 SUBHUB_BIND、SUBHUB_REQUIRE_AUTH 等不会再被 _defaults 静默吞掉。
+    3. .env 文件（项目内 + SUBHUB_ENV 数据目录）——用户显式文件，优先级最高。
+
+    说明：真实环境变量排在 .env 之下，是因为 .env 是用户显式维护的运行配置；
+    对「运维通过环境注入」的诉求（D1-P1-5 的原始问题是 _defaults 吞掉环境变量），
+    只要环境变量能盖过 _defaults 即已修复，不必也不宜盖过用户手写的 .env。
+    """
+    d = dict(_defaults)
+    # 先读 .env 以确定「额外键」集合（同样应接受环境变量覆盖）
+    _file1 = _load(_ENV_PATH)
+    _extra_path = os.environ.get("SUBHUB_ENV")
+    _file2 = _load(_extra_path) if _extra_path else {}
+    _known = set(_defaults.keys()) | set(_file1.keys()) | set(_file2.keys())
+    # 2) 真实进程环境变量（仅已知键）
+    for k in _known:
+        if k in os.environ:
+            d[k] = os.environ[k]
+    # 3) .env 覆盖（项目内 → 数据目录）
+    d.update(_file1)
+    d.update(_file2)
+    return d
+
+
+ENV = _build_env(_DEFAULTS)
 
 def g(key, default=""):
-    return ENV.get(key, os.environ.get(key, default))
+    """取配置值。ENV（内含 .env 与真实进程环境变量合并结果）优先，回退 default。
+
+    P3/D1-P1-5：真实进程环境变量的优先级修复不再放在这里（会破坏 ENV 注入的测试/
+    运行时语义），而是放在 ENV 的构建期 `_build_env()`：以 _DEFAULTS 为底，
+    叠加真实 os.environ（仅对已知键），再叠加 .env。这样 systemd/容器注入的
+    SUBHUB_BIND 等真实环境变量不会再被 _DEFAULTS 静默吞掉，同时 ENV 仍是唯一真源。
+
+    对「ENV 未登记、但 os.environ 有值」的键（例如仅通过设置页临时校验、或测试用
+    monkeypatch.setenv 注入、却不在 _DEFAULTS 中的键），回退读 os.environ，保持
+    与旧行为一致（旧实现即 ENV.get(key, os.environ.get(key, default))）。这类键不会被
+    _build_env 纳入 ENV，因此这里的 os.environ 回退只影响「非内置键」，不破坏
+    _DEFAULTS 键的环境变量优先级修复。
+    """
+    if key in ENV:
+        return ENV[key]
+    ev = os.environ.get(key)
+    if ev is not None:
+        return ev
+    return default
 
 
 def safe_int(key, default, min=None, max=None):
@@ -131,7 +167,7 @@ def safe_int(key, default, min=None, max=None):
 
     读取顺序与 g() 一致：ENV（.env）优先，其次 os.environ。最终结果夹到 [min,max]。
     """
-    raw = ENV.get(key, os.environ.get(key, None))
+    raw = ENV.get(key, None)
     try:
         if raw is None or str(raw).strip() == "":
             val = int(default)
@@ -161,12 +197,8 @@ def reload():
     os.environ 仅在其中的值仍等于旧 .env 值时才移除，避免误删外部注入的变量。
     """
     global EMBY_CID
-    d = dict(_DEFAULTS)
-    d.update(_load(_ENV_PATH))
-    _extra = os.environ.get("SUBHUB_ENV")
-    if _extra:
-        d.update(_load(_extra))
-    # 差集：ENV 中存在但新 .env 已移除的旧键
+    d = _build_env(_DEFAULTS)
+    # 差集：ENV 中存在但新配置（默认+env+.env）已不包含的旧键
     _stale = [k for k in list(ENV.keys()) if k not in d]
     if _stale:
         _old = {k: ENV.get(k) for k in _stale}

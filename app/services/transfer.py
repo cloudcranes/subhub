@@ -1170,6 +1170,10 @@ _LEASE_KEEP = {}
 # A-02/D-08：超时放弃后孤儿线程收尾期设冷却时间戳，期间 new run 早退并在 job 写 fail；
 # 孤儿线程真正退出时清除。仅进程内可观测，跨进程仍由租约兜底。
 _COOLDOWN = {}
+# P3：记录每个 sid 的孤儿线程对象。_ORPHAN 的 2×上限时间戳清理只是兜底；正常情况
+# 应先看线程是否还活着——线程已退出就不该继续阻挡新运行（否则时间戳窗口内会误判
+# 仍在收尾，白等最多 2×RUN_MAX_SECONDS 且每轮写 fail job）。
+_ORPHAN_THREAD = {}
 
 
 def run_max_seconds():
@@ -1345,11 +1349,17 @@ def _run_pan(sid, apply, job_id=None):
     _limit0 = run_max_seconds()
     with _ORPHAN_LOCK:
         _ots = _ORPHAN.get(sid)
-        if _ots is not None and (_nowt - _ots) > 2 * _limit0:
-            _ORPHAN.pop(sid, None)
-            _LEASE_KEEP.pop(sid, None)
-            _COOLDOWN.pop(sid, None)
-            _ots = None
+        if _ots is not None:
+            # P3：先看孤儿线程是否还活着。线程已退出（或从未记录）即便时间戳仍在窗口内，
+            # 也应立即清理标记，不再白等最多 2×上限、也不再把 job 误写 fail。
+            _oth = _ORPHAN_THREAD.get(sid)
+            _dead = (_oth is not None and not _oth.is_alive())
+            if _dead or (_nowt - _ots) > 2 * _limit0:
+                _ORPHAN.pop(sid, None)
+                _LEASE_KEEP.pop(sid, None)
+                _COOLDOWN.pop(sid, None)
+                _ORPHAN_THREAD.pop(sid, None)
+                _ots = None
     if _ots is not None:
         # A-02/D-08：孤儿仍在收尾（冷却中），写 job fail 说明原因，而非静默 False。
         _cd = _cooldown_left(sid)
@@ -1478,6 +1488,7 @@ def _run_pan(sid, apply, job_id=None):
                         # A-02/D-08：无论 keep 与否都清除孤儿标记，否则超时一次后
                         # 该订阅会被 _ORPHAN 阻挡最长 2×run_max_seconds 无法重跑。
                         _ORPHAN.pop(sid, None)
+                        _ORPHAN_THREAD.pop(sid, None)   # P3：孤儿线程已退出，清线程引用
                         if _keep:
                             _COOLDOWN.pop(sid, None)   # 孤儿真正退出，解除冷却
                     if _keep:
@@ -1509,6 +1520,7 @@ def _run_pan(sid, apply, job_id=None):
                     _ORPHAN[sid] = time.time()
                     _LEASE_KEEP[sid] = True   # 租约交由孤儿线程退出时释放
                     _COOLDOWN[sid] = time.time() + _limit   # A-02/D-08：收尾期冷却可观测
+                    _ORPHAN_THREAD[sid] = _w   # P3：记录孤儿线程，后续按存活状态判定
                 try:
                     db.touch_pan_sub_run(sid, owner)   # 刷新租约窗口，覆盖孤儿线程收尾期
                 except Exception:
@@ -1667,11 +1679,26 @@ def _run_pan(sid, apply, job_id=None):
             log.err("transfer.run_pan", e, "sid=%s" % sid)
             fc = int(sub.get("fail_count") or 0) + 1
             nr = _backoff_next(fc)
+            # P3：异常收口的状态写每一步独立 try。此前 update_job / set_pan_sched 若因
+            # DB 锁(如 SQLITE_BUSY)抛错，会让 except 分支本身再抛，异常从 except 逃逸到
+            # finally，job 永久停在 running、订阅无 fail/退避——最坏情况永久卡死不再重试。
             if jid:
-                db.update_job(jid, "error", str(e))
-            db.set_pan_sched(sid, last_run=db.now(), last_status="error", fail_count=fc, next_retry=nr)
-            set_progress(sid, running=False, phase="error", moved=0, msg=str(e))
-            notify.send(str(e), title="SubHub 异常 · %s（第 %d 次，%s 后重试）" % (sub.get("name"), fc, nr))
+                try:
+                    db.update_job(jid, "error", str(e))
+                except Exception:
+                    pass
+            try:
+                db.set_pan_sched(sid, last_run=db.now(), last_status="error", fail_count=fc, next_retry=nr)
+            except Exception:
+                pass
+            try:
+                set_progress(sid, running=False, phase="error", moved=0, msg=str(e))
+            except Exception:
+                pass
+            try:
+                notify.send(str(e), title="SubHub 异常 · %s（第 %d 次，%s 后重试）" % (sub.get("name"), fc, nr))
+            except Exception:
+                pass
             try:
                 db.add_notif("err", "运行异常 · %s：%s" % (sub.get("name"), str(e)[:120]),
                              kind="pan_run", target=sub.get("name") or "")
@@ -1851,6 +1878,47 @@ def _transfer_share(share_code, receive_code, category, target_name, apply=False
     t = {"shareCode": share_code, "receiveCode": receive_code, "tree": tree, "items": items, "via": "123"}
     return _clouds.dest().save_group(t, picks, category, target_name or picks[0])
 
+def _run_with_timeout(fn, args, limit, msg_tpl, on_timeout=None):
+    """P3：在子线程里跑 fn(*args) 并最多等 limit 秒。
+
+    超时后：调用 on_timeout(消息) 记录超时结果，主线程立即返回超时字典并释放并发槽，
+    fn 所在 daemon 线程继续收尾（不阻塞调度/接口）。非超时场景原样返回 fn 的返回值或抛出
+    其异常。limit<=0 视为不限时，直接同步调用。
+    """
+    try:
+        limit = int(limit)
+    except Exception:
+        limit = 0
+    if limit <= 0:
+        return fn(*args)
+    box = {}
+
+    def _w():
+        try:
+            box["res"] = fn(*args)
+        except Exception as e:
+            box["err"] = e
+
+    t = threading.Thread(target=_w, daemon=True)
+    t.start()
+    t.join(limit)
+    if t.is_alive():
+        msg = msg_tpl % limit
+        try:
+            if on_timeout:
+                on_timeout(msg)
+        except Exception:
+            pass
+        try:
+            log.err("transfer.run_timeout", None, "%s args=%r" % (msg, args[:3]))
+        except Exception:
+            pass
+        return {"ok": False, "timeout": True, "msg": msg}
+    if box.get("err") is not None:
+        raise box["err"]
+    return box.get("res")
+
+
 def _run_share_transfer(share_code, receive_code, category, target_name, apply, job_id=None):
     _lk = _dir_lock(category, target_name, share_code)
     if not _lk.acquire(blocking=False):
@@ -1864,6 +1932,19 @@ def _run_share_transfer(share_code, receive_code, category, target_name, apply, 
 
 
 def _run_share_transfer_locked(share_code, receive_code, category, target_name, apply, job_id=None):
+    """P3：整包转存加墙钟上限，避免卡死（网络挂起/大包）永久占用 runpool 并发槽
+    （槽位耗尽后所有请求 429）。超时后在子线程继续跑（daemon），主线程先返回超时结果
+    并释放并发槽；真正的写操作仍由子线程收尾，重复提交由 _dir_lock 挡住。"""
+    return _run_with_timeout(
+        _run_share_transfer_impl,
+        (share_code, receive_code, category, target_name, apply, job_id),
+        run_max_seconds(),
+        "整包转存超时（%ds）",
+        lambda _msg: db.update_job(int(job_id), "timeout", _msg, {"ok": False, "timeout": True})
+        if job_id else None)
+
+
+def _run_share_transfer_impl(share_code, receive_code, category, target_name, apply, job_id=None):
     # P1-09：优先复用接口层预建的 queued job 行（job_id），否则自建（兼容旧调用）。
     try:
         jid = int(job_id) if job_id else 0
@@ -2759,6 +2840,17 @@ def _run_selective_transfer(share_code, receive_code, category, target_name, pic
 
 
 def _run_selective_transfer_locked(share_code, receive_code, category, target_name, picks, apply, job_id=None):
+    """P3：选择性转存同样加墙钟上限，理由同整包转存。"""
+    return _run_with_timeout(
+        _run_selective_transfer_impl,
+        (share_code, receive_code, category, target_name, picks, apply, job_id),
+        run_max_seconds(),
+        "选择性转存超时（%ds）",
+        lambda _msg: db.update_job(int(job_id), "timeout", _msg, {"ok": False, "timeout": True})
+        if job_id else None)
+
+
+def _run_selective_transfer_impl(share_code, receive_code, category, target_name, picks, apply, job_id=None):
     if _need_default_target_name(target_name):
         target_name = _default_target_name(picks)
     # P1-09：优先复用接口层预建的 queued job 行（job_id），否则自建（兼容旧调用）。

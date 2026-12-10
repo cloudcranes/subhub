@@ -39,6 +39,24 @@ def _sock_timeout():
         return 30.0
 
 
+def _tcp_backlog():
+    """P3：TCP listen backlog（默认 128）。"""
+    try:
+        v = int(config.g("SUBHUB_TCP_BACKLOG", "128") or 128)
+        return v if v > 0 else 128
+    except Exception:
+        return 128
+
+
+def _tcp_max_conns():
+    """P3：并发处理线程数上限（默认 64）。防止海量慢连接堆出无限多线程打爆进程。"""
+    try:
+        v = int(config.g("SUBHUB_TCP_MAX_CONNS", "64") or 64)
+        return v if v > 0 else 64
+    except Exception:
+        return 64
+
+
 def _is_local_addr(client_address):
     """判断连接来源是否本机可信（TCP 回环 / unix socket）。
 
@@ -607,6 +625,45 @@ class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer
     is_unix = True
 
 
+class _TcpHTTPServer(ThreadingHTTPServer):
+    """P3：TCP 前置服务器。
+
+    - request_queue_size 默认 5 太小，突发连接会被内核拒绝；放大到 128。
+    - ThreadingHTTPServer 会为每个连接开线程且无上限，海量慢连接可把进程打爆；
+      这里用信号量约束并发处理线程数（超出则阻塞 accept，交由 request_queue 排队）。
+    """
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, *a, **kw):
+        ThreadingHTTPServer.__init__(self, *a, **kw)
+        self.request_queue_size = _tcp_backlog()
+        self._conn_sem = threading.BoundedSemaphore(_tcp_max_conns())
+
+    def process_request(self, request, client_address):
+        if not self._conn_sem.acquire(blocking=True, timeout=30):
+            # 30s 仍拿不到处理线程：直接拒绝该连接，避免无限堆积线程。
+            try:
+                self.shutdown_request(request)
+            except Exception:
+                pass
+            return
+        try:
+            ThreadingHTTPServer.process_request(self, request, client_address)
+        except Exception:
+            self._conn_sem.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            ThreadingHTTPServer.process_request_thread(self, request, client_address)
+        finally:
+            try:
+                self._conn_sem.release()
+            except Exception:
+                pass
+
+
 def _serve_unix():
     """在 APPDEST/app.sock 上提供 HTTP，供 fnOS trim_http_cgi 网关转发 /app/subhub/*。"""
     sock = os.path.join(HERE, "app.sock")
@@ -697,6 +754,38 @@ if __name__ == "__main__":
         H.timeout = _sock_timeout()
     except Exception:
         pass
+    # A-01/D-01：默认只绑回环；需局域网访问时显式设置 SUBHUB_BIND=0.0.0.0。
+    _bind = (config.g("SUBHUB_BIND", "127.0.0.1") or "127.0.0.1").strip() or "127.0.0.1"
+    if _bind not in ("127.0.0.1", "localhost", "::1"):
+        if not _auth_required():
+            print("[security] WARNING: SUBHUB_BIND=%s 绑定非回环地址但 SUBHUB_REQUIRE_AUTH 未开启；"
+                  "建议设置 SUBHUB_REQUIRE_AUTH=1，且所有非回环写请求仍需有效访问令牌。" % _bind, flush=True)
+        if not _token_value():
+            print("[security] WARNING: 未配置访问令牌（SUBHUB_TOKEN / access_token.txt），非回环写请求将被拒绝。", flush=True)
+    # FIX-P0-1/D1-P1-4：先绑定端口、再降权限、最后才启动任何后台线程。
+    # 原实现把 _scheduler/downloader/xunlei 等线程在 setuid/setgid 之前启动，
+    # 降权后这些已运行线程无法再变更属主上下文，且 setuid 前创建的线程仍持有 root
+    # 能力——与"运行期降权"的意图相悖。这里调整为「绑定 → 降权 → 起线程」。
+    srv = _TcpHTTPServer((_bind, int(PORT)), H)
+    _drop_gid = (config.g("SUBHUB_DROP_GID", "") or "").strip()
+    _drop_uid = (config.g("SUBHUB_DROP_UID", "") or "").strip()
+    if _drop_gid:
+        try:
+            os.setgroups([])   # 先清空附加组，避免降权后仍残留 root 的附加组权限
+        except Exception:
+            pass
+        try:
+            os.setgid(int(_drop_gid))
+            print("dropped gid -> %s" % _drop_gid, flush=True)
+        except Exception as _e:
+            print("setgid failed: %s" % _e, flush=True)
+    if _drop_uid:
+        try:
+            os.setuid(int(_drop_uid))
+            print("dropped uid -> %s" % _drop_uid, flush=True)
+        except Exception as _e:
+            print("setuid failed: %s" % _e, flush=True)
+    # ——— 降权之后才启动后台线程 ———
     threading.Thread(target=_scheduler, daemon=True).start()
     # D-29：meta 预热/刷新统一由 api.subs 的单一调度器负责（已与旧 _warm_meta_loop 合并）。
     try:
@@ -725,30 +814,6 @@ if __name__ == "__main__":
         downloader.start()
     xunlei_trash.start()
     threading.Thread(target=_serve_unix, daemon=True).start()
-    # A-01/D-01：默认只绑回环；需局域网访问时显式设置 SUBHUB_BIND=0.0.0.0。
-    _bind = (config.g("SUBHUB_BIND", "127.0.0.1") or "127.0.0.1").strip() or "127.0.0.1"
-    if _bind not in ("127.0.0.1", "localhost", "::1"):
-        if not _auth_required():
-            print("[security] WARNING: SUBHUB_BIND=%s 绑定非回环地址但 SUBHUB_REQUIRE_AUTH 未开启；"
-                  "建议设置 SUBHUB_REQUIRE_AUTH=1，且所有非回环写请求仍需有效访问令牌。" % _bind, flush=True)
-        if not _token_value():
-            print("[security] WARNING: 未配置访问令牌（SUBHUB_TOKEN / access_token.txt），非回环写请求将被拒绝。", flush=True)
-    srv = ThreadingHTTPServer((_bind, int(PORT)), H)
-    # FIX-P0-1：端口绑定后再降权限（root 起服务、运行期降权）。
-    _drop_gid = (config.g("SUBHUB_DROP_GID", "") or "").strip()
-    _drop_uid = (config.g("SUBHUB_DROP_UID", "") or "").strip()
-    if _drop_gid:
-        try:
-            os.setgid(int(_drop_gid))
-            print("dropped gid -> %s" % _drop_gid, flush=True)
-        except Exception as _e:
-            print("setgid failed: %s" % _e, flush=True)
-    if _drop_uid:
-        try:
-            os.setuid(int(_drop_uid))
-            print("dropped uid -> %s" % _drop_uid, flush=True)
-        except Exception as _e:
-            print("setuid failed: %s" % _e, flush=True)
     print("subhub on %s:%d (AUTO=%s, token=%s, auth=%s)" % (_bind, PORT, AUTO, "on" if _token_value() else "off", "required" if _auth_required() else "off"), flush=True)
     try:
         srv.serve_forever()

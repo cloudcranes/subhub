@@ -580,12 +580,66 @@ def _dispatch():
 
 
 def _loop():
+    _wd_tick = 0
     while True:
         try:
             _dispatch()
         except Exception:
             pass
+        # P3 watchdog：每 ~60s 扫一次 downloading 行，把「owner 进程已死」或
+        # 「心跳 run_started_at 已超 STALL 秒未刷新」的任务复位为 queued，
+        # 避免进程崩溃/线程卡死后任务永久停在 downloading（既不重试也不报错）。
+        _wd_tick += 1
+        if _wd_tick % 60 == 1:
+            try:
+                _reap_stalled_downloads()
+            except Exception:
+                pass
         time.sleep(1.0)
+
+
+def _reap_stalled_downloads():
+    """P3：回收卡死的下载任务。
+
+    - owner 进程已不存在（崩溃/被杀）→ 直接复位 queued。
+    - owner 存活但心跳超过阈值（默认 DOWNLOAD_STALL_SECONDS=1800）未刷新 → 视为线程卡死，
+      复位 queued 交由 _claim_dl 重新抢占（同进程内 _ACTIVE 若仍持有则该 id 在本进程被跳过，
+      只有当线程真正失能/其它进程接管时才有意义；这里主要是跨进程/崩溃恢复的兜底）。
+    """
+    try:
+        stall = int(_cfg("DOWNLOAD_STALL_SECONDS", "1800") or 1800)
+    except Exception:
+        stall = 1800
+    now_t = time.time()
+    try:
+        rows = _q("SELECT id, run_owner, run_started_at FROM download_task WHERE status='downloading'")
+    except Exception:
+        return
+    for r in rows:
+        ow = r.get("run_owner")
+        try:
+            alive = bool(db._pid_alive(ow)) if ow else False
+        except Exception:
+            alive = False
+        stale_hb = False
+        rs = r.get("run_started_at")
+        if rs:
+            try:
+                stale_hb = (now_t - time.mktime(time.strptime(rs, "%Y-%m-%d %H:%M:%S"))) > stall
+            except Exception:
+                stale_hb = False
+        if (not alive) or stale_hb:
+            try:
+                with _LK:
+                    _ACTIVE.discard(r["id"])   # 本进程内若仍持槽，一并释放，避免永久占槽
+            except Exception:
+                pass
+            try:
+                _exec("UPDATE download_task SET status='queued', speed=0, eta=0, "
+                      "msg='watchdog 恢复（%s）', run_owner=NULL WHERE id=? AND status='downloading'"
+                      % ("owner 已退出" if not alive else "心跳超时"), (r["id"],))
+            except Exception:
+                pass
 
 
 def _supports_range(url):
