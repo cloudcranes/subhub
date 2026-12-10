@@ -45,11 +45,11 @@ def test_m03_run_timeout_releases_lease_and_marks_timeout(fresh_db, monkeypatch)
     db = fresh_db
     sid = int(db.add_pan_sub("超时剧", "超时剧", "tv"))
 
-    # 把墙钟上限压到 1 秒
-    monkeypatch.setattr(transfer, "run_max_seconds", lambda: 1)
+    # 把墙钟上限压到 0.3 秒（D6-P2-11：缩短真实 sleep，加快测试但语义不变）
+    monkeypatch.setattr(transfer, "run_max_seconds", lambda: 0.3)
 
     def _slow_transfer(sub, apply):
-        time.sleep(3)                     # 明显超过 1s 上限
+        time.sleep(0.8)                   # 明显超过 0.3s 上限
         return {"ok": True, "moved": ["S01E01"]}
 
     monkeypatch.setattr(transfer, "_transfer", _slow_transfer)
@@ -59,8 +59,8 @@ def test_m03_run_timeout_releases_lease_and_marks_timeout(fresh_db, monkeypatch)
     transfer._run_pan(sid, True)
     elapsed = time.time() - t0
 
-    # 看门狗应在上限附近就返回，而不是等慢任务跑完（3s）
-    assert elapsed < 2.5, "运行超时后应尽快返回并释放槽位，实际耗时 %.2fs" % elapsed
+    # 看门狗应在上限附近就返回，而不是等慢任务跑完（0.8s）
+    assert elapsed < 0.7, "运行超时后应尽快返回并释放槽位，实际耗时 %.2fs" % elapsed
     row = db.get_pan_sub(sid)
     assert row["last_status"] == "timeout"
     assert int(row.get("fail_count") or 0) == 1
@@ -72,8 +72,13 @@ def test_m03_run_timeout_releases_lease_and_marks_timeout(fresh_db, monkeypatch)
     jobs = db.list_jobs_by_sid(sid)
     assert jobs and jobs[0]["status"] == "timeout"
     assert metrics.get("run_timeouts") == base + 1
-    # 等孤儿慢任务（sleep 3s）真正退出后，由孤儿线程释放租约
-    time.sleep(3.2)
+    # 等孤儿慢任务（sleep 0.8s）真正退出后，由孤儿线程释放租约（轮询代替固定长 sleep）
+    _deadline = time.time() + 3.0
+    while time.time() < _deadline:
+        _r = db.get_pan_sub(sid)
+        if _r.get("run_started_at") in (None, ""):
+            break
+        time.sleep(0.05)
     row2 = db.get_pan_sub(sid)
     assert row2.get("run_started_at") in (None, "")
     assert row2.get("run_owner") in (None, "")

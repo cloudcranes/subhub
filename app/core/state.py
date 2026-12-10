@@ -71,6 +71,15 @@ def migrate_legacy_data():
 
 
 PORT = config.safe_int("PORT", 8788, 1, 65535)
+# D6-P2-4：.env 里 PORT 的写法与注入的 PORT 不一致时，会在上面几行之前被 .env 覆盖，
+# 导致 cmd/main 的端口探测(用注入值)与实际监听端口不符、启动校验误判。这里给一条可观测告警。
+try:
+    _inj_port = (os.environ.get("PORT") or "").strip()
+    if _inj_port and str(PORT) != _inj_port:
+        print("[state] WARN: .env PORT=%s 与注入 PORT=%s 不一致，以 .env 为准（cmd/main 端口探测可能失配）"
+              % (PORT, _inj_port), flush=True)
+except Exception:
+    pass
 AUTO = config.g("SUBHUB_AUTO", "0") == "1"   # 自动跑网盘订阅（默认关，可用 .env 开启）
 AUTO_STATE = {"auto": AUTO}
 MIGRATE_PY = os.environ.get("MIGRATE_PY") or config.g("MIGRATE_PY", "")

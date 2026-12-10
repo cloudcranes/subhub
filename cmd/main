@@ -12,7 +12,6 @@ if [ -f "${PKGVAR}/.env" ]; then
 fi
 PORT="$(grep -E '^PORT=' "${PKGVAR}/.env" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '[:space:]')"
 PORT="${PORT:-8788}"
-
 PY="$(command -v python3 || echo /usr/bin/python3)"
 # 优先使用安装时创建的 venv，避免 fnOS 系统 Python 升级/缺包导致启动失败。
 if [ -x "${PKGVAR}/venv/bin/python" ]; then
@@ -33,6 +32,17 @@ CMD="cd '${APPDEST}' && exec env SUBHUB_ENV='${PKGVAR}/.env' SUBHUB_DB='${PKGVAR
 
 log_msg() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"; }
 check_process() { kill -0 "$1" 2>/dev/null; }
+# D6-P2-4：校验 pid 确实是我们的 app.py 进程，避免 pid 复用误杀无关进程。
+_is_our_proc() {
+    local pid="$1"
+    [ -n "$pid" ] || return 1
+    if [ -r "/proc/${pid}/cmdline" ]; then
+        tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -q 'app\.py' && return 0
+        return 1
+    fi
+    # 无 /proc（非 Linux）：退化为只检查存活
+    check_process "$pid"
+}
 
 status() {
     if [ -f "${PID_FILE}" ]; then
@@ -80,6 +90,11 @@ stop_process() {
     if [ -r "${PID_FILE}" ]; then
         local pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
         if [ -n "$pid" ] && check_process "$pid"; then
+            if ! _is_our_proc "$pid"; then
+                log_msg "stop: pid ${pid} 不是 subhub(app.py) 进程，忽略以免误杀"
+                rm -f "${PID_FILE}"
+                return 0
+            fi
             kill -TERM "${pid}" >> "${LOG_FILE}" 2>&1
             local count=0
             while check_process "${pid}" && [ $count -lt 10 ]; do sleep 1; count=$((count + 1)); done
