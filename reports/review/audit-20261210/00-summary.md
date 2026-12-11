@@ -315,3 +315,14 @@ D3 报告 37 项（P0 0 / P1 11 / P2 26）分三阶段全部修复并推送，�
 - **③ 版本号策略**：`manifest` `version` 2.32.1 → **2.32.2**，`static/index.html` 的 `var V` 同步（V 既是静态资源 cache-buster，也是 `cache.js` 的 localStorage 前缀，bump 后浏览器强制重取新 JS 并自动清理旧版缓存键）。原因：`appcenter-cli install-fpk` 对同版本已装应用只校验不替换，版本号不变就得每次走 manual rsync。
 
 > 结论：全量 `pytest` **1103 passed**、`node --check` 全绿、`build_clean.py --check` CHECK OK。live 仍跑 7.5 部署的代码；本节改动（告警层/脚本入库/版本号）**未部署**，需按 `deploy_subhub.sh --manual` 流程再次上线后告警才生效。
+
+#### 7.7 二次上线（告警层 + 自动调度，2026-12-12 00:42）
+
+7.6 的告警层/版本号改动已部署到 live 并验证：
+
+- **备份**：`/vol1/@appdata/subhub-backup/predeploy-20261212-004220/`（`.env`、`subhub.db`+`-wal`+`-shm`、`access_token.txt`、`code.tgz` 6.0M、`data.tgz` 2.1M、`env.before-auto`）。
+- **`install-fpk` 再次确认无效**：即使 `manifest` 版本已从 2.32.1 bump 到 2.32.2，`appcenter-cli install-fpk` 仍只回 `[Info]Application [subhub] is installed.`、**不替换文件不重启**（升级后核对：`app.py` 仍为旧 mtime、无 `core/alert.py`、pid 未变、`/api/health` uptime 连续）。结论：已装应用的升级必须走 manual rsync（或先卸载再装），版本号 bump 只对全新安装有意义。
+- **manual 部署**：`appcenter-cli stop subhub` → root `rsync -a`（排除 `.env`/`subhub.db*`/`*.db*`/`access_token.txt`/`*.log*`/`*token*.json`/`*cookie*.json`/`*.login.json`/`data/`/`*.sock`/`*.lock`/`__pycache__`/`*.pyc`/`.pytest_cache`/`reports/`/`tests/`，**不用 --delete**）+ `rsync config/` → `chown -R root:root` + `*.py 644` / 目录 `755` → `appcenter-cli start subhub`。
+- **验证**：`/api/health` → `{"ok":true,"db":"ok","uptime":20}`（新进程 4104489）；**268 条订阅完好**（其中 68 条 enabled）；live venv 内 `core.alert` 可用（`enabled=True cooldown=3600 sub_fails=3`）；`notify.configured=False`（**尚无通知渠道 → 告警暂只写 `alert.no_channel` warn 日志**）；日志无新增 traceback（仅外部站点 `jiaofu.magnet` TLS warn）。
+- **自动调度已开启**：live `.env` `SUBHUB_AUTO=0 → 1`（用户确认），重启后 `core.state.AUTO_STATE == {'auto': True}` 且 `services.scheduler` 同值，调度器 `meta.warm cycle scheduled 68 subs` 正常轮转。
+- **待办**：飞书机器人 webhook 未提供，渠道配置后告警才会真正外发（改 `.env` 的 `NOTIFY_FEISHU_WEBHOOK` 后需重启，或在设置页「服务连接」热改）。
