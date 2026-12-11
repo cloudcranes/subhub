@@ -1,9 +1,20 @@
 /* boot.js — hash 路由 + 导航 + 移动端侧栏 + 页面轮询 */
 const PAGE_IDS = ['dash','subs','search','discover','media','organize','tasks','reap','set'];
+// 常见手输/旧链接别名 → 规范页 id，避免落到 dash 让人以为"页面消失"。
+const PAGE_ALIASES = {
+  downloads: 'search', down: 'search', dl: 'search',
+  settings: 'set', setting: 'set', sys: 'set', config: 'set', account: 'set',
+  home: 'dash', index: 'dash', dashboard: 'dash', overview: 'dash',
+  task: 'tasks', job: 'tasks', jobs: 'tasks',
+  library: 'media', lib: 'media', medias: 'media',
+  sub: 'subs', subscription: 'subs', subscriptions: 'subs',
+  clean: 'reap', trash: 'reap', recycle: 'reap',
+  org: 'organize', discover2: 'discover',
+};
 let _currentPage = 'dash';
 
 function showPage(t) {
-  if (t === 'downloads') t = 'search';
+  if (PAGE_ALIASES[t]) t = PAGE_ALIASES[t];
   if (!PAGE_IDS.includes(t)) t = 'dash';
   _currentPage = t;
   $$('nav button').forEach(x => x.classList.toggle('active', x.dataset.t === t));
