@@ -5,6 +5,7 @@
 
 from integrations import cd2
 from core import log
+from core.errtext import safe_err
 
 
 def _mgmt_denied(h):
@@ -169,5 +170,5 @@ def handle(h, path, method, q, body):
         h._json(404, {"error": "unknown cd2 action " + str(action)})
         return True
     except Exception as e:
-        h._json(500, {"error": str(e)})
+        h._json(500, {"error": safe_err(e)})
         return True

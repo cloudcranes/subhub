@@ -8,6 +8,7 @@ import sqlite3
 import urllib.parse
 
 from core import config
+from core.errtext import safe_err
 
 DB_PATH = lambda: config.g("FEINIU_DB", "/usr/local/apps/@appdata/trim.media/database/trimmedia.db")
 IMG_DIR = lambda: config.g("FEINIU_IMG_DIR", "/vol1/@appmeta/trim.media/img")
@@ -181,6 +182,6 @@ def handle(h, path, method, q, body):
             _send_poster(h, (q.get("p") or [""])[0])
             return True
     except Exception as e:
-        h._json(500, {"error": str(e)})
+        h._json(500, {"error": safe_err(e)})
         return True
     return False

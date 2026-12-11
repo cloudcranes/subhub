@@ -8,6 +8,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 
 from core import db, config
+from core.errtext import safe_err
 from services import downloader, title_ai, tmdb, library, episodes, fast123
 from integrations import quark
 
@@ -276,7 +277,7 @@ def handle(h, path, method, q, body):
             cands = tmdb.search_candidates(kw, 10) or []
         except Exception as e:
             cands = []
-            h._json(500, {"ok": False, "error": str(e), "candidates": []})
+            h._json(500, {"ok": False, "error": safe_err(e), "candidates": []})
             return True
         h._json(200, {"ok": True, "query": kw, "candidates": cands})
         return True

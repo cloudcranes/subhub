@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor as _TPE
 from concurrent.futures import as_completed as _cf_as_completed
 
 from core import db, log, config, categories
+from core.errtext import safe_err
 from core.cache import LRUDict
 from integrations import pan, pan123
 from services import transfer, normalize, tmdb, substat, schedule, rulesets
@@ -1035,7 +1036,7 @@ def _h_sub_rename_preview(h, path, method, q, body, mg):
                       "plans": r.get("plans") or []})
     except Exception as e:
         log.err("subs.rename_preview", e, "sid=%s" % sid)
-        h._json(500, {"ok": False, "error": str(e)})
+        h._json(500, {"ok": False, "error": safe_err(e)})
     return True
 
 
