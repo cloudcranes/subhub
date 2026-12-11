@@ -153,6 +153,19 @@ B-P2-2/5/6/12、C-P2-10/11/13/15/16/17/18/19/22/23/25、F-P2-2/3/12、D-P2-3/4/6
 
 回归测试：新增 `app/tests/test_r4_tier2.py`（20 项：`/api/health` 回版本、迅雷 UA 取 `core.version`、`_check_version_consistency` 正例/manifest+index 漂移/缺 version.py、无产物时 staging 门执行、放行 `app/.env` 后 `check` 与 `_verify_staging` 必须报错、`cmd/main` restart 校验 stop 结果、PORT 剥注释、五个回调不吞失败且写 `install.log` + `exit 1`、`upgrade_callback` 补依赖安装、部署脚本一致性备份/`drain` 不吞读失败/停服确认与回滚/PORT 与排除项）。同步更新 `app/tests/test_packaging_v2231.py` 的 `_fake_tree`（补 `app/core/version.py` + manifest `version =` + `index.html` 的 `var V=`，以满足新的版本一致性门）。
 
-### 9.3 后续梯队（待办）
+### 9.3 第三梯队（已修，commit `e6e2bc6`，全量 1223 passed / node OK / build CHECK OK）
 
-第三梯队（可观测性 / 告警闭环，§6 第 10-12 条）、第四梯队（安全收敛，§6 第 13 条）、第五梯队（前端与其余 P1/P2，§6 第 14-15 条）。
+| 项 | 位置 | 修复 |
+|---|---|---|
+| §6-11 / R4-C P1-11 | `app/services/transfer.py` `_final_job_status` | 守卫改双向：新增模块级 `_FINAL_STATUSES`（done/fail/error/skip/skipped/partial/timeout/stopped/interrupted/orphaned）与 `_INTERRUPT_STATUSES`（timeout/stopped）；`jid` 非法（<=0 / 非数字）直接 return，不再 `db.get_job(0)`；已落定终态不被迟到的 timeout/stopped 覆盖，同时保留 C-2 正向（timeout/stopped 不被 daemon 收尾的 done/fail 覆盖）。`_run_pan` 六处终态写（`fail`/排队期 `stopped`/`timeout`/`stopped`/`_jst`/`error`）、两个 `on_timeout` lambda、重复提交 `skip` 全部改走守卫，源码内已无裸写 |
+| §6-12 / R4-C P1-12 | `app/core/db.py` `prune_history` | job 裁剪 SQL 加 `AND COALESCE(review, 0) = 0`（待人工复核 job 不裁剪，否则 review 队列条目失去归属、`resolve_review` 无从关闭） |
+| §6-12 / R4-C P1-12 | `app/core/db.py` `backup()` / `integrity_check()` | 去掉 `with _lock`（sqlite3 backup API 对源只读、WAL 下并发安全；持进程级锁会让全进程写入在大库备份期间全部阻塞） |
+| §6-12 / R4-C P1-12 | `app/services/library_apply.py` `recover_stale_manifests()` + `app/app.py` | 启动期把仍 `status=="running"` 的 manifest 标 `interrupted`（+`interrupted_at`/`recovered="startup"`）；单进程部署下 `_APPLY_LOCK` 随进程消失，不回收则 `rollback()` 永久拒绝这些 manifest |
+| §6-10 / R4-C P1-10 | `app/services/notify.py` | `_redact` 覆盖飞书 webhook（整串 + 末段 + `hook/<token>` 兜底正则）；`_notify_worker` 不再丢弃 `fn()` 返回值，业务失败（`errors` 非空 / `ok=false`）写 `log.warn("notify.failed", …)`；`_ensure_worker()` 返回 bool 且 `t.start()` 抛错时复位 `_NOTIFY_STARTED`（原标志恒 True → 队列永久停摆）；`_enqueue()` 返回 bool（队列满或 worker 不可用 → False）；`send()` 相应返回 `{"ok": False, "queued": False, "errors": ["queue_full_or_worker_down"]}`，让 `alert.fire` 不记冷却、下次可重试 |
+| §6-9 / R4-D P1-9 | `app/services/reap.py` `available()`、`app/api/runtime.py` `snapshot()`、`app/app.py` 启动自检、`static/index.html` + `static/js/pages/reap.js` | `/api/runtime` 新增 `reap: {available, reason}`（**不回路径**）；启动期 `log.warn("reap.unavailable", …)`；reap 页顶部新增 `#reapwarn` 告警条（通道不可用时提示「扫描/预演/执行都会失败，请先在 .env 配置 MIGRATE_PY」）。live 当前无 `MIGRATE_PY` → `/api/reap/*` 全部失败且此前无任何告警 |
+
+回归测试：新增 `app/tests/test_r4_tier3.py`（17 项：迟到 timeout/stopped 不覆盖七种终态、timeout 仍可覆盖 running、done 不覆盖 timeout、空 jid 不写库、transfer 源码无裸写断言、`prune_history` 保留 review=1、`backup`/`integrity_check` 在主线程持 `_lock` 时仍能完成、`recover_stale_manifests` 两项、飞书脱敏、队列满 `send` 失败、`_ensure_worker` start 失败复位、worker 记业务失败、`snapshot` 暴露 reap 可用性、`available()` 不回路径、app.py 启动自检源码断言）；同步更新 `app/tests/test_notify_push.py`（`_enqueue` 桩返回 True 以匹配新的 bool 契约）。
+
+### 9.4 后续梯队（待办）
+
+第四梯队（安全收敛，§6 第 13 条；**补 `MIGRATE_PY` / 把 migrate.py 纳入产物必须排在守卫修完之后**）、第五梯队（前端与其余 P1/P2，§6 第 14-15 条）。
