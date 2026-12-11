@@ -432,9 +432,25 @@ _DIFF_SEEN = LRUDict(1024)  # M-14：有界化，避免长跑无界增长
 
 
 def local_strm_existing(category, names):
-    """扫描本地 strm 目录，返回已有集集合 {(s,e)}；目录不存在或无 strm 返回 None。"""
+    """扫描本地 strm 目录，返回已有集集合 {(s,e)}；目录不存在或无 strm 返回 None。
+
+    R4-F P0-1：分类目录口径与 substat._strm_existing / strm._strm_dir_for 对齐——
+    用 categories.rel(cat) 剥掉 123 侧的 `EMBY/` 前缀。否则「华语电影」这类映射到
+    `电影/华语电影` 的分类会指向不存在的 STRM_ROOT/华语电影，本地 strm 被误判为空
+    （返回 None），existing_fast 在两源一致时信任快照 → 已存在集被重复转存。
+    """
     root = config.g("STRM_ROOT", STRM_ROOT)
     cat = str(category or "").strip("/")
+    try:
+        from core import categories
+        _rel = categories.rel(cat)
+        if _rel.startswith("EMBY/"):
+            _rel = _rel[5:]
+        _rel = _rel.strip("/")
+        if _rel:
+            cat = _rel
+    except Exception:
+        pass
     cdir = os.path.join(root, cat)
     try:
         entries = os.listdir(cdir)

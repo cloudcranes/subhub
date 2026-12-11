@@ -49,14 +49,21 @@ def _title_tokens(s):
 
 
 def _title_match(title, name, keyword):
-    """剧名与候选标题的匹配度。包含判定优先，否则 Jaccard。"""
+    """剧名与候选标题的匹配度。订阅名/关键词被候选标题完整包含 → 1.0，否则 Jaccard。
+
+    D2-P2-18 原意：候选标题（去空白、小写）完整包含剧名时直接给满分，防短剧名被噪声
+    token 稀释。R4-F P1-11：原实现方向写反（判的是「候选标题被订阅名包含」），且噪声守卫
+    加在候选标题上，短剧名依旧拿不到包含捷径。改为对订阅名/关键词做噪声守卫，
+    并判「订阅名 ⊆ 候选标题」。
+    """
     tn = _norm_title_ws(title)
-    use_sub = bool(tn) and len(tn) >= 2 and not _TITLE_NOISE_RE.match(tn)
 
     def _one(cand):
         if not cand:
             return 0.0
-        if use_sub and tn in _norm_title_ws(cand):
+        cn = _norm_title_ws(cand)
+        use_sub = bool(cn) and len(cn) >= 2 and not _TITLE_NOISE_RE.match(cn)
+        if use_sub and tn and cn in tn:
             return 1.0
         return _jaccard(_title_tokens(title), _title_tokens(cand))
 

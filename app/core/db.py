@@ -926,12 +926,38 @@ def update_job(jid, status, message, detail=None):
     旧实现只有映射命中才写 stage（if stage:），导致 status=skip/interrupted 等未映射状态
     的 job 永久卡在 queued（历史脏数据 40 条），污染 jobs_stage 统计。现改为终态一律回写：
     映射命中用映射值；未知状态兜底 failed，绝不保留旧 stage。
+
+    R4-C-01（detail 覆盖复核线索）：
+      - detail=None 表示「本次不涉及明细」，不再把 detail 清成 NULL——原先无条件回写会把
+        flag_review 写入的 raw_name/category/path 抹掉，人工复核卡片随之失去关联线索。
+      - detail 为 dict 且 job 处于 review=1 时，新 detail 缺 raw_name/category/path 的键
+        从旧 detail 补齐，保证收尾 update_job(jid, 终态, msg, res) 不覆盖复核线索。
     """
     stage = _STAGE_BY_STATUS.get(status) or "failed"
     with _lock, connx() as c:
-        c.execute("UPDATE job SET status=?, message=?, detail=?, stage=? WHERE id=?",
-                  (status, message, json.dumps(detail, ensure_ascii=False) if detail is not None else None,
-                   stage, jid))
+        if detail is None:
+            c.execute("UPDATE job SET status=?, message=?, stage=? WHERE id=?",
+                      (status, message, stage, jid))
+        else:
+            det = detail
+            if isinstance(det, dict):
+                try:
+                    row = c.execute("SELECT review, detail FROM job WHERE id=?", (int(jid),)).fetchone()
+                except Exception:
+                    row = None
+                if row is not None and int(row["review"] or 0) == 1:
+                    old = _review_detail(dict(row))
+                    filled = None
+                    for k in ("raw_name", "category", "path"):
+                        if not det.get(k) and old.get(k):
+                            if filled is None:
+                                filled = dict(det)
+                            filled[k] = old[k]
+                    if filled is not None:
+                        det = filled
+            c.execute("UPDATE job SET status=?, message=?, detail=?, stage=? WHERE id=?",
+                      (status, message, json.dumps(det, ensure_ascii=False) if det is not None else None,
+                       stage, jid))
         if status == "manual_review":
             c.execute("UPDATE job SET review=1 WHERE id=?", (jid,))
 
@@ -1244,16 +1270,22 @@ def _review_detail(j):
 
 
 def _find_review_item(c, sid, raw_name, path, job_id=0):
-    """按 job_id / detail.raw_name / detail.path 关联 transferred_item（无外键）。
+    """按 detail.raw_name / detail.path / job_id 关联 transferred_item（无外键）。
 
-    优先级：job_id（若提供且命中）→ raw_name（同 sid 优先）→ name==raw_name → cd2_path==path。
+    优先级：raw_name+job_id（最精确）→ raw_name+sid → raw_name → name==raw_name
+            → cd2_path==path → job_id 兜底。
+
+    R4-C-02：原实现 job_id 优先（`WHERE job_id=? ORDER BY id DESC LIMIT 1`），命中的是
+    「该 job 最后落账的那一行」；同一 job 转存多个文件时，人工复核的修正会写到错误的台账行。
+    改为以 raw_name（复核明细里唯一指向具体文件的键）为主、job_id 只做组合与兜底。
     """
     item = None
-    if int(job_id or 0) > 0:
-        item = c.execute("SELECT * FROM transferred_item WHERE job_id=? "
-                         "ORDER BY id DESC LIMIT 1", (int(job_id),)).fetchone()
-    if item is None and raw_name:
-        if int(sid or 0) > 0:
+    jid = int(job_id or 0)
+    if raw_name:
+        if jid > 0:
+            item = c.execute("SELECT * FROM transferred_item WHERE raw_name=? AND job_id=? "
+                             "ORDER BY id DESC LIMIT 1", (raw_name, jid)).fetchone()
+        if item is None and int(sid or 0) > 0:
             item = c.execute("SELECT * FROM transferred_item WHERE raw_name=? AND sid=? "
                              "ORDER BY id DESC LIMIT 1", (raw_name, int(sid))).fetchone()
         if item is None:
@@ -1265,6 +1297,9 @@ def _find_review_item(c, sid, raw_name, path, job_id=0):
     if item is None and path:
         item = c.execute("SELECT * FROM transferred_item WHERE cd2_path=? "
                          "ORDER BY id DESC LIMIT 1", (path,)).fetchone()
+    if item is None and jid > 0:
+        item = c.execute("SELECT * FROM transferred_item WHERE job_id=? "
+                         "ORDER BY id DESC LIMIT 1", (jid,)).fetchone()
     return dict(item) if item else None
 
 
@@ -1377,10 +1412,21 @@ def resolve_review(job_id, season=None, episode=None, name=None, path=None):
                     "code": "no_ledger_item",
                     "error": "未找到可写回的台账行，修正未保存；复核保持开启，可重试"}
         # 复核处置完成即终态：同时把 job.status 置 done（stage/review 一并收口）
-        # C-P2-20：仅在复核来源状态内收口，防与并发状态（如已被重新跑成 running/done）交错覆盖。
-        c.execute("UPDATE job SET review=0, stage='done', status='done' "
-                  "WHERE id=? AND status IN ('manual_review','failed','error','skip','interrupted','partial')",
-                  (int(job_id),))
+        # C-P2-20：只排除「正在重跑」的非终态，防与并发状态交错覆盖。
+        # R4-A P1-1 / R4-C-02：原白名单写成 'failed'（真实状态名是 'fail'）且不含 'done'，
+        # 而 flag_review 不改 status、收尾还会把 job 写成 done/fail → 生产里这条 UPDATE
+        # 命中 0 行却仍返回 ok=True：复核永不解除、接口假成功。改为以 review=1 为准，
+        # 只排除 running/queued/pending，并按 rowcount 如实返回。
+        cur = c.execute("UPDATE job SET review=0, stage='done', status='done' "
+                        "WHERE id=? AND review=1 "
+                        "AND status NOT IN ('running','queued','pending')",
+                        (int(job_id),))
+        closed = int(getattr(cur, "rowcount", 0) or 0)
+        if closed <= 0:
+            return {"ok": False, "job_id": int(job_id), "updated": updated,
+                    "code": "review_not_cleared",
+                    "error": "复核未解除：job 已不在复核态，或正在重跑（running/queued/pending）；"
+                             "台账修正已写入，可稍后重试关闭"}
         return {"ok": True, "job_id": int(job_id), "updated": updated}
 
 

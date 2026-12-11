@@ -166,7 +166,8 @@ def _pack_files(it, quality_cap=0):
         eps = episodes.eps_from_filename(nm)
         if not eps:
             # F-1：内层文件名无 SxxExx（如「第01集」「01」「E01」）时，兜底用 normalize._parse_episode
-            # 解析集号，season 记为 0（未知季，调用方按 season_no 过滤时 0 表示匹配任意季）。
+            # 解析集号，season 记为 0（未知季）；plan_for_sub 消费时把 0 归一到订阅季号
+            # （season_no or 1），否则会被 season_no>0 的过滤丢弃、且与 _ex_pairs 键对不上。
             try:
                 from services import normalize as _nmz
                 _ep = _nmz._parse_episode(nm)
@@ -328,9 +329,16 @@ def plan_for_sub(sub, apply=False):
         if files:
             for f in files:
                 for (s, e) in f["eps"]:
-                    if season_no > 0 and int(s) != season_no:
+                    s = int(s)
+                    if s == 0:
+                        # F-1 兜底条目（内层文件名无季号，_pack_files 记 season=0）：
+                        # 原实现会被下面的 season_no>0 过滤直接丢弃（兜底等于死代码），
+                        # 且落成 S00 与 _ex_pairs 的键（default_season or 1）对不上导致去重失效。
+                        # 归一到订阅季号（订阅无季号时按第 1 季，与 _ex_pairs 口径一致）。
+                        s = int(season_no or 1)
+                    elif season_no > 0 and s != season_no:
                         continue
-                    key = (int(s), int(e))
+                    key = (s, int(e))
                     if key in ex_pairs:
                         continue
                     cur = best.get(key)
