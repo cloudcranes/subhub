@@ -144,4 +144,18 @@ P0-3 是 P0-1/P0-2 的放大器：拿到令牌（0.0.0.0 免鉴权即可）→ �
 
 ### 7.2 后续梯队
 
-待办：第二梯队（F-1…F-5、C-1/C-2）、第三梯队（A-5/A-6/B-4/D-1/D-2/D-4/D-7/E-1/E-4/E-5/B-1/B-3）、第四梯队（其余 P2）。逐批修复后在此追加。
+待办：第三梯队（A-5/A-6/B-4/D-1/D-2/D-4/D-7/E-1/E-4/E-5/B-1/B-3）、第四梯队（其余 P2）。逐批修复后在此追加。
+
+#### 7.2.1 第二梯队（数据正确性）——✅ 已完成（commit `7723311`）
+
+| 项 | 状态 | 说明 |
+|----|------|------|
+| F-3 | ✅ 已修 | `services/guards.py` `cross_dir_dupes` 的 `_scan` 改为递归一层子目录（`Season N/`）收集同名文件（顶层+子目录并集），命中 `wanted` 才算；解决 Season 布局下跨目录去重完全失效。 |
+| F-4 | ✅ 已修 | `services/transfer_backends.py` 的 `_copy_xl_group`(:318) 与 `_copy_ali_group`(:641) 在 `moved.append/ex.add` 后补 `ex_keys.add(_eps._leaf_key(...))`，对齐 123 原生路径，防同批同集多画质重复转存。 |
+| F-1 | ✅ 已修 | `services/sub_magnet.py` `_pack_files` 中内层文件名无 SxxExx 时兜底 `normalize._parse_episode(nm)`，得集号则记 `(0, ep)`（season=0 表任意季），磁力整季包不再丢弃 `第01集`/`01`/`E01`。 |
+| F-2 | ✅ 已修（已由严格扫描覆盖） | 列举异常不再吞成 0 集——`episodes._scan_eps` 在 `pan123.last_list_truncated()` 为真时抛 `EpisodeScanError`，`resolve_show_dir_multi` 全失败亦抛错（Phase 2 已落）。本轮复核确认 `transfer.py:2458-2463` 走严格扫描路径。 |
+| F-5 | ✅ 已修 | `services/substat.py` `_strm_existing`(:90) 与 `_movie_present`(:159) 改用 `categories.rel(cat)`（并剥 `EMBY/` 前缀）拼本地 STRM 路径，三类电影分类 `strm_ok` 不再恒 False。 |
+| C-1 | ✅ 已修 | `services/transfer.py` `_run_with_timeout` 新增 `on_finish`——同步分支与子线程 `_w()` 的 finally 各回调一次；`_run_share_transfer`/`_run_selective_transfer` 去掉 `finally: _lk.release()`，改传 `on_finish=_release`（`_rel_once` 幂等），锁绑定到 fn 实际结束，超时后后台仍在写目标目录的任务不再失去 `_dir_lock` 并发保护。 |
+| C-2 | ✅ 已修 | 新增 `_final_job_status(jid,...)`：写终态前读当前 status，已是 `timeout`/`stopped` 则不覆盖（仅 `_tflog` 留痕）；两个 impl 的 3 处 `db.update_job(jid,...)` 全改为 `_final_job_status`，超时后 daemon 收尾不再把 timeout 盖成 done/fail。 |
+
+回归测试：`app/tests/test_r3_tier2_c1_c2.py`（6 项：on_finish 子线程/同步回调、超时后锁未提前释放、done 不覆盖 timeout、fail 不覆盖 stopped、普通更新）。全量 **1130 passed**；node `NODE_FAIL=0`；`build_clean.py --check` CHECK OK。踩坑：`_run_with_timeout` 的 `int(limit)` 会把 0.05 截为 0 走同步分支，测试须用整秒。
