@@ -119,3 +119,22 @@ R4-A P1-2/P1-3 与 P2 全部；R4-C 04..07、09..27；R4-D 全部 P2 除 P2-10/P
 ## 8. 已知暂缓项（本轮无新证据，未重报）
 
 B-P2-2/5/6/12、C-P2-10/11/13/15/16/17/18/19/22/23/25、F-P2-2/3/12、D-P2-3/4/6/7、D2-P2-7/14/17、R3 D4-P2-15/D4-P2-11（部分）/D5-P2-18。
+
+## 9. 修复状态
+
+### 9.1 第一梯队（已修，commit `26162ef`，全量 1179 passed / node OK / build CHECK OK）
+
+| 项 | 位置 | 修复 |
+|---|---|---|
+| R4-A P1-1 / R4-C-02 | `app/core/db.py` `resolve_review` | 收尾改为 `UPDATE job SET review=0, stage='done', status='done' WHERE id=? AND review=1 AND status NOT IN ('running','queued','pending')` + rowcount 判定；0 行时返回 `{"ok": False, "code": "review_not_cleared"}`（原白名单写 `failed` 且不含 `done` → 生产命中 0 行仍返回 ok=True，复核永不解除且接口假成功） |
+| R4-C-01 | `app/core/db.py` `update_job` | `detail is None` 不再把 detail 清成 NULL（改只更新 status/message/stage）；`review=1` 时用旧 detail 补齐新 detail 缺失的 `raw_name`/`category`/`path`，非复核 job 不补（收尾 `update_job(终态, msg, res)` 不再抹掉 `flag_review` 的复核线索） |
+| R4-C-02 | `app/core/db.py` `_find_review_item` | 优先级改为 `raw_name+job_id` → `raw_name+sid` → `raw_name` → `name==raw_name` → `cd2_path==path` → **job_id 兜底**（原 job_id 优先会命中该 job 最后落账的行，修正写错台账行） |
+| R4-F P1-1 / P1-2 | `app/services/sub_magnet.py` `plan_for_sub` | 整季包内层无 SxxExx 的兜底条目（season=0）归一到订阅季号 `int(season_no or 1)` 后再判季号与建键，不再被 `season_no > 0` 过滤丢弃（与 `_ex_pairs` 键口径一致） |
+| R4-F P1-11 | `app/services/match.py` `_title_match` | 包含捷径方向改正：判「订阅名/关键词 ⊆ 候选标题」，噪声守卫也移到订阅名一侧（原方向写反，短剧名捷径永远拿不到） |
+| R4-F P0-1 | `app/services/episodes.py` `local_strm_existing` | 分类改走 `categories.rel()` 并剥 `EMBY/` 前缀（与 `substat._strm_existing` / `strm._strm_dir_for` 口径一致；原直接 `os.path.join(root, category)` 在 `EMBY/电影/华语电影` 映射下恒找不到目录 → 已有 strm 被判缺失） |
+
+回归测试：新增 `app/tests/test_r4_tier1.py`（12 项：复核解除 8 终态参数化、重跑中拒绝、二次调用如实失败、detail 保留/复核键保留/非复核不泄漏、台账行优先级与 job_id 兜底、磁力兜底季号归一、标题包含方向、`categories.rel` 目录口径）。
+
+### 9.2 后续梯队（待办）
+
+第二梯队（部署与生命周期可靠性，见 §6 第 6-9 条）、第三梯队（可观测性 / 告警闭环，§6 第 10-12 条）、第四梯队（安全收敛，§6 第 13 条）、第五梯队（前端与其余 P1/P2，§6 第 14-15 条）。
