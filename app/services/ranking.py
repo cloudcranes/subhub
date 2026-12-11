@@ -124,6 +124,24 @@ def _ep_num(name):
     return None
 
 
+def _se_ep(name):
+    """返回 (season, episode) 元组用于去重；季号取不到按 0。用于 F-P2-7：
+    S01E01 与 S02E01 应按 (季,集) 分别计数，而非都塌成集号 1。"""
+    n = name or ""
+    for k, _ in _QMAP:
+        n = re.sub(re.escape(k), " ", n, flags=re.I)
+    m = re.search(r"(?i)S(\d{1,2})E(\d{1,4})", n)
+    if m:
+        return (int(m.group(1)), int(m.group(2)))
+    m = re.search(r"(?i)season\s*(\d{1,2}).*?(?:E|EP|第)\s*(\d{1,4})", n)
+    if m:
+        return (int(m.group(1)), int(m.group(2)))
+    e = _ep_num(n)
+    if e is None:
+        return None
+    return (0, e)
+
+
 def _pub_ts(s):
     if not s:
         return 0
@@ -162,11 +180,13 @@ def features(link, lst):
     if not q:
         q = _q(link.get("title")) or _q(link.get("note")) or _q(link.get("desc"))
     eps = set()
+    _ep_hit = False
     for v in videos:
-        e = _ep_num(v.get("fileName"))
-        if e is not None:
-            eps.add(e)
-    episodes = len(eps) if eps else (len(videos) if is_pack else 1)
+        se = _se_ep(v.get("fileName"))
+        if se is not None:
+            eps.add(se)
+            _ep_hit = True
+    episodes = len(eps) if _ep_hit else (len(videos) if is_pack else 1)
     return {"quality": q, "qscore": _qs(q), "is_pack": is_pack, "episodes": episodes,
             "video_count": len(videos), "total_size": total, "pub_ts": _pub_ts(link.get("pubDate")),
             "channel": link.get("channel") or ""}
@@ -362,12 +382,14 @@ def tree_features(tree):
             videos.append(nm)
     q = ""
     eps = set()
+    _ep_hit = False
     for nm in videos:
         qq = _q(nm)
         if _qs(qq) > _qs(q):
             q = qq
-        e = _ep_num(nm)
-        if e is not None:
-            eps.add(e)
-    return {"quality": q, "episodes": len(eps) if eps else len(videos),
+        se = _se_ep(nm)
+        if se is not None:
+            eps.add(se)
+            _ep_hit = True
+    return {"quality": q, "episodes": len(eps) if _ep_hit else len(videos),
             "video_count": len(videos)}
