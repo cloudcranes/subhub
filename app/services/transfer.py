@@ -1621,13 +1621,20 @@ def _run_pan(sid, apply, job_id=None):
             infra = bool(res.get("infra_error"))
             partial = ok and apply and (res.get("still_missing") or res.get("coverage_missing") or res.get("strm_failed"))
             _jst = "done" if (ok and not partial) else ("skip" if (not ok and (skip_kind or pending or infra)) else ("partial" if partial else "fail"))
-            db.update_job(jid, _jst, res.get("msg", ""), res)
+            try:
+                db.update_job(jid, _jst, res.get("msg", ""), res)
+            except Exception as _e:
+                # C-P2-8：主状态写失败只记日志，不让成功运行被外层 except 记为 error+退避。
+                log.warn("transfer.state_write", _e)
             if ok:
                 if apply:
                     up = bool(res.get("up_to_date"))
                     st = "uptodate" if up else ("partial" if partial else "ok")
-                    db.set_pan_sched(sid, last_run=db.now(), last_status=st,
-                                     last_moved=nmoved, fail_count=0, next_retry=None)
+                    try:
+                        db.set_pan_sched(sid, last_run=db.now(), last_status=st,
+                                         last_moved=nmoved, fail_count=0, next_retry=None)
+                    except Exception as _e:
+                        log.warn("transfer.state_write", _e)
                     _miss = res.get("missing_count")
                     if _miss is None:
                         _miss = len(res.get("still_missing") or res.get("coverage_missing") or [])
@@ -1642,7 +1649,10 @@ def _run_pan(sid, apply, job_id=None):
                             pass
                     _auto_archive(sid)
                 else:
-                    db.set_pan_sched(sid, last_status="dry")
+                    try:
+                        db.set_pan_sched(sid, last_status="dry")
+                    except Exception as _e:
+                        log.warn("transfer.state_write", _e)
                     set_progress(sid, running=False, phase="done", moved=0, msg=res.get("msg", ""))
             elif pending:
                 # 磁力已提交过（台账命中）：在冷却窗口内等待下载落库，不算失败。
@@ -2056,7 +2066,11 @@ def _run_share_transfer_impl(share_code, receive_code, category, target_name, ap
     except Exception:
         jid = 0
     if jid:
-        db.update_job(jid, "running", "开始 (apply=%s)" % apply)
+        # C-P2-9：running 状态写在 try 内，DB 异常不致预建 queued job 永久卡 queued。
+        try:
+            db.update_job(jid, "running", "开始 (apply=%s)" % apply)
+        except Exception as _e:
+            log.warn("transfer.mark_running", _e)
     else:
         jid = db.add_job("pan_transfer", target_name or share_code, "running", "开始 (apply=%s)" % apply)
     # 分享整包转存也接入统一取消机制：以 -jid 作为线程级 sid，使 _save_pan123_group
@@ -2981,8 +2995,11 @@ def _run_selective_transfer_impl(share_code, receive_code, category, target_name
     except Exception:
         jid = 0
     if jid:
-        db.update_job(jid, "running",
-                      "选择性转存开始 (apply=%s, %d picks)" % (apply, len(picks or [])))
+        try:
+            db.update_job(jid, "running",
+                          "选择性转存开始 (apply=%s, %d picks)" % (apply, len(picks or [])))
+        except Exception as _e:
+            log.warn("transfer.mark_running", _e)
     else:
         jid = db.add_job("pan_transfer", target_name or share_code, "running",
                          "选择性转存开始 (apply=%s, %d picks)" % (apply, len(picks or [])))

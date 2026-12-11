@@ -286,3 +286,34 @@ def test_a36_fastlocal_disabled_message(monkeypatch):
     assert h.obj["error"] == "NAS 本地上传已禁用，请使用 VPS qBittorrent 磁力下载"
     # SUBHUB_FASTLOCAL_ROOTS 仅在开关开启时有效（文档/注释已标注为死配置）
     assert "XUNLEI_LOCAL_DOWNLOAD_ENABLED=1" in (downloads._local_upload_allowed.__doc__ or "")
+
+
+def test_cp28_success_state_write_failure_does_not_mark_error(fresh_db, monkeypatch):
+    """C-P2-8：成功运行中，若 update_job(done) 抛 DB 异常，不应把成功运行改判 error+退避。"""
+    import services.transfer as S
+    with S._ACTIVE_SIDS_LK:
+        S._ACTIVE_SIDS.clear()
+    db = fresh_db
+    sid = db.add_pan_sub("C28剧", "kw28", "电视剧")
+    db.update_pan_sub(sid, enabled=1)
+
+    # _transfer 返回成功（apply=True）→ 走 ok 分支，主状态写 done
+    monkeypatch.setattr(S, "_transfer", lambda *a, **k: {"ok": True, "moved": ["x"], "moved_count": 1})
+
+    _orig = db.update_job
+    _state = {"n": 0}
+
+    def _boom_once(jid, *a, **k):
+        # 只在第一次（主状态写 done）抖一次，模拟瞬时 DB 故障；之后恢复正常。
+        _state["n"] += 1
+        if _state["n"] == 1:
+            raise RuntimeError("db is locked")
+        return _orig(jid, *a, **k)
+    monkeypatch.setattr(S.db, "update_job", _boom_once)
+
+    # 不应抛异常逃逸
+    S._run_pan(sid, True)
+    # 关键断言：主状态写虽抖了一次（异常被 try 捕获），但运行未被外层 except 记 error。
+    assert _state["n"] >= 1
+    row = db.get_pan_sub(sid) or {}
+    assert str(row.get("last_status") or "") not in ("error",)
