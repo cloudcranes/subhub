@@ -178,3 +178,18 @@ P0-3 是 P0-1/P0-2 的放大器：拿到令牌（0.0.0.0 免鉴权即可）→ �
 | E-5 | ✅ 已修 | `static/js/api.js` body 读取纳入超时窗口（`res.text()` 在 timer 仍生效时读取，abort 同时中止 body 流），响应体卡死不再永久挂起。 |
 
 回归测试：`app/tests/test_security_v2231.py::test_b3_empty_tcp_ip_not_local`（B-3）、`test_aria2_settings_v2231.py::test_b1_ssh_user_validation`/`test_b1_ssh_key_must_be_abs`（B-1）、`test_p0_security_data.py` 10 项（含 unix local 恢复）全过。全量 **1133 passed**；node `NODE_FAIL=0`；`build_clean.py --check` CHECK OK。踩坑：`test_token_disclosure_local_mode_restores_unix` 期望 local 模式下 unix 网关放行——B-3 收紧空 ip 后须在 `_token_disclosure_allowed` local 分支用 `_is_unix_conn` 显式放行 unix（而非依赖空 ip=本机）。
+
+#### 7.2.3 第四梯队（其余 P2 精选真 bug）——⏳ 批次推进中（commit `70de3a8`）
+
+> 说明：第四梯队为「其余 P2」共 ~73 项，多为「已知取舍/低价值/需架构级改动」。本轮聚焦其中最直接、低风险、可验证的真 bug 六项，其余（SSRF 主机校验、library apply 的 EMBY 子树校验、令牌爆破限速覆盖等）留待后续批次逐条评估。
+
+| 项 | 状态 | 说明 |
+|----|------|------|
+| B-P2-3 | ✅ 已修 | `api/feiniu.py:_detail` `d = dict(r)` 后 `d.pop("path", None)`，`GET /api/feiniu/item` 不再回显本机绝对路径（旧 D4-P2-10 遗漏）。 |
+| B-P2-4 | ✅ 已修 | `core/log.py:_write_locked` 新建日志文件后 `os.chmod(path, 0o600)`，日志（含告警正文/异常/路径）不再 world-readable。 |
+| B-P2-8 | ✅ 已修 | `services/strm.py:_strm_dir_for` 对派生分类 `cat` 增 `..` 段拒绝，防订阅/审计导入的异常分类把 strm 写到 `STRM_ROOT` 之外。 |
+| B-P2-10 | ✅ 已修 | `services/xunlei_local.py` spool `0o777`→`0o1777`（sticky）、`_claims` 目录 `0o700`、claim 文件 `0o666`→`0o600`，防本机其它用户读/篡改认领标记与删除他人下载。 |
+| B-P2-11 | ✅ 已修 | `app/app.py:_effective_client_ip` 移除 `SUBHUB_TRUSTED_PROXIES=*` 通配信任（防任意来源伪造 `X-Forwarded-For:127.0.0.1` 绕过管理面鉴权），删除死的 `"" in tp` 条件。 |
+| B-P2-13 | ✅ 已修 | `app/app.py` 404 不回显请求 `path`；`api/runtime.py:health()` 失败回 `db:"error"` 不泄露异常细节。 |
+
+回归测试：`test_task39_hardening.py::test_bp211_wildcard_proxy_no_xff_trust`（B-P2-11）、`test_phaseB_cd2_decode.py::test_bp28_strm_dir_for_rejects_category_traversal`（B-P2-8）、`test_runtime.py::test_health_503_when_db_unreadable` 断言改 `db=="error"`。全量 **1135 passed**；node `NODE_FAIL=0`；`build_clean.py --check` CHECK OK。
