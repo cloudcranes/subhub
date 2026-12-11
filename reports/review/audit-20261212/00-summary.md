@@ -1,0 +1,147 @@
+# SubHub 第三轮审查汇总（audit-20261212）
+
+- 审查对象：`/vol3/1000/code/movies/fpk`，仓库 HEAD `8ba1cb5`（工作区干净），live 未改动。
+- 范围：前两轮（D1–D6 全量 + D3 专项）已收口；本轮聚焦 **新增代码 / 修复引入的回归 / 跨模块组合**。
+- 方法：6 个只读子代理并行（按维度），父 agent 独立复核关键条目并标注证据等级。**本轮只审查，不改代码、不部署 live。**
+- 规模：`app/core` 2935 行、`app/api` 6038、`app/services` 17737、`app/integrations` 3579、`app/static/js` 4533、`app/tests` 17835（117 文件）、`cmd/` 8 脚本 198 行、`tools/` 9 脚本（仅仓库镜像有）。
+- 证据标注：`[已核实]` 父 agent 独立读码/实测复现；`[子代理结论]` 子代理读码给出、未逐条复现；`[静态推断]` 无运行验证。
+
+## 0. 分维度报告索引
+
+| 文件 | 维度 | 统计 |
+|---|---|---|
+| `R3-A-new-code.md` | 新增代码（tools / alert / notify / db.backup / state / errtext / accesstoken） | P0×1、P1×8、P2×9 |
+| `R3-B-security.md` | 安全面（鉴权 / SSRF / 凭据 / 信息泄露） | P0×1、P1×4、P2×13 |
+| `R3-C-data-concurrency.md` | 数据层与并发（调度 / 锁 / 事务 / 孤儿清理） | P0×1、P1×6、P2×20 |
+| `R3-D-ops-deploy.md` | 运维与打包（cmd / deploy / build / cron / live 配置） | P0×2、P1×7、P2×8 |
+| `R3-E-frontend.md` | 前端（8 个 js + index.html） | P0×0、P1×6、P2×29 |
+| `R3-F-business-chain.md` | 业务链路（订阅→搜索→转存→重命名→strm→台账） | P0×0、P1×8、P2×15 |
+
+原始合计：P0×5、P1×39、P2×94。**去重后 P0×4、P1×36、P2×92。**
+
+## 1. P0（4 条，全部 live 可达）
+
+| # | 问题 | 位置 | 证据 |
+|---|---|---|---|
+| P0-1 | **live 代码目录明文凭据全局可读**：APPDEST `drwxr-xr-x root:root`，残留 `.env`(775，含 `CD2_TOKEN`/`CLOUDSAVER_PASS`/`SMARTSTRM_PASS`/`PAN123_PASS`/`ALIYUN_REFRESH_TOKEN`/`QUARK_COOKIE`/`JIAOFU_PASS`/`TMDB_API_KEY`)、`access_token.txt`(775，**sha256 前 12 位 `905b3fdd05ac` 与 live 正在用的令牌相同**)、`.pan123_token.json`/`pan123_token.json`/`aliyun_token.json`/`jiaofu_cookies.json.login.json`、陈旧 `subhub.db` | `/vol1/@appcenter/subhub`；成因 `deploy_subhub.sh:88-92` EXC 排除 + `:98` rsync 无 `--delete` + `cmd/uninstall_callback` 为空 | [已核实] 父 agent 实测 + 复现 |
+| P0-2 | **live 免认证对外监听**：`LISTEN 0.0.0.0:8788`，无令牌 `GET /api/overview`=200、`GET /api/settings`=200；`.env` 实测 `SUBHUB_REQUIRE_AUTH=0` `SUBHUB_BIND=0.0.0.0` `SUBHUB_TRUST_LAN_WRITES=1` `SUBHUB_AUTO=1` | `/vol1/@appdata/subhub/.env`；闸门 `app/app.py:301-329` `_LAN_WRITE_PATHS` + `_is_trusted_lan_write` 只判路径+私有 IP，不校验令牌 | [已核实] 父 agent 实测 |
+| P0-3 | **`deploy:pathfix:` 任意目录 chmod 755/644**：一张 SubHub 令牌（可经 query/Cookie，`app/app.py:347-362`）即可 `deploy:pathfix:/etc` 把 `/etc/shadow`、`/root/.ssh/id_rsa` 改成全局可读 | `tools/migrate.py:1691-1714` `cmd_pathfix`（只判 `os.path.exists` 就 `os.walk` 递归 chmod）；`app/api/reap.py:112-158` `_ALLOWED_ROOT_PREFIXES` 对所有 `deploy:` 前缀无条件放行、`_reap_argv_ok` 只校验数值参数；桥接 `migrate.py:1806-1807` | [已核实] 父 agent 读码复现 |
+| P0-4 | **`cleanup_orphan_runs` 误杀 running job（回归）**：调度主循环每 10 分钟（tick 60s，`_tick % 10 == 1`，启动即跑一次）清理，把「`status='running'` 且 sid=0 且 owner 空」的 job 直接置 `orphaned`/`interrupted`，无「ts 晚于本进程启动则跳过」守卫；而全仓显式传 `owner=` 的调用点**只有** `app/api/xunlei.py:79-80` | `app/services/scheduler.py:151-158`；`app/core/db.py:870-882`（`add_job(owner="")` 默认空）、`:209-247`（清理逻辑）；未传 owner 的调用点 `api/downloads.py:117`、`services/transfer.py:2000/2909`、`services/library_apply.py:555`、`services/library_audit.py:823`、`api/reap.py:169/220/246/268`、`api/subs_batch.py:259` | [已核实] 父 agent 逐行复现；**由 commit `4eedf3a`（D1-P2-6「清理改周期执行」）引入** |
+
+P0-3 是 P0-1/P0-2 的放大器：拿到令牌（0.0.0.0 免鉴权即可）→ 任意目录 chmod / 任意文件复制（P1-A4）。
+
+## 2. P1（36 条）
+
+### 2.1 安全（6 条）
+| # | 问题 | 位置 |
+|---|---|---|
+| B-1 | `*_SSH_USER`/`*_SSH_KEY`/`*_SSH_PORT` 不在任何 `_ENV_CHECKS` 校验表 → `POST /api/settings` 写入前导 `-` 的 user，经 ssh getopt `ProxyCommand` 达成 root RCE（post-auth） | `app/services/aria2_vps.py:95-110`、`app/services/qbt_vps.py:126-146` vs `app/api/settings.py:287-315` [已核实] |
+| B-2 | LAN 写闸门不校验令牌 → 任意 LAN 主机可无令牌全局停止/触发转存 | `app/app.py:301-329`（live `SUBHUB_TRUST_LAN_WRITES=1`）[已核实] |
+| B-3 | `_is_local_addr`/`_ip_is_private`/`_ip_is_loopback`/`settings._is_local` 对空 ip 一律 `return True` → unix socket 与异常客户端地址全判本机，管理面/写闸门敞开 | `app/app.py:98-116`、`:243-263`、`app/api/settings.py:46-78` [已核实] |
+| B-4 | `GET /api/settings` 敏感键掩码表 `("TOKEN","PASS","KEY","SECRET","COOKIE")` 不匹配 URL 型键 → 明文回 `NOTIFY_PUSH_URL`（**7.8 新增推送通道引入的回归**） | `app/api/settings.py:448-456` [已核实] |
+| A-2 | `cmd_strm_prune` 的 `spec` 只剥斜杠、`..` 存活，无 realpath → 云端 404 时递归 `os.remove` STRM 根下任意 `.strm`；`deploy:strm-<name>` 桥接绕过 `reap.py:114-119` 声称的「`strm*` 一律拒绝」 | `tools/migrate.py:836-882`、`:1788-1805` [已核实] |
+| A-4 | `cmd_spool_copy`/`cmd_spool_ls` 源/目的零白名单，`os.makedirs(dst)`+`chmod 0777`、`chmod(tgt,0o666)` → `deploy:spool:/etc/shadow:/tmp/x` 复制任意 root 文件并放开权限 | `tools/migrate.py:1603-1688` [已核实] |
+
+### 2.2 新增代码（4 条）
+| # | 问题 | 位置 |
+|---|---|---|
+| A-3 | `cmd_strm_fill` 的 `cat,show=spec.split("/",1)` 无消毒 → STRM 根外以 root 建目录写文件 | `tools/migrate.py:947-1010` [待核实] |
+| A-5 | 告警「已发」是假象：`_notify_worker` 丢弃 `fn()` 返回值且 `except: pass`，`alert.fire` 入队后立刻 `log.info("alert.fired")`+`return True` → 日志显示已发、实际可能零送达且失败原因永不落盘 | `app/services/notify.py:23-32`、`app/core/alert.py:80-84` [已核实] |
+| A-6 | 未配渠道时先记账后判定 → 触发一次即吃掉整个 `ALERT_COOLDOWN_SEC`（3600s），配好渠道后仍被静默抑制 | `app/core/alert.py:66-68` vs `:76` [已核实] |
+| A-9 | `tools/strm_selfheal.py`（每日 cron）完成判据 `len(lines)>=total` 在 `/api/reap/result` 返回 `total:0` 时永不成立 → 白等 `TIMEOUT=3600` 秒；`main()` 仍写 `filled:0` 报告并 `chmod 644`；无锁文件 | `tools/strm_selfheal.py:60`、`:113-117`；`app/api/reap.py:187-192` [已核实] |
+
+### 2.3 数据与并发（6 条）
+| # | 问题 | 位置 |
+|---|---|---|
+| C-1 | `_run_with_timeout` 超时后提前释放 `_dir_lock` → 同目标并发双跑 | `services/transfer.py:1925-1963`、`:1966-1975`、`:2874-2885` |
+| C-2 | 孤儿 impl 线程覆盖已返回的 `timeout` 并 `clear_cancel_job` 吞掉后续取消 | `services/transfer.py:2012-2018`、`:2915-2926` |
+| C-3 | `prune_history` 删 `review=1` job 与未读 notif | `core/db.py:583-614` |
+| C-4 | `init()` 列迁移仍在 `_lock` 外 | `core/db.py:457-495` |
+| C-5 | downloader watchdog `_ACTIVE.discard`+回 queued 致同 tid 双线程写 `.part` | `services/downloader.py:641-680` |
+| C-6 | `xunlei_local._claim_files` 非 FileExistsError 异常放行致重复认领 | `services/xunlei_local.py:434-445` |
+
+### 2.4 运维与部署（7 条）
+| # | 问题 | 位置 |
+|---|---|---|
+| D-1 | `cmd/main` 的 `log_msg` 定义在调用之后（第 25/28 行调用、第 32 行才定义） | `cmd/main` [已核实] |
+| D-2 | `stop_process` 非本应用 pid 仍删 pid 文件并 `return 0` 假成功 | `cmd/main` |
+| D-3 | `verify_health` 只探 `/api/health` 无法区分新旧进程（`health()` 只 `SELECT 1`） | `deploy_subhub.sh:40-49`、`app/api/runtime.py` |
+| D-4 | 备份在停服前 `cp -a` `.db/.db-wal/.db-shm`（WAL 未 checkpoint）→ 撕裂备份；回滚只回滚代码不回滚数据 | `deploy_subhub.sh:33-36,56,82,95,118`（实测 `deploy-20261212-011500/` db mtime 00:21 / wal 4.7MB mtime 01:14） |
+| D-5 | btrfs 快照因 PKGVAR 是根 subvolume 永远跳过，但提示仍引用 `${PKGVAR}-snap-*` | `deploy_subhub.sh` |
+| D-6 | manual 部署不更新 `.env.example`（live 2019B vs 源码 2120B）、也不更新 appcenter 保管的 `cmd/*`/`manifest`（live APPDEST 内无这些目录） | `deploy_subhub.sh` |
+| D-7 | 每日 strm 自愈 cron（`40 0 * * *`）在 12-12 00:40 撞上 00:26–01:15 部署窗口报 `Connection refused` 静默失败，当日 2000+ strm 缺口未补 | root crontab + `tools/strm_selfheal.py` |
+
+### 2.5 前端（6 条）
+| # | 问题 | 位置 |
+|---|---|---|
+| E-1 | 任务页错误分支未清 `_TASK_SIG` → 重试成功后错误面板永久停留 | `pages/tasks.js:360-366` + `:224` |
+| E-2 | `jobStartPoll` 停止条件只认 `_JOB_DETAIL_ID` → 旧 tick 把任务内容写进后开的抽屉并覆盖 `.form-actions` | `pages/tasks.js:505-525`（旧 P1-05 残留） |
+| E-3 | `orgApply` 的 busy 只覆盖 POST 窗口 → 任务运行期可叠发第二个 apply | `pages/organize.js:175-196`（旧 P1-08 残留） |
+| E-4 | `batchDelete` 无条件 `offerUndo`，而 `subBatch` catch 吞掉失败 → 失败后点撤销会重复创建订阅（数据污染） | `pages/subs.js:1034-1044` + `:1029` |
+| E-5 | `api()` 在 fetch 头返回即清 timer/摘 abort → `res.text()` 阶段无超时不可取消，body 停滞时请求永久挂起并被轮询堆积 | `js/api.js:16-50` |
+| E-6 | `_jobs_sig()` 不含 progress（只写内存）→ 任务行 `.jprog` 进度条全程不刷新 | `pages/tasks.js:11-21` + `api/runtime.py:105-123` + `services/transfer.py:2393/2434` |
+
+### 2.6 业务链路（8 条）
+| # | 问题 | 位置 |
+|---|---|---|
+| F-1 | 磁力整季包要求内层文件名含 SxxExx（`第01集`/`01`/`E01` 全部丢弃）→ 磁力兜底永久无候选、整季漏补 | `services/sub_magnet.py:166-168`、`:318-330` + `services/episodes.py:37-58` |
+| F-2 | 123 列举异常被宽松扫描吞成 0 集（截断标志已在 `pan123.py:368` 重置，不抛错）→ 成功转存被判 partial 并反复空转 | `services/episodes.py:213-216` + `services/transfer.py:2458-2463` |
+| F-3 | 跨目录去重只扫顶层，而 `normalize.py:738` 已把文件整理进 `Season N/` → 对 Season 布局完全失效，跨分类重复剧 | `services/guards.py:141-147`（调用点 `transfer.py:2090/2388`、`transfer_backends.py:293/559`） |
+| F-4 | CD2/迅雷/阿里复制路径 `ex_keys` 永不更新 → D2「同集多画质」修复只覆盖 123 原生路径 | `services/transfer.py:2105-2126`、`services/transfer_backends.py:294/319/552/560/648`（对照已修的 `transfer.py:2424-2431`） |
+| F-5 | `substat` 本地 strm 目录未用 `categories.rel()` → 三类电影分类 `strm_ok` 恒 False，每轮重复触发补 strm | `services/substat.py:90-92`、`:159-161` vs `core/categories.py:98-103`、`services/strm.py:56-58` |
+| F-6 | qbt 分支丢弃 `show_dir/season/episode/name_map/pack` → 平行目录防护与规范化失效（`QBT_VPS_ENABLED` 默认 `"0"`） | `services/magnet_download.py:235` + `services/qbt_vps.py:407`、`:452-461` |
+| F-7 | `reorganize_show` apply 模式用宽松列举判定源/目标目录 → 列举不全时可能把源目录 rename 成已存在的名字 | `services/normalize.py:629/654-666/670`（严格版在 `:428-443`） |
+| F-8 | `strm._strm_dir_for` 无年份名的前缀兜底依赖 `os.listdir` 顺序 → 可能把任务推给错误目录并误判成功 | `services/strm.py:83-88`、`:157-163`、`:186-189` |
+
+## 3. P2（92 条，明细见各维度文件）
+
+分布：R3-A 9（`notify` TG 分支不看响应体、push 判定 fail-open、队列满静默丢弃/worker 异常退出后永久停摆、`log._FileLock._degraded` 每行刷 stderr、未知日志级别回退 debug、`_KEEP=0` 仍留 `.1`、`sub.fail.<id|name|?>` 共用 key 互相抑制、`alert._prune` 淘汰冷却期 key、`cmd_py` 落地文件不清理）；R3-B 13（基址无主机校验致盲 SSRF + CD2 令牌外泄、`feiniu.py:96-100` 未 pop `path`、告警正文进 world-readable 日志、审计导入信任客户端 id、令牌限速只覆盖 `/__auth`、`AI_SUGGEST_CSV` 任意落盘、`categories.rel()` 对未知分类原样返回、`btnull._is_private_host` 覆盖不全、迅雷 cookie 文件 0666、`SUBHUB_TRUSTED_PROXIES=*` 伪造回环、未认证出网无 IP 限速、低危回显）；R3-C 20；R3-D 8（`build_clean.py --check` 泄露断言恒为空 [已核实]、产物仍带 `conftest.py`/`pytest.ini`/`run_tests.sh`/`.pan123_device.json`、`chown -R root:root`+`chmod` 破坏 APPDEST ACL（实测 `user:subhub:rwx #effective:r-x`）、`config/privilege` 声明 subhub 但实际 root 运行、`strm_selfheal` 完成判定 `total>500` 永远超时、本机 `tools/` 只剩 3 脚本且目录 `d--------- root`、`py:` 通道默认禁用但 README 仍写用它启动、CI 不跑 `build_clean.py --check` 与 `node --check`）；R3-E 29；R3-F 15。
+
+## 4. 与前两轮的交叉核对
+
+- **前两轮引入的回归（本轮新发现）**：P0-4 `cleanup_orphan_runs` 周期化（`4eedf3a`）；B-4 `NOTIFY_PUSH_URL` 明文回显（`e46329b` 推送通道）；P0-1 部署残留凭据（`deploy_subhub.sh` 的 EXC 排除 + 无 `--delete`）。
+- **前两轮判「误报」但本轮推翻**：`normalize.py:204` 的 `X if X is not None else folder_season` 在**子目录**场景（`Season 2/Extras/` 无季标记文件）确为缺陷（R3-F P2-1）。
+- **前两轮遗留未修**：E-2（旧 P1-05）、E-3（旧 P1-08）、E-1 之外的 `subs.js:451-456`（旧 P2-09）、`tasks.js` 名称反查订阅（旧 P2-20）、`media.js:32-59` 库选择重置（旧 P2-24）、`organize.js` 轮询复用 timer（旧 P2-26）。
+- **确认误报**：`nav button` 与 `#mobileNav` 功能等价（R3-E 旧 P2-03①）；「多关键词只取首个」不成立（`keyword` 是 TEXT，`api/subs.py:638` 恒为字符串）；`openDrawer` 每次新建 mask，不存在跨抽屉监听泄漏。
+- **本轮复核通过（无问题）**：`errtext.safe_err` 无 ReDoS；`tools/` 无明文凭据（`ingest.py:24-25` 已改 `os.environ.get` + `_need_creds()`）；`accesstoken._write` 原子写 0600；`db.backup` 走 sqlite3 backup API + `integrity_check`；`bump_fail_count` 原子自增；`state._persist_dir()` 与 `log.py` 同口径；`reap.py` 数值校验完整、`/api/reap/apply` 需 `confirm=true`；全仓无 `eval/exec/pickle`、无 `shell=True`、无 `verify=False`；前端转义与代次/in-flight 主链路覆盖完整。
+
+## 5. 建议修复顺序
+
+**第一梯队（live 立即风险，1–2 小时内可完成）**
+1. P0-2 live 收敛鉴权：`SUBHUB_BIND=127.0.0.1` 或 `SUBHUB_REQUIRE_AUTH=1`（需确认是否有 LAN 客户端依赖），并把 `SUBHUB_TRUST_LAN_WRITES` 降到 0。
+2. P0-1 清理 APPDEST 残留凭据 + `chmod 600`，**轮换已泄露的令牌与各网盘凭据**（令牌已确认等于 live 正在用的那个）。
+3. P0-3 `migrate.py:1691-1714` 补 realpath 前缀守卫（同 `cmd_rm_local:926-930`），`reap.py` 对 `deploy:` 前缀做白名单；一并修 A-2/A-4（`cmd_strm_prune`/`cmd_spool_copy` 的路径校验）。
+4. P0-4 给 `cleanup_orphan_runs` 加「ts 晚于本进程启动则跳过」守卫，或给所有 `add_job` 调用点补 `owner=`。
+
+**第二梯队（数据正确性，会持续造成重复转存/漏补）**
+5. F-3 跨目录去重递归 Season + F-4 `ex_keys` 更新（对称性缺口，直接对应「不重复转存」目标）。
+6. F-1 磁力整季包非 SxxExx 兜底、F-2 列举异常不再吞成 0 集、F-5 `substat` 用 `categories.rel()`。
+7. C-1/C-2 超时释放锁与孤儿覆盖（并发双跑 / 吞取消）。
+
+**第三梯队（可运维性与体验）**
+8. A-5/A-6 告警真实送达与冷却记账顺序；B-4 掩码表覆盖 URL 型键。
+9. D-4 停服后备份或 `sqlite3 .backup`；D-1/D-2 `cmd/main` 定义顺序与假成功；D-7 cron 与部署窗口错开。
+10. E-1/E-4/E-5 前端三处小改（错误面板、撤销误创订阅、body 超时）。
+11. B-1 `_ENV_CHECKS` 补 `*_SSH_USER`/`*_SSH_KEY`/`*_SSH_PORT`；B-3 空 ip 不再判本机。
+
+**第四梯队**：其余 P2 按维度文件逐条排期；`build_clean.py --check` 泄露断言需重写（P2-D）。
+
+## 6. 说明
+
+- 本轮未修改任何项目文件，未运行 pytest，未部署 live；live 仍为 pid 4163566（第二次上线后的状态）。
+- 各维度报告中的行号基于 HEAD `8ba1cb5`；修复前请按「并发修改后复核范围」经验重新确认行号。
+
+## 7. 修复状态
+
+### 7.1 第一梯队（live 立即风险）
+
+| # | 状态 | 说明 |
+|---|---|---|
+| P0-3 + A-2 + A-4 | ✅ 已修（代码，commit `ab7b2a6`） | `tools/migrate.py` 新增 `_guard_under_strm` / `_guard_deploy_path`（拒 NUL/`..`，白名单根 `/vol2/@team/Downloads`、`/vol3/1000/code/movies`、`/tmp`、realpath(STRM)），应用于 cmd_pathfix/cmd_strm_prune/cmd_strm_fill/cmd_spool_copy/cmd_spool_ls；`app/api/reap.py` 新增 `_DEPLOY_SUBCMDS` + `_deploy_path_allowed`，`_root_allowed` 对 `deploy:` 走子命令白名单。回归测试 `app/tests/test_r3_p0_3_deploy_guard.py`（9 项）。 |
+| P0-4 | ✅ 已修（代码，commit `ab7b2a6`） | `app/core/db.py` 新增 `_BOOT_TS`；`cleanup_orphan_runs()` 对 `ts >= _BOOT_TS - 60` 的 running job 跳过，避免清理本进程刚创建的任务。 |
+| P0-2 | ✅ 已修（live 运维，2026-12-12 02:20） | live `/vol1/@appdata/subhub/.env` 设 `SUBHUB_REQUIRE_AUTH=1`、`SUBHUB_TRUST_LAN_WRITES=0`（保留 `SUBHUB_BIND=0.0.0.0` 以不破坏可能的 LAN 客户端；无 token 的 GET /api/settings 等管理面已返回 403）。验证：回环 health/overview/settings=200；LAN `192.168.1.170` 无 token `/api/settings`=403、`/api/reap/deploy:...`=403；带正确 X-SubHub-Token=200。变更前备份 `subhub-backup/predeploy-20261212-021935/`。**注**：日志不记录客户端 IP，无法确认是否存在 LAN 依赖，故未改 BIND 为 127.0.0.1（后续如确认无 LAN 可再收紧）。 |
+| P0-1 | ✅ 物理暴露面已收敛（live 运维）；⏳ 凭据值轮换待账号操作 | 已删除 APPDEST `/vol1/@appcenter/subhub` 全部残留（`.env`/`access_token.txt`/`aliyun_token.json`/`.pan123_token.json`/`pan123_token.json`/`jiaofu_cookies.json`/陈旧 `subhub.db*`/`.pan123_device.json`），目录 chmod 750；删除更严重的 `/vol1/@appcenter/subhub-recovered/`（775 root:root、30 项凭据与活跃完全相同、access_token/aliyun_token dunia 可读）与 `/vol1/@appdata/subhub-recovered/`（已归档 600 tgz 后 rm）；备份目录 `/vol1/@appdata/subhub-backup` chmod 700、内部 `.env`/token/json/归档全部 chmod 600。**已轮换访问令牌**：删除 APPDATA `access_token.txt` 触发 `secrets.token_hex(16)` 重新生成，旧 `ba28640c…`（及更早 `905b3fdd…`）作废。**待账号持有人到各站点重置的凭据值**：`CD2_TOKEN`、`CLOUDSaver_PASS`、`SMARTSTRM_PASS`、`ALIYUN_REFRESH_TOKEN`（每次刷新自动轮换，可主动触发一次）、`JIAOFU_PASS`、`TMDB_API_KEY`、`QBT_VPS_QBT_PASS`、`ARIA2_VPS_SSH_KEY`、`ARIA2_VPS_CD2_TOKEN`。 |
+
+### 7.2 后续梯队
+
+待办：第二梯队（F-1…F-5、C-1/C-2）、第三梯队（A-5/A-6/B-4/D-1/D-2/D-4/D-7/E-1/E-4/E-5/B-1/B-3）、第四梯队（其余 P2）。逐批修复后在此追加。
