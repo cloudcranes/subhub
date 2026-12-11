@@ -1,0 +1,131 @@
+"""Phase B：cd2 protobuf 解码与鉴权回退的健壮性回归。
+
+对应 D3 的 P2 真 bug：
+- `_read_vi` 越界抛 IndexError、varint 长度无上限；
+- `dec` 对 wire 3/4 与未知 wire 静默 break，调用方把半份字段当完整消息；
+- `grpc_web` 的 sqlite 令牌回退用递归实现，可无限递归。
+"""
+import struct
+
+import pytest
+
+from integrations import cd2
+
+
+# ---------------- varint 边界 ----------------
+
+def test_read_vi_truncated_does_not_raise():
+    assert cd2._read_vi(b"\x80", 0) == (0, 1)
+    assert cd2._read_vi(b"", 0) == (0, 0)
+
+
+def test_read_vi_rejects_overlong_varint():
+    data = b"\x80" * 20 + b"\x01"
+    n, i = cd2._read_vi(data, 0)
+    assert n == 0
+    assert i == len(data)
+
+
+def test_read_vi_normal():
+    assert cd2._read_vi(b"\x7f", 0) == (127, 1)
+    assert cd2._read_vi(b"\xac\x02", 0) == (300, 2)
+
+
+# ---------------- dec 损坏哨兵 ----------------
+
+def test_dec_marks_group_wire_type():
+    # field 1, wire 3
+    out = cd2.dec(bytes([(1 << 3) | 3]))
+    assert out and out[-1][0] == 0
+    assert cd2.decode_ok(bytes([(1 << 3) | 3])) is False
+
+
+def test_dec_marks_unknown_wire_type():
+    out = cd2.dec(bytes([(2 << 3) | 6]))
+    assert out[-1][0] == 0
+    assert cd2.decode_ok(bytes([(2 << 3) | 6])) is False
+
+
+def test_dec_truncated_length_prefixed_field_is_not_ok():
+    # field 2, wire 2, length=10 但只有 2 字节
+    data = bytes([(2 << 3) | 2, 10, 0x41, 0x42])
+    cd2.dec(data)  # 不抛
+    # 数据被截断：解析出的 payload 短于声明长度，必须被判为不完整
+    assert cd2.decode_ok(data) is False
+
+
+def test_dec_clean_message_is_ok():
+    msg = cd2.enc_str(1, "hello") + cd2.enc_int(2, 7)
+    assert cd2.decode_ok(msg) is True
+    fields = cd2._msg_fields(msg)
+    assert cd2._s(fields, 1) == "hello"
+    assert cd2._i(fields, 2) == 7
+
+
+def test_msg_fields_drops_sentinel():
+    fields = cd2._msg_fields(bytes([(1 << 3) | 6]))
+    assert fields == {}
+
+
+# ---------------- grpc_web 回退只做一次 ----------------
+
+def _resp(payload=b"", status="0", message=None):
+    class _R(object):
+        headers = {"grpc-status": status, "grpc-message": message or ""}
+
+        def read(self):
+            return b"\x00" + struct.pack(">I", len(payload)) + payload
+
+    return _R()
+
+
+def test_grpc_web_does_not_recurse_when_both_tokens_invalid(monkeypatch):
+    monkeypatch.setattr(cd2, "TOKEN", "bad-token")
+    monkeypatch.setattr(cd2, "_sqlite_token", lambda: "also-bad")
+
+    calls = []
+
+    def fake_urlopen(req, timeout=None, context=None):
+        calls.append(req.headers.get("Authorization"))
+        raise cd2.urllib.error.HTTPError(
+            req.full_url, 401, "Unauthorized",
+            {"grpc-status": "16", "grpc-message": "Invalid%20auth%20token"}, None)
+
+    monkeypatch.setattr(cd2.urllib.request, "urlopen", fake_urlopen)
+    r = cd2.grpc_web("GetSystemInfo")
+    assert r["status"] == "16"
+    assert len(calls) == 2  # 原始 + 一次回退，不再递归
+
+
+def test_grpc_web_fallback_succeeds_once(monkeypatch):
+    monkeypatch.setattr(cd2, "TOKEN", "bad-token")
+    monkeypatch.setattr(cd2, "_sqlite_token", lambda: "good-token")
+
+    def fake_urlopen(req, timeout=None, context=None):
+        if req.headers.get("Authorization") == "Bearer good-token":
+            return _resp(cd2.enc_str(1, "ok"), status="0")
+        raise cd2.urllib.error.HTTPError(
+            req.full_url, 401, "Unauthorized",
+            {"grpc-status": "16", "grpc-message": "Invalid%20auth%20token"}, None)
+
+    monkeypatch.setattr(cd2.urllib.request, "urlopen", fake_urlopen)
+    r = cd2.grpc_web("GetSystemInfo")
+    assert r["status"] == "0"
+    assert cd2.decode_ok(r["data"][0]) is True
+
+
+def test_grpc_web_no_fallback_when_token_explicit(monkeypatch):
+    monkeypatch.setattr(cd2, "TOKEN", "cfg-token")
+    monkeypatch.setattr(cd2, "_sqlite_token", lambda: "sqlite-token")
+    calls = []
+
+    def fake_urlopen(req, timeout=None, context=None):
+        calls.append(req.headers.get("Authorization"))
+        raise cd2.urllib.error.HTTPError(
+            req.full_url, 401, "Unauthorized",
+            {"grpc-status": "16", "grpc-message": "Invalid%20auth%20token"}, None)
+
+    monkeypatch.setattr(cd2.urllib.request, "urlopen", fake_urlopen)
+    r = cd2.grpc_web("GetSystemInfo", token="caller-token")
+    assert r["status"] == "16"
+    assert calls == ["Bearer caller-token"]

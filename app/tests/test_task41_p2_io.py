@@ -131,7 +131,9 @@ def test_new_slot_random_suffix(monkeypatch):
     from services import cd2x
     monkeypatch.setattr(cd2x, "ensure_root", lambda: cd2x.XL_ROOT)
     created = []
-    monkeypatch.setattr(cd2x.cd2, "create_folder", lambda parent, name: created.append(name))
+    # D3-P2：new_slot 现在校验 create_folder 的返回，桩要给出成功结果。
+    monkeypatch.setattr(cd2x.cd2, "create_folder",
+                        lambda parent, name: created.append(name) or {"status": "0", "success": True})
     s1 = cd2x.new_slot()
     s2 = cd2x.new_slot()
     assert s1.startswith(cd2x.XL_ROOT + "/") and "_" in s1.rsplit("/", 1)[-1]

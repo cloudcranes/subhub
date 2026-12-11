@@ -133,8 +133,9 @@ def test_clean_root_skips_round_when_queue_truncated(monkeypatch):
     purged = []
     monkeypatch.setattr(cd2x, "ensure_root", lambda: cd2x.XL_ROOT)
     monkeypatch.setattr(cd2x, "upload_tasks", lambda **kw: ([], True))
-    monkeypatch.setattr(cd2x, "_dirs",
-                        lambda p: [{"name": "1000_aa", "fullPath": cd2x.XL_ROOT + "/1000_aa"}])
+    monkeypatch.setattr(cd2x, "_entries",
+                        lambda p: [{"name": "1000_aa", "isDirectory": True,
+                                    "fullPath": cd2x.XL_ROOT + "/1000_aa"}])
     monkeypatch.setattr(cd2x, "purge_temp", lambda p: purged.append(p))
     cd2x.clean_root()
     assert purged == []
@@ -144,8 +145,9 @@ def test_clean_root_purges_expired_when_queue_complete(monkeypatch):
     purged = []
     monkeypatch.setattr(cd2x, "ensure_root", lambda: cd2x.XL_ROOT)
     monkeypatch.setattr(cd2x, "upload_tasks", lambda **kw: ([], False))
-    monkeypatch.setattr(cd2x, "_dirs",
-                        lambda p: [{"name": "1000_aa", "fullPath": cd2x.XL_ROOT + "/1000_aa"}])
+    monkeypatch.setattr(cd2x, "_entries",
+                        lambda p: [{"name": "1000_aa", "isDirectory": True,
+                                    "fullPath": cd2x.XL_ROOT + "/1000_aa"}])
     monkeypatch.setattr(cd2x, "purge_temp", lambda p: purged.append(p))
     cd2x.clean_root()
     assert purged == [cd2x.XL_ROOT + "/1000_aa"]
@@ -306,3 +308,55 @@ def test_preview_share_clean_when_no_truncation(monkeypatch):
     r = pan123.preview_share("k")
     assert r["success"] is True
     assert r["truncated"] is False
+
+
+# ---------------- D3-P2：cd2x 失败不得静默变成「空/超时」 ----------------
+
+def test_entries_returns_none_on_list_failure(monkeypatch):
+    monkeypatch.setattr(cd2x.cd2, "list_dir",
+                        lambda p, force=False: {"status": "16", "files": [], "errmsg": "Invalid auth token"})
+    assert cd2x._entries("/x") is None
+
+
+def test_entries_returns_none_on_exception(monkeypatch):
+    def boom(p, force=False):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(cd2x.cd2, "list_dir", boom)
+    assert cd2x._entries("/x") is None
+
+
+def test_entries_returns_list_on_success(monkeypatch):
+    monkeypatch.setattr(cd2x.cd2, "list_dir",
+                        lambda p, force=False: {"status": "0",
+                                                "files": [{"name": "a", "isDirectory": False}]})
+    assert [x["name"] for x in cd2x._entries("/x")] == ["a"]
+
+
+def test_new_slot_raises_when_create_folder_fails(monkeypatch):
+    monkeypatch.setattr(cd2x, "ensure_root", lambda: cd2x.XL_ROOT)
+    monkeypatch.setattr(cd2x.cd2, "create_folder",
+                        lambda parent, name: {"status": "16", "success": False,
+                                              "errmsg": "Invalid auth token"})
+    with pytest.raises(RuntimeError) as ei:
+        cd2x.new_slot()
+    assert "暂存槽" in str(ei.value)
+
+
+def test_stage_reports_cd2_outage_instead_of_timeout(monkeypatch):
+    monkeypatch.setattr(cd2x, "new_slot", lambda: cd2x.XL_ROOT + "/1000_aa")
+    monkeypatch.setattr(cd2x, "_entries", lambda p: None)
+    r = cd2x.stage("https://pan.xunlei.com/s/x")
+    assert r["ok"] is False
+    assert "CD2" in r["msg"]
+
+
+def test_clean_root_skips_when_root_listing_fails(monkeypatch, capsys):
+    monkeypatch.setattr(cd2x, "ensure_root", lambda: cd2x.XL_ROOT)
+    monkeypatch.setattr(cd2x, "upload_tasks", lambda **kw: ([], False))
+    monkeypatch.setattr(cd2x, "_entries", lambda p: None)
+    purged = []
+    monkeypatch.setattr(cd2x, "purge_temp", lambda p: purged.append(p))
+    cd2x.clean_root()
+    assert purged == []
+    assert "列举暂存根目录失败" in capsys.readouterr().out

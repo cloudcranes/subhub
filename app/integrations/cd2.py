@@ -59,13 +59,25 @@ def enc_int(field, v):
 
 # ---------- protobuf 解码 ----------
 def _read_vi(data, i):
+    """读一个 varint。
+
+    D3-P2：旧实现直接 ``data[i]``，截断的响应（gRPC-web 分帧不完整、被 WAF 截断）
+    会抛 IndexError 冒到调用方，把「响应损坏」变成未捕获异常；varint 长度也没有
+    上限，恶意/损坏数据能让 shift 一路涨到天文数字并长时间空转。这里改成：
+    越界返回 (0, len(data))（等价「到此为止」），超长 varint 直接判损坏。
+    """
     n = 0; shift = 0
+    ln = len(data)
     while True:
+        if i >= ln:
+            return 0, ln
         b = data[i]; i += 1
         n |= (b & 0x7F) << shift
         if not (b & 0x80):
             break
         shift += 7
+        if shift > 63:  # protobuf varint 最多 10 字节
+            return 0, ln
     return n, i
 
 def dec(data):
@@ -77,21 +89,51 @@ def dec(data):
         if wire == 0:
             v, i = _read_vi(data, i); out.append((field, 0, v))
         elif wire == 2:
-            ln, i = _read_vi(data, i); out.append((field, 2, data[i:i + ln])); i += ln
+            ln, i = _read_vi(data, i)
+            payload = data[i:i + ln]
+            if len(payload) < ln:
+                # 声明的长度比实际数据长：消息被截断，必须标记损坏而不是给出短 payload。
+                out.append((0, 2, "truncated length-delimited field"))
+                break
+            out.append((field, 2, payload)); i += ln
         elif wire == 1:
             out.append((field, 1, data[i:i + 8])); i += 8
         elif wire == 5:
             out.append((field, 5, data[i:i + 4])); i += 4
+        elif wire == 3:
+            # D3-P2：wire 3/4 是已废弃的 group 语法。旧实现和未知 wire 一起静默 break，
+            # 解析会在中途无标记停下，调用方拿到「前半段字段」当成完整消息（例如只看到
+            # 第一页文件）。现在显式标记损坏，让上层走失败分支而不是半份数据。
+            out.append((0, 3, "unsupported group wire type"))
+            break
+        elif wire == 4:
+            out.append((0, 4, "unexpected end-group wire type"))
+            break
         else:
+            out.append((0, wire, "unknown wire type"))
             break
     return out
 
 def _msg_fields(data):
-    """同字段号合并为 dict{field:[values]}。"""
+    """同字段号合并为 dict{field:[values]}。
+
+    field=0 是 dec() 的「数据损坏」哨兵（未知/不支持的 wire type），不能当成正常字段
+    混进结果，否则调用方会把半份解析结果当完整消息。
+    """
     d = {}
     for f, w, v in dec(data):
+        if f == 0:
+            continue
         d.setdefault(f, []).append(v)
     return d
+
+
+def decode_ok(data):
+    """dec(data) 是否完整解出（没有被截断/未知 wire type 打断）。"""
+    try:
+        return not any(f == 0 for f, _w, _v in dec(data))
+    except Exception:
+        return False
 
 def _s(fields, fno, default=""):
     v = fields.get(fno)
@@ -145,7 +187,7 @@ def _tls_context():
     return ctx
 
 
-def grpc_web(method, msg_bytes=b"", token=None, timeout=30, stream=False):
+def grpc_web(method, msg_bytes=b"", token=None, timeout=30, stream=False, _fallback=False):
     # 优先使用配置的 API Key（CD2_TOKEN），未配置时回退到 sqlite 管理令牌
     tok = token if token is not None else (TOKEN or _sqlite_token())
     body = b"\x00" + struct.pack(">I", len(msg_bytes)) + msg_bytes
@@ -181,11 +223,19 @@ def grpc_web(method, msg_bytes=b"", token=None, timeout=30, stream=False):
             status = line.split(":", 1)[1].strip()
         if line.lower().startswith("grpc-message:"):
             errmsg = line.split(":", 1)[1].strip()
-    # API Key 失效时自动回退到本机 sqlite 管理令牌重试一次
-    if token is None and TOKEN and _auth_failed(status, errmsg):
+    # D3-P2：API Key 失效时回退到本机 sqlite 管理令牌，但只回退一次。
+    # 旧实现用 token=None 递归重试，若 sqlite 里那个令牌同样失效，递归条件
+    # （token is None and TOKEN）依旧成立，只是 `alt == TOKEN` 恰好挡住——一旦
+    # CD2_TOKEN 与 sqlite 令牌都不对，或 sqlite 每次读回同一个坏值，就会无限递归
+    # 直到 RecursionError。这里用显式 `_fallback` 标记做一次性回退，并且回退也失败时
+    # 明确返回鉴权失败（fail-closed），不让调用方把空数据当成功。
+    if token is None and not _fallback and TOKEN and _auth_failed(status, errmsg):
         alt = _sqlite_token()
         if alt and alt != TOKEN:
-            return grpc_web(method, msg_bytes, token=alt, timeout=timeout, stream=stream)
+            r = grpc_web(method, msg_bytes, token=alt, timeout=timeout,
+                         stream=stream, _fallback=True)
+            if not _auth_failed(r.get("status"), r.get("errmsg")):
+                return r
     return {"status": status, "data": datas, "raw_frames": len(frames),
             "errmsg": urllib.parse.unquote(errmsg) if errmsg else None}
 

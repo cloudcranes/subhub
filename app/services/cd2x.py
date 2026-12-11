@@ -22,8 +22,17 @@ def _dirs(path):
 
 
 def _entries(path):
-    """A-07：返回目录下全部条目（含文件），用于正确检测新增内容。"""
-    r = cd2.list_dir(path, force=True)
+    """A-07：返回目录下全部条目（含文件），用于正确检测新增内容。
+
+    D3-P2：列举失败时返回 None 而不是 []——`[]` 会被上层当成「目录是空的」，
+    进而把失败当成正常结果（秒存判超时、clean_root 误判无活动上传、暂存判空）。
+    """
+    try:
+        r = cd2.list_dir(path, force=True) or {}
+    except Exception:
+        return None
+    if str(r.get("status") or "") not in ("", "0"):
+        return None
     return list(r.get("files") or [])
 
 
@@ -105,7 +114,12 @@ def clean_root():
         # 也不能把正在中转的槽永久删除（下次 TTL 到期再清）。
         print("[cd2x] clean_root 跳过：CD2 上传队列翻页未取全", flush=True)
         return
-    for f in _dirs(XL_ROOT):
+    _slots = _entries(XL_ROOT)
+    if _slots is None:
+        # D3-P2：列举失败时不能当成「没有槽」而静默跳过，也不能拿空列表继续跑。
+        print("[cd2x] clean_root 跳过：列举暂存根目录失败（CD2 不可用）", flush=True)
+        return
+    for f in [x for x in _slots if x.get("isDirectory")]:
         name = f.get("name") or ""
         full = f.get("fullPath") or (XL_ROOT + "/" + name)
         # 槽名形如 <毫秒时间戳> 或 <毫秒时间戳>_<随机hex>
@@ -157,24 +171,40 @@ def search(keyword, limit=8):
 
 
 def new_slot():
-    """创建独立暂存槽，返回槽路径。A-20：毫秒时间戳 + 随机后缀，避免并发毫秒撞名。"""
+    """创建独立暂存槽，返回槽路径。A-20：毫秒时间戳 + 随机后缀，避免并发毫秒撞名。
+
+    D3-P2：旧实现丢弃 create_folder 的返回值，CD2 拒绝建目录（鉴权失效、磁盘满、
+    同名冲突）时照样返回一个不存在的槽，后续 add_shared_link 落到别处或直接失败，
+    排查时完全看不到「建槽就失败了」。现在失败直接抛，由调用方按错误处理。
+    """
     ensure_root()
     suffix = uuid.uuid4().hex[:8]
     slot = XL_ROOT + "/" + str(int(time.time() * 1000)) + "_" + suffix
-    cd2.create_folder(XL_ROOT, slot.rsplit("/", 1)[-1])
+    leaf = slot.rsplit("/", 1)[-1]
+    r = cd2.create_folder(XL_ROOT, leaf) or {}
+    ok = bool(r.get("success")) or str(r.get("status") or "") == "0"
+    if not ok:
+        raise RuntimeError("创建 CD2 暂存槽失败：%s" % (r.get("errmsg") or r.get("status") or "unknown"))
     return slot
 
 
 def stage(url, pwd="", slot=None):
     """把迅雷分享秒存到暂存目录，返回实际目录 path/name。"""
     slot = slot or new_slot()
-    before = {f.get("name") for f in _entries(slot)}
+    _b0 = _entries(slot)
+    if _b0 is None:
+        return {"ok": False, "msg": "暂存槽列举失败（CD2 不可用），无法判断秒存结果", "slot": slot}
+    before = {f.get("name") for f in _b0}
     r = cd2.add_shared_link(url, pwd or "", slot)
     if not r.get("ok"):
         return {"ok": False, "msg": "迅雷秒存失败：" + str(r.get("errmsg") or r.get("status"))}
     for _ in range(40):
         time.sleep(1)
         now = _entries(slot)
+        if now is None:
+            # D3-P2：列举失败不能当成「还没有新条目」，否则 40 秒空等后报「超时」，
+            # 掩盖真正的 CD2 故障（鉴权/网络）。这里立刻失败并给出原因。
+            return {"ok": False, "msg": "迅雷秒存后列举暂存槽失败（CD2 不可用）", "slot": slot}
         new = [f for f in now if f.get("name") not in before]
         if new:
             # 优先取目录（剧集/文件夹），其次取文件
