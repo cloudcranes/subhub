@@ -63,3 +63,14 @@ def test_fp213_success_cached(monkeypatch):
     r2 = magnet_search.search("fp213-ok-unique", limit=10, sources=["a"])
     assert r2.get("cached") is True
     assert calls["n"] == 1
+
+
+def test_bp29_is_private_host_covers_reserved_and_mapped():
+    """B-P2-9：_is_private_host 覆盖 reserved 段与 IPv4-mapped IPv6。"""
+    from integrations import btnull
+    for h in ("127.0.0.1", "::1", "0.0.0.0", "::", "::ffff:127.0.0.1",
+              "::ffff:10.0.0.1", "10.1.2.3", "192.168.1.1", "169.254.1.1",
+              "240.0.0.1", "224.0.0.1"):
+        assert btnull._is_private_host(h) is True, h
+    for h in ("8.8.8.8", "1.1.1.1"):
+        assert btnull._is_private_host(h) is False, h

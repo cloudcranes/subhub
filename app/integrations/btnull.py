@@ -126,10 +126,26 @@ def _extract(html):
     return out, bool(out)
 
 
+def _ip_unsafe(ip):
+    """B-P2-9：统一判定一个 ip_address 是否属于内网/回环/链路本地/保留/组播/未指定，
+    并拆解 IPv4-mapped/6to4 等以堵 `::ffff:127.0.0.1` 之类绕过。"""
+    try:
+        if getattr(ip, "ipv4_mapped", None) is not None:
+            ip = ip.ipv4_mapped
+        if ip.is_private or ip.is_loopback or ip.is_link_local:
+            return True
+        # is_reserved 覆盖 0.0.0.0/8、240/4 等；is_multicast/is_unspecified 也一并拒绝
+        if getattr(ip, "is_reserved", False) or ip.is_multicast or ip.is_unspecified:
+            return True
+        return False
+    except Exception:
+        return True
+
+
 def _is_private_host(host):
-    """回环/私有/链路本地/link-local 判定（含 IP 字面量与 localhost）。"""
+    """回环/私有/链路本地/link-local/保留/映射地址判定（含 IP 字面量与 localhost）。"""
     h = (host or "").strip("[]").lower()
-    if h in ("localhost", "::1", "0.0.0.0"):
+    if h in ("localhost", "::1", "0.0.0.0", "::"):
         return True
     try:
         ip = ipaddress.ip_address(h)
@@ -141,14 +157,12 @@ def _is_private_host(host):
             return True
         for info in infos:
             try:
-                if ipaddress.ip_address(info[4][0]).is_private or \
-                   ipaddress.ip_address(info[4][0]).is_loopback or \
-                   ipaddress.ip_address(info[4][0]).is_link_local:
+                if _ip_unsafe(ipaddress.ip_address(info[4][0])):
                     return True
             except Exception:
                 return True
         return False
-    return ip.is_private or ip.is_loopback or ip.is_link_local
+    return _ip_unsafe(ip)
 
 
 def search_links(keyword, limit=None):

@@ -270,8 +270,21 @@ def _write_ai_csv(rows):
 
     cols = ["item_id", "category", "current_name", "query", "year", "used_ai",
             "confident", "gap", "cand_id", "cand_title", "cand_year", "score", "reasons"]
-    target = config.g("AI_SUGGEST_CSV", "") or os.path.abspath(
-        os.path.join(HERE, "..", "..", _AI_CSV_REL))
+    _default = os.path.abspath(os.path.join(HERE, "..", "..", _AI_CSV_REL))
+    target = config.g("AI_SUGGEST_CSV", "") or _default
+    # B-P2-7：AI_SUGGEST_CSV 是可在 .env 中设置的任意路径，必须限制在 DATA_DIR 下，
+    # 否则 post-auth 可借 open(p,"w")+makedirs 任意落盘。含 `..` 或越出 DATA_DIR 即回退默认。
+    try:
+        target = os.path.abspath(str(target))
+        _allowed_roots = (os.path.abspath(library_apply._DATA_DIR), _default)
+        _ok_path = any(
+            target == r or target.startswith(r + os.sep) for r in _allowed_roots
+        ) and ".." not in str(target).split(os.sep)
+        if not _ok_path:
+            log.warn("AI_SUGGEST_CSV 非法路径已回退默认", target)
+            target = _default
+    except Exception:
+        target = _default
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
     w.writeheader()

@@ -90,3 +90,23 @@ def test_item_and_manifest_routes(monkeypatch):
     monkeypatch.setattr(libapi.library_apply, "MANIFEST_DIR", "/nonexistent")
     ret, h = _call("/api/library/manifests")
     assert ret is True and h.obj["manifests"] == []
+
+
+def test_bp27_ai_suggest_csv_rejects_path_outside_data_dir(monkeypatch):
+    """B-P2-7：AI_SUGGEST_CSV 指向 DATA_DIR 之外的路径应回退默认，不得任意落盘。"""
+    from core import config as _cfg
+    from services import library_apply
+    # 指向越界路径
+    monkeypatch.setitem(_cfg.ENV, "AI_SUGGEST_CSV", "/etc/evil.csv")
+    # 不实际写盘：让 open 抛错走 fallback 分支，仅验证 target 被回退（不含 /etc）
+    written = []
+    import builtins
+    real_open = builtins.open
+    def _cap(p, *a, **k):
+        written.append(str(p))
+        raise IOError("denied")
+    monkeypatch.setattr(builtins, "open", _cap)
+    libapi._write_ai_csv([])
+    monkeypatch.setattr(builtins, "open", real_open)
+    # 所有尝试写入的路径都不得落在 /etc 下
+    assert all(not w.startswith("/etc/") for w in written), written
