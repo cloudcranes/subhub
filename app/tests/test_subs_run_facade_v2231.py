@@ -111,3 +111,25 @@ def test_h_transfer_stop_d28_cleanup_via_facade(monkeypatch):
     assert subs._h_transfer_stop(h, "/x", "POST", {}, {"job_id": 9}, None) is True
     assert seen == {"cancel": 9, "clear": 9}, seen
     assert h.obj["scope"] == "single" and h.obj["id"] == 9
+
+
+# D4-P2-6：batch/enable 与 batch/delete 的 ids 必须是数组，字符串不得被按字符迭代误操作。
+def test_batch_delete_rejects_non_list_ids():
+    from api import subs_run
+    h = _H()
+    assert subs_run._h_batch_delete(h, "/x", "POST", {}, {"ids": "12"}, None) is True
+    assert h.code == 400 and "数组" in h.obj.get("error", "")
+
+
+def test_batch_enable_rejects_non_list_ids():
+    from api import subs_run
+    h = _H()
+    assert subs_run._h_batch_enable(h, "/x", "POST", {}, {"ids": "12"}, None) is True
+    assert h.code == 400 and "数组" in h.obj.get("error", "")
+
+
+def test_batch_delete_missing_ids_rejected():
+    from api import subs_run
+    h = _H()
+    subs_run._h_batch_delete(h, "/x", "POST", {}, {}, None)
+    assert h.code == 400

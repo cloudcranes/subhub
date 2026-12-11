@@ -299,7 +299,11 @@ def _h_batch_run(h, path, method, q, body, mg):
 
 def _h_batch_enable(h, path, method, q, body, mg):
     import api.subs as _T
-    ids = body.get("ids") or []
+    ids = body.get("ids")
+    # D4-P2-6：ids 必须是列表，否则字符串会被按字符迭代误改（如 "12" → 改 id 1、2）。
+    if not isinstance(ids, list):
+        h._json(400, {"ok": False, "error": "ids 必须是数组"})
+        return True
     try:
         on = int(body.get("enabled", 1) or 0)
     except Exception:
@@ -317,7 +321,11 @@ def _h_batch_enable(h, path, method, q, body, mg):
 
 def _h_batch_delete(h, path, method, q, body, mg):
     import api.subs as _T
-    ids = body.get("ids") or []
+    ids = body.get("ids")
+    # D4-P2-6：ids 必须是列表，否则字符串会被按字符迭代误删（如 "12" → 删 id 1、2）。
+    if not isinstance(ids, list):
+        h._json(400, {"ok": False, "error": "ids 必须是数组"})
+        return True
     # 事务化批量删除（单事务，任一异常整体回滚）
     try:
         n = _T.db.delete_pan_subs(ids)
