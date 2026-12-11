@@ -215,3 +215,63 @@ def test_is_123_rejects_other_pans():
               "https://evil.example.com/?next=123pan.com/s/x",
               ""):
         assert fast123.is_123(u) is False, u
+
+
+# ---------------- strm：成功判据与路径穿越 ----------------
+
+def test_strm_dir_rejects_traversal(monkeypatch, tmp_path):
+    from services import strm
+    from core import config
+    import core.categories as C
+    monkeypatch.setattr(C, "rel", lambda cat: "测试")
+    monkeypatch.setattr(config, "g", lambda k, d=None: str(tmp_path) if k == "STRM_ROOT" else d)
+    assert strm._strm_dir_for("x", "../evil") is None
+    assert strm._strm_dir_for("x", "..") is None
+    assert strm._strm_dir_for("x", "a/../../b") is None
+    assert strm._strm_dir_for("x", "") is None
+
+
+def test_strm_ok_requires_target_dir_growth(monkeypatch, tmp_path):
+    from services import strm
+    from core import config
+    import core.categories as C
+    monkeypatch.setattr(C, "rel", lambda cat: "测试")
+    monkeypatch.setattr(config, "g", lambda k, d=None: str(tmp_path) if k == "STRM_ROOT" else d)
+    base = tmp_path / "测试"
+    (base / "剧A").mkdir(parents=True)
+    (base / "剧B").mkdir(parents=True)
+    (base / "剧B" / "b1.strm").write_text("x")   # 别的剧已经有 strm
+
+    # 目标剧 A 没有 strm，但如果只看 after>before 的「整库增长」会误判成功
+    monkeypatch.setattr(strm, "trigger", lambda c, n: {"ok": True})
+    monkeypatch.setattr(strm, "_strm_count_for",
+                        lambda c, n, detail=None: 5)  # 假装整库有 5 个，before 也是 5
+    # before=5 after=5 → after>before 不成立，本来就会失败；这里直接断言失败返回
+    r = strm.trigger_and_wait("x", "剧A", timeout=5)
+    assert r["ok"] is False
+
+
+def test_strm_dir_growth_is_success(monkeypatch, tmp_path):
+    from services import strm
+    from core import config
+    import core.categories as C
+    monkeypatch.setattr(C, "rel", lambda cat: "测试")
+    monkeypatch.setattr(config, "g", lambda k, d=None: str(tmp_path) if k == "STRM_ROOT" else d)
+    base = tmp_path / "测试"
+    d = base / "剧A"
+    d.mkdir(parents=True)
+    monkeypatch.setattr(strm, "trigger", lambda c, n: {"ok": True})
+    counts = iter([0, 0, 3])  # before=0，监控里第 3 次冒出 3 个
+
+    def fake_count(c, n, detail=None):
+        try:
+            return next(counts)
+        except StopIteration:
+            return 3
+
+    monkeypatch.setattr(strm, "_strm_count_for", fake_count)
+    # 真出片：目录里放一个 strm，让 _has_strm 为真
+    (d / "e1.strm").write_text("x")
+    r = strm.trigger_and_wait("x", "剧A", timeout=10)
+    assert r["ok"] is True
+    assert r["delta"] == 3

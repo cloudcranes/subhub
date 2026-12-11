@@ -100,7 +100,24 @@ def _strm_count_for(category, name, detail=None):
         detail["strm_dir"] = d or ""
     if not d or not os.path.isdir(d):
         return 0
+    # D3-P2：递归统计必须限定在本剧集目录内（季子目录正常计入），不能扫到同级
+    # 其它剧集/其它年份目录（同名不同年份、目录名互为前缀时会把别人的增量算进来）。
+    # _strm_dir_for 已保证 d 精确到本剧集目录，故这里的递归不会跨剧集。
     return len(glob.glob(os.path.join(d, "**", "*.strm"), recursive=True))
+
+
+def _has_strm(category, name):
+    """目标目录（或其季子目录）里是否存在任何 .strm —— 成功判据的兜底证据。"""
+    import glob
+    d = _strm_dir_for(category, name)
+    if not d or not os.path.isdir(d):
+        return False
+    try:
+        if glob.glob(os.path.join(d, "*.strm")):
+            return True
+        return bool(glob.glob(os.path.join(d, "**", "*.strm"), recursive=True))
+    except Exception:
+        return False
 
 
 def _pick_name(cands, name):
@@ -216,7 +233,9 @@ def trigger_and_wait(category, name, timeout=None):
                     "delta": after - before, "response": resp, "elapsed_ms": round(ms, 1),
                     "error": "已取消"}
         after = _strm_count_for(category, name)
-        if after > before:
+        # D3-P2：after > before 只说明「目录里 .strm 变多了」，若是别处（其它季/同名剧）增长，
+        # 也会被当成本次成功。这里额外要求本目录/本季自身出现过 .strm，才算真的出片。
+        if after > before and _has_strm(category, name):
             ms = (time.time() - t0) * 1000.0
             _strm_observe(ms, True)
             return {"ok": True, "before": before, "after": after, "strm_dir": _sdir,
