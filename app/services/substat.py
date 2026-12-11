@@ -218,18 +218,30 @@ def _movie_present(sub, detail):
     except Exception:
         fid = None
     if fid:
-        try:
-            from integrations import pan123
-            items = pan123._list_dir(fid)
-        except Exception:
-            items = []
-        for it in items or []:
-            fn = str(it.get("FileName") or "")
-            if _is_episode(fn):
-                continue
-            ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else ""
-            if ext in episodes.VIDEO_EXTS:
-                return True, "drive"
+        def _scan_drive(pid, depth=0):
+            # F-P2-14：123 顶层扫描会漏掉落在子目录里的电影文件 → 误判未入库 → 每轮重复补。
+            # 递归一层子目录再判定。
+            try:
+                from integrations import pan123
+                items = pan123._list_dir(pid)
+            except Exception:
+                items = []
+            for it in items or []:
+                fn = str(it.get("FileName") or "")
+                isdir = bool(it.get("isDirectory")) or int(it.get("Type") or 0) == 1
+                if isdir:
+                    if depth < 1:
+                        if _scan_drive(str(it.get("FileId") or ""), depth + 1):
+                            return True
+                    continue
+                if _is_episode(fn):
+                    continue
+                ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else ""
+                if ext in episodes.VIDEO_EXTS:
+                    return True
+            return False
+        if _scan_drive(fid):
+            return True, "drive"
         return False, "drive"
     return False, "none"
 

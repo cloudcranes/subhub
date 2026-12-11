@@ -171,3 +171,30 @@ def test_settings_saves_http_base_and_masks_key(monkeypatch, tmp_path, fresh_db)
     settingsapi.handle(g, "/api/settings", "GET", {}, None)
     assert g.obj["TMDB_API_KEY"] == "***", "GET 必须掩码 API Key"
     assert g.obj["TMDB_API_BASE"] == "https://api.themoviedb.org/3"
+
+
+def test_fp210_aired_count_uses_max_episode_number(monkeypatch):
+    """F-P2-10：季内集号有空洞（E06 缺失、E01-05+E07-12 已播）时，
+    _aired_count 应返回已播集的 max(episode_number)=12，而非计数 11。"""
+    today = "2026-12-04"
+    eps = []
+    for n in list(range(1, 6)) + list(range(7, 13)):
+        eps.append({"episode_number": n, "air_date": "2020-01-01"})
+    # E06 为未播占位
+    eps.append({"episode_number": 6, "air_date": ""})
+    monkeypatch.setattr(tmdb, "_AIR", {})
+    monkeypatch.setattr(tmdb, "_get", lambda path, params: {"episodes": eps})
+    val = tmdb._aired_count(4242, 1, today)
+    assert val == 12
+
+
+def test_fp210_cap_unaired_no_extra_on_gap(monkeypatch):
+    """F-P2-10：空洞季 episode_count 应裁到 12（非 11），避免 E12 被判多集。"""
+    today = "2026-12-04"
+    eps = [{"episode_number": n, "air_date": "2020-01-01"}
+           for n in list(range(1, 6)) + list(range(7, 13))]
+    monkeypatch.setattr(tmdb, "_AIR", {})
+    monkeypatch.setattr(tmdb, "_get", lambda path, params: {"episodes": eps})
+    seasons = [{"season_number": 1, "episode_count": 20}]
+    out = tmdb._cap_unaired(seasons, 4242, today, status="Returning Series")
+    assert out[0]["episode_count"] == 12

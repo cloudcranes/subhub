@@ -490,14 +490,25 @@ def _aired_count(tv_id, season_number, today):
         _AIR[ck] = (None, time.time())
         return None
     aired = 0
+    max_ep = 0
     for e in eps:
         ad = str(e.get("air_date") or "").strip()[:10]
         # 空 air_date 多为 TMDB 尚未定档的占位集（如新一季批量入库但未排期），
         # 不计入已播；只有明确带播出日期且不晚于今天才算已播。
         if ad and ad <= today:
             aired += 1
-    _AIR[ck] = (aired, time.time())
-    return aired
+            try:
+                _en = int(e.get("episode_number") or 0)
+            except Exception:
+                _en = 0
+            if _en > max_ep:
+                max_ep = _en
+    # F-P2-10：应集数取下界应取「已播集的 max(episode_number)」而非已播计数，
+    # 否则季内有集号空洞（E06 缺失、E01-05+E07-E12 已播）时 aired=11 → 期望 1..11
+    # → E12 被误判「多集」。max_ep 有效时用它，否则退回计数。
+    _val = max_ep if max_ep > 0 else aired
+    _AIR[ck] = (_val, time.time())
+    return _val
 
 
 def _cap_unaired(seasons, tv_id, today, status=""):

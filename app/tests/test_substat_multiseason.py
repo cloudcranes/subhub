@@ -39,3 +39,28 @@ def test_library_scan_no_indexerror_on_chinese_season_no_digits(monkeypatch, tmp
     assert r["found"] is True
     # S01E02 正常解析进第 1 季
     assert 2 in r["seasons"].get(1, [])
+
+
+def test_fp214_movie_present_recurses_one_level(monkeypatch):
+    """F-P2-14：电影文件落在 123 剧目录的子目录里时，_movie_present 应递归一层识别为已入库。"""
+    from services import substat
+    import os as _os
+    # 本地 STRM 目录为空 → 走 123 兜底
+    monkeypatch.setattr(substat.os, "listdir", lambda p: [])
+    monkeypatch.setattr(substat.episodes, "resolve_show_dir_multi",
+                        lambda cat, names: ("FID_ROOT", "剧名"))
+    from integrations import pan123
+    calls = {}
+
+    def _list_dir(pid):
+        calls.setdefault(pid, 0)
+        calls[pid] += 1
+        if pid == "FID_ROOT":
+            return [{"FileName": "SubDir", "FileId": "FID_SUB", "Type": 1}]
+        if pid == "FID_SUB":
+            return [{"FileName": "电影 2020.mkv", "FileId": "F_FILE", "Type": 0}]
+        return []
+
+    monkeypatch.setattr(pan123, "_list_dir", _list_dir)
+    present, src = substat._movie_present({"name": "电影名", "keyword": "电影名", "category": "华语电影"}, {"title": "电影名"})
+    assert present is True and src == "drive"
