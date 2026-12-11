@@ -1,7 +1,16 @@
 #!/bin/bash
 # Called before uninstall: stop the service.
 APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/subhub}"
+PKGVAR="${TRIM_PKGVAR:-/vol1/@appdata/subhub}"
+mkdir -p "${PKGVAR}" 2>/dev/null
+# R4-D P1-12：停服失败必须中止卸载——进程还在跑时删文件会留下半残安装与孤儿进程。
 if [ -x "${APPDEST}/cmd/main" ]; then
-    "${APPDEST}/cmd/main" stop >/dev/null 2>&1 || true
+    if ! "${APPDEST}/cmd/main" stop >>"${PKGVAR}/install.log" 2>&1; then
+        echo "$(date '+%Y-%m-%d %H:%M:%S') - ERROR: 卸载前 cmd/main stop 失败，中止卸载" >>"${PKGVAR}/install.log" 2>/dev/null
+        echo "subhub: 停服失败，已中止卸载（避免在运行中删除文件）" >&2
+        exit 1
+    fi
+else
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - WARN: 找不到可执行的 ${APPDEST}/cmd/main，视为已停服" >>"${PKGVAR}/install.log" 2>/dev/null
 fi
 exit 0

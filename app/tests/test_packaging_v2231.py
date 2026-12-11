@@ -38,11 +38,14 @@ def _mk(p, data=b"x"):
 
 def _fake_tree(root):
     """构造一棵包含所有敏感项的假 fpk 树。"""
-    _mk(root / "manifest", b"appname = subhub\n")
+    # R4-D P2-14：版本号单一事实源 = app/core/version.py，manifest 与 index.html 的
+    # `var V=` 必须与之一致，否则 build_clean.check() 直接判失败（见 _check_version_consistency）。
+    _mk(root / "manifest", b"appname = subhub\nversion = 9.9.9\n")
     _mk(root / "cmd" / "install_callback", b"#!/bin/bash\n")
     _mk(root / "app" / "app.py", b"print(1)\n")
     _mk(root / "app" / ".env.example", b"PAN_XL=0\n")
-    _mk(root / "app" / "static" / "index.html", b"<html></html>")
+    _mk(root / "app" / "core" / "version.py", b'VERSION = "9.9.9"\n')
+    _mk(root / "app" / "static" / "index.html", b"<html><script>var V='9.9.9';</script></html>")
     # 必须排除的敏感/垃圾项
     _mk(root / "app" / ".env", b"SECRET=1\n")
     _mk(root / "app" / "pan123_token.json", b"{}")

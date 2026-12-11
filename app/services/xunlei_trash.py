@@ -25,7 +25,16 @@ def _read_app_version():
 
     HERE 为 app 目录，其父目录为 fpk；manifest 内形如 `version = 2.23.1`，
     index.html 内形如 `var V='2.23.1'`。两处都取不到时回退 "0.0.0"。
+
+    R4-D P2-14：优先取 `core.version.VERSION`（唯一事实源，部署后一定存在）；
+    manifest 在部署目录里不存在、index.html 只是静态副本，保留作兜底。
     """
+    try:
+        from core.version import VERSION as _v
+        if _v:
+            return str(_v)
+    except Exception:
+        pass
     try:
         man = os.path.join(os.path.dirname(HERE), "manifest")
         with open(man, "r", encoding="utf-8") as f:

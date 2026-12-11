@@ -21,6 +21,7 @@ import argparse
 import fnmatch
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -186,23 +187,121 @@ def _check_required_seed(root):
     return []
 
 
+def _read_manifest_version(root):
+    p = os.path.join(root, "manifest")
+    if not os.path.isfile(p):
+        return None
+    try:
+        with open(p, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = re.match(r"\s*version\s*=\s*([0-9][0-9A-Za-z.\-]*)", line)
+                if m:
+                    return m.group(1)
+    except Exception:
+        return None
+    return None
+
+
+def _check_version_consistency(root):
+    """R4-D P2-14：版本号单一事实源 = app/core/version.py。
+
+    manifest（打包元数据）与 app/static/index.html 的 `var V='...'`（静态资源 busting）
+    必须与之一致，否则拒绝打包 —— 镜像仓库曾出现 manifest 停在 2.32.2 而源码已 2.32.3。
+    """
+    ver_py = os.path.join(root, "app", "core", "version.py")
+    if not os.path.isfile(ver_py):
+        return ["缺少 app/core/version.py（版本号单一事实源）"]
+    try:
+        with open(ver_py, "r", encoding="utf-8", errors="replace") as f:
+            src = f.read()
+    except Exception as e:
+        return ["读取 app/core/version.py 失败: %s" % str(e)[:120]]
+    m = re.search(r"^\s*VERSION\s*=\s*[\"']([^\"']+)[\"']", src, re.M)
+    if not m:
+        return ["app/core/version.py 里解析不到 VERSION = \"x.y.z\""]
+    ver = m.group(1)
+    probs = []
+    mv = _read_manifest_version(root)
+    if mv is not None and mv != ver:
+        probs.append("manifest version=%s 与 app/core/version.py VERSION=%s 不一致" % (mv, ver))
+    idx = os.path.join(root, "app", "static", "index.html")
+    if os.path.isfile(idx):
+        try:
+            with open(idx, "r", encoding="utf-8", errors="replace") as f:
+                html = f.read()
+        except Exception:
+            html = ""
+        if ("V='%s'" % ver) not in html and ('V="%s"' % ver) not in html:
+            probs.append("app/static/index.html 的 var V 与 VERSION=%s 不一致" % ver)
+    return probs
+
+
+def _verify_staging(root):
+    """无产物时的等效校验：按打包同一规则复制到临时目录，再对副本成员做禁用断言。
+
+    R4-D P1-8：CI 是全新 checkout、没有 subhub.fpk，旧实现
+    `if check_artifact and os.path.isfile(art)` 会让「产物不含密钥/库/日志/测试」
+    这条防泄露闸门在 CI 永远不执行（等于没有门）。这里对「即将被打包的内容」
+    做同样的断言，CI 与本地行为一致。
+    """
+    staging = tempfile.mkdtemp(prefix="subhub-fpk-verify-")
+    try:
+        stage_root = os.path.join(staging, "fpk")
+        _copy_selected(root, stage_root)
+        names = []
+        for dirpath, _dirnames, filenames in os.walk(stage_root):
+            for fn in filenames:
+                names.append(_rel(stage_root, os.path.join(dirpath, fn)))
+        problems = []
+        for name in names:
+            parts = name.rstrip("/").split("/")
+            if any(seg in FORBIDDEN_DIRS_IN_ARTIFACT for seg in parts[:-1]):
+                problems.append("禁用目录: %s" % name)
+                continue
+            base = parts[-1]
+            for pat in FORBIDDEN_IN_ARTIFACT:
+                if fnmatch.fnmatch(base, pat):
+                    problems.append("禁用文件: %s" % name)
+                    break
+        for need in REQUIRED_IN_ARTIFACT:
+            if not any(n.rstrip("/").split("/")[-1] == need for n in names):
+                problems.append("缺少必需文件: %s" % need)
+        if problems:
+            raise RuntimeError("staging 等效校验失败（%d 项）:\n  %s"
+                               % (len(problems), "\n  ".join(problems[:30])))
+        return len(names)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
 def check(root, check_artifact=False):
     """只做文件选择与断言，不打包。返回 (rc, report_dict)。"""
     included, excluded = select_files(root)
     problems = _check_required_seed(root)
+    problems.extend(_check_version_consistency(root))
     leaks = [p for p in included if exclusion_reason(p)]
     if leaks:
         problems.append("入选清单含禁用文件: %s" % ", ".join(leaks[:10]))
     # D-P2-1：--check 不再只做「候选清单自证」（该断言恒为空、实为空转）。
     # 若已存在打包产物，则解包对其真实成员做断言，这才是防泄露闸门。
     art = os.path.join(root, FPK_NAME)
-    if check_artifact and os.path.isfile(art):
-        try:
-            n = verify_artifact(art)
-            report_art = "OK（%d 项）" % n
-        except Exception as e:
-            problems.append("产物校验失败: %s" % str(e)[:300])
-            report_art = "FAILED"
+    if check_artifact:
+        if os.path.isfile(art):
+            try:
+                n = verify_artifact(art)
+                report_art = "OK（%d 项）" % n
+            except Exception as e:
+                problems.append("产物校验失败: %s" % str(e)[:300])
+                report_art = "FAILED"
+        else:
+            # R4-D P1-8：无产物（CI 全新 checkout）时对 staging 副本做等效校验，
+            # 否则这条闸门在 CI 永不执行。
+            try:
+                n = _verify_staging(root)
+                report_art = "无产物，已对 staging 副本等效校验 OK（%d 项）" % n
+            except Exception as e:
+                problems.append("staging 等效校验失败: %s" % str(e)[:300])
+                report_art = "FAILED"
     # 关键目录/文件必须入选
     for must in ("manifest", "app/app.py", "cmd/install_callback"):
         if must not in included:

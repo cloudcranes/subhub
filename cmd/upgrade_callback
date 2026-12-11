@@ -1,9 +1,40 @@
 #!/bin/bash
-# Called after upgrade: restart the service.
+# Called after upgrade: (re)install deps idempotently, then start the service.
 APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/subhub}"
 PKGVAR="${TRIM_PKGVAR:-/vol1/@appdata/subhub}"
+mkdir -p "${PKGVAR}" 2>/dev/null
 chown -R subhub:subhub "${PKGVAR}" 2>/dev/null || true
+
+# R4-D P2-6：升级后必须补装依赖——requirements.txt 变了而旧 venv 没装新包时，
+# 新代码会直接 ImportError（cmd/main 只探测 requests，探测不到其它新依赖）。
+# 幂等：已满足时 pip 直接 no-op；失败只记日志（cmd/main 有系统 Python 回退），不阻断启动。
+if [ -f "${APPDEST}/requirements.txt" ]; then
+    VENV="${PKGVAR}/venv"
+    PY=""
+    if [ -x "${VENV}/bin/python" ]; then
+        PY="${VENV}/bin/python"
+    elif command -v python3 >/dev/null 2>&1; then
+        PY="$(command -v python3)"
+    fi
+    if [ -n "${PY}" ]; then
+        if ! "${PY}" -m pip install --disable-pip-version-check -r "${APPDEST}/requirements.txt" >>"${PKGVAR}/install.log" 2>&1; then
+            echo "$(date '+%Y-%m-%d %H:%M:%S') - WARN: 升级后 pip install 失败（依赖可能缺失，见上文）" >>"${PKGVAR}/install.log"
+        fi
+    else
+        echo "$(date '+%Y-%m-%d %H:%M:%S') - WARN: 找不到 python，跳过升级后依赖补装" >>"${PKGVAR}/install.log"
+    fi
+fi
+
+# R4-D P1-12：启动失败不能静默吞掉，写 install.log 并以非 0 退出。
 if [ -x "${APPDEST}/cmd/main" ]; then
-    "${APPDEST}/cmd/main" start >/dev/null 2>&1 || true
+    if ! "${APPDEST}/cmd/main" start >>"${PKGVAR}/install.log" 2>&1; then
+        echo "$(date '+%Y-%m-%d %H:%M:%S') - ERROR: 升级后 cmd/main start 失败" >>"${PKGVAR}/install.log"
+        echo "subhub: 升级后启动失败，见 ${PKGVAR}/install.log 与 ${PKGVAR}/subhub.log" >&2
+        exit 1
+    fi
+else
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - ERROR: 找不到可执行的 ${APPDEST}/cmd/main" >>"${PKGVAR}/install.log" 2>/dev/null
+    echo "subhub: 找不到 ${APPDEST}/cmd/main，升级未完成" >&2
+    exit 1
 fi
 exit 0

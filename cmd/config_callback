@@ -1,7 +1,19 @@
 #!/bin/bash
 # Called after environment variables are changed: restart to apply.
 APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/subhub}"
+PKGVAR="${TRIM_PKGVAR:-/vol1/@appdata/subhub}"
+mkdir -p "${PKGVAR}" 2>/dev/null
+# R4-D P1-12：restart 失败不能静默吞掉——配置改了但服务没起来/还是旧进程时，
+# 应用中心必须看到失败，否则用户会以为新配置已生效。
 if [ -x "${APPDEST}/cmd/main" ]; then
-    "${APPDEST}/cmd/main" restart >/dev/null 2>&1 || true
+    if ! "${APPDEST}/cmd/main" restart >>"${PKGVAR}/install.log" 2>&1; then
+        echo "$(date '+%Y-%m-%d %H:%M:%S') - ERROR: 配置变更后 cmd/main restart 失败" >>"${PKGVAR}/install.log"
+        echo "subhub: 配置变更后重启失败，见 ${PKGVAR}/install.log 与 ${PKGVAR}/subhub.log" >&2
+        exit 1
+    fi
+else
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - ERROR: 找不到可执行的 ${APPDEST}/cmd/main" >>"${PKGVAR}/install.log" 2>/dev/null
+    echo "subhub: 找不到 ${APPDEST}/cmd/main，无法应用新配置" >&2
+    exit 1
 fi
 exit 0

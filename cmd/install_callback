@@ -39,7 +39,12 @@ if [ -f "${APPDEST}/requirements.txt" ]; then
 fi
 # 服务以 subhub 运行，数据目录必须归其所有
 chown -R subhub:subhub "${PKGVAR}" 2>/dev/null || true
-# 尝试启动（fnOS 安装完成后通常也会调用 main start，这里不强制失败）
-"${APPDEST}/cmd/main" start >/dev/null 2>&1 || true
+# R4-D P1-12：启动失败不能静默吞掉（旧写法 `>/dev/null 2>&1 || true` 会让「装完服务没起来」
+# 看起来像安装成功）。失败写 install.log 并以非 0 退出，让应用中心如实报失败。
+if ! "${APPDEST}/cmd/main" start >>"${PKGVAR}/install.log" 2>&1; then
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - ERROR: cmd/main start 失败（安装未完成，见 subhub.log）" >>"${PKGVAR}/install.log"
+    echo "subhub: 启动失败，见 ${PKGVAR}/install.log 与 ${PKGVAR}/subhub.log" >&2
+    exit 1
+fi
 
 exit 0

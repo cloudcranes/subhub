@@ -1,7 +1,19 @@
 #!/bin/bash
 # Called before upgrade: stop the running service so files can be replaced safely.
 APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/subhub}"
+PKGVAR="${TRIM_PKGVAR:-/vol1/@appdata/subhub}"
+mkdir -p "${PKGVAR}" 2>/dev/null
+# R4-D P1-12：停服失败必须中止升级——旧进程还在跑时替换文件会得到半新半旧的代码树，
+# 旧写法 `|| true` 会让应用中心在服务未停的情况下继续覆盖文件。
 if [ -x "${APPDEST}/cmd/main" ]; then
-    "${APPDEST}/cmd/main" stop >/dev/null 2>&1 || true
+    if ! "${APPDEST}/cmd/main" stop >>"${PKGVAR}/install.log" 2>&1; then
+        echo "$(date '+%Y-%m-%d %H:%M:%S') - ERROR: 升级前 cmd/main stop 失败，中止升级" >>"${PKGVAR}/install.log"
+        echo "subhub: 停服失败，已中止升级（避免在运行中替换文件）" >&2
+        exit 1
+    fi
+else
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - ERROR: 找不到可执行的 ${APPDEST}/cmd/main，无法确认停服" >>"${PKGVAR}/install.log" 2>/dev/null
+    echo "subhub: 找不到 ${APPDEST}/cmd/main，无法确认停服，已中止升级" >&2
+    exit 1
 fi
 exit 0

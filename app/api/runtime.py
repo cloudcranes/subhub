@@ -161,8 +161,17 @@ def snapshot():
 
 
 def health():
-    """应用级健康快照：DB 可读即 ok。用于 cmd/main 启动就绪判定与外部监控（P1-8）。"""
+    """应用级健康快照：DB 可读即 ok。用于 cmd/main 启动就绪判定与外部监控（P1-8）。
+
+    R4-D P2-14：附带 version（core.version.VERSION，单一事实源），便于部署后核对
+    「线上跑的到底是哪一版」，不必再比对文件 mtime/size。
+    """
     out = {"ok": True, "db": "ok", "uptime": 0}
+    try:
+        from core.version import VERSION as _ver
+        out["version"] = str(_ver)
+    except Exception:
+        out["version"] = "unknown"
     try:
         out["uptime"] = int(time.time() - _START_TS)
     except Exception:

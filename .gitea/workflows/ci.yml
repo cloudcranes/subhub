@@ -35,4 +35,4 @@ jobs:
           exit $fail
 
       - name: Packaging gate (build_clean --check)
-        run: python3 fpk/build_clean.py --check
+        run: python3 build_clean.py --check

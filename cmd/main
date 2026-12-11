@@ -13,8 +13,15 @@ log_msg() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"; }
 if [ -f "${PKGVAR}/.env" ]; then
     chmod 600 "${PKGVAR}/.env" 2>/dev/null || true
 fi
-PORT="$(grep -E '^PORT=' "${PKGVAR}/.env" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '[:space:]')"
-PORT="${PORT:-8788}"
+# R4-D P1-13：PORT 解析与 deploy_subhub.sh 对齐——容忍前导空白/export、行尾注释与引号，
+# 并校验落在合法端口区间；否则 _port_ready 会去连一个错误端口，把正常服务判成启动失败。
+PORT="$(grep -E '^[[:space:]]*(export[[:space:]]+)?PORT[[:space:]]*=' "${PKGVAR}/.env" 2>/dev/null | tail -1 | sed -E 's/^[^=]*=//; s/#.*$//' | tr -d '[:space:]\"')"
+case "$PORT" in
+    ''|*[!0-9]*) PORT=8788 ;;
+esac
+if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+    PORT=8788
+fi
 PY="$(command -v python3 || echo /usr/bin/python3)"
 # 优先使用安装时创建的 venv，避免 fnOS 系统 Python 升级/缺包导致启动失败。
 if [ -x "${PKGVAR}/venv/bin/python" ]; then
@@ -116,7 +123,14 @@ stop_process() {
 case "$1" in
     start) start_process ;;
     stop) stop_process ;;
-    restart) stop_process; start_process ;;
+    # R4-D P1-11：不能吞掉 stop_process 的失败——旧写法 `stop_process; start_process` 会
+    # 在旧进程仍占端口时照样拉起新实例（双实例/端口冲突），且上层看不到失败。
+    restart)
+        if ! stop_process; then
+            log_msg "restart aborted: stop_process failed (old instance may still hold port ${PORT})"
+            exit 1
+        fi
+        start_process ;;
     status) if status; then exit 0; else exit 3; fi ;;
     *) exit 1 ;;
 esac
