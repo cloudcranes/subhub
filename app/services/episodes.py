@@ -466,10 +466,25 @@ def local_strm_existing(category, names):
             continue
         eps = set()
         for _dp, _dn, files in os.walk(d):
+            try:
+                _s = normalize._season_or_none(os.path.basename(_dp))
+            except Exception:
+                _s = None
             for fn in files:
                 if fn.lower().endswith(".strm"):
-                    for pair in eps_from_filename(fn):
-                        eps.add(pair)
+                    pairs = eps_from_filename(fn)
+                    if pairs:
+                        eps.update(pairs)
+                        continue
+                    # D2-P2-9：回退——SmartStrm 直接沿用视频名（如「…E01 2160p…strm」不含
+                    # SxxExx）。只认 SxxExx 会把这类整季 strm 漏成 0，与 substat._strm_existing
+                    # 口径不一致，existing_fast 在两源一致时信任快照 → 漏判已存在集重复转存。
+                    try:
+                        _ep = normalize._parse_episode(fn)
+                    except Exception:
+                        _ep = None
+                    if _ep:
+                        eps.add((_s if _s is not None else 1, int(_ep)))
         if len(eps) > best_n:
             best_n, best = len(eps), eps
     return best if best_n > 0 else None
