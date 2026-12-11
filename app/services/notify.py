@@ -1,9 +1,11 @@
-"""P1 通知：飞书 / Telegram webhook（可选，未配置则静默跳过）。
+"""P1 通知：飞书 / Telegram / 通用推送 webhook（可选，未配置则静默跳过）。
 
 .env 键：
   NOTIFY_FEISHU_WEBHOOK   飞书自定义机器人 webhook URL
   NOTIFY_TG_TOKEN         Telegram bot token
   NOTIFY_TG_CHAT          Telegram chat_id
+  NOTIFY_PUSH_URL         通用推送端点（GET ?title=&content=&type=markdown），
+                          如自建推送服务 http://host:port/api/push/<token>
 """
 import json
 import threading
@@ -52,6 +54,7 @@ def _enqueue(fn):
 
 def configured():
     return bool(config.g("NOTIFY_FEISHU_WEBHOOK") or
+                config.g("NOTIFY_PUSH_URL") or
                 (config.g("NOTIFY_TG_TOKEN") and config.g("NOTIFY_TG_CHAT")))
 
 
@@ -65,6 +68,15 @@ def _post_json(url, payload, timeout=8):
 def _post_form(url, form, timeout=8):
     data = urllib.parse.urlencode(form).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "ignore")
+
+
+def _get(url, params, timeout=8):
+    """通用 GET 推送：把参数拼到 URL 查询串上（保留 URL 自带的 query）。"""
+    q = urllib.parse.urlencode(params)
+    sep = "&" if "?" in url else "?"
+    req = urllib.request.Request(url + sep + q)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode("utf-8", "ignore")
 
@@ -110,6 +122,26 @@ def _send_sync(text, title=""):
                 sent += 1
         except Exception as e:
             errors.append("feishu:" + str(e))
+    pu = config.g("NOTIFY_PUSH_URL")
+    if pu:
+        try:
+            raw = _get(pu, {"title": title or "SubHub", "content": body, "type": "markdown"})
+            # 与飞书同类问题：自建推送服务业务失败时也可能回 HTTP 200，
+            # 只在响应体里给 success=false / code!=200。这里解析响应体判失败并带上 message。
+            try:
+                obj = json.loads(raw) if raw else {}
+            except Exception:
+                obj = {}
+            if not isinstance(obj, dict):
+                obj = {}
+            _ok = obj.get("success", True)
+            _code = obj.get("code", 200)
+            if _ok is False or _code not in (200, "200", 0, "0", None, ""):
+                errors.append("push:code=%s %s" % (_code, obj.get("message") or obj.get("msg") or ""))
+            else:
+                sent += 1
+        except Exception as e:
+            errors.append("push:" + str(e))
     tok = config.g("NOTIFY_TG_TOKEN")
     chat = config.g("NOTIFY_TG_CHAT")
     if tok and chat:
