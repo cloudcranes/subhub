@@ -33,6 +33,36 @@ def _jaccard(a, b):
     return (inter / union) if union else 0.0
 
 
+# D2-P2-18：中文单字切分使「无空格短剧名」（如 三体/狂飙/繁花）在含大量噪声 token
+# （画质/集数/中字）的候选标题上 Jaccard 被稀释到 0.3 以下 → 误判无源。
+# 修法：若候选标题（去空白、小写）完整包含剧名，直接给满分 1.0；否则退回 Jaccard。
+# 防误配：剧名去空格后须 ≥2 字，且不能是纯季/集/画质噪声词（否则「第二季」这类通用名会乱命中）。
+_TITLE_NOISE_RE = re.compile(r"^(第[一二三四五六七八九十0-9]+[季部集]|全[0-9]+集|[0-9]+集|共[0-9]+集|中字|国语|粤语|高清|标清)$")
+
+
+def _norm_title_ws(s):
+    return re.sub(r"\s+", "", str(s or "").lower())
+
+
+def _title_tokens(s):
+    return _tokens(s)
+
+
+def _title_match(title, name, keyword):
+    """剧名与候选标题的匹配度。包含判定优先，否则 Jaccard。"""
+    tn = _norm_title_ws(title)
+    use_sub = bool(tn) and len(tn) >= 2 and not _TITLE_NOISE_RE.match(tn)
+
+    def _one(cand):
+        if not cand:
+            return 0.0
+        if use_sub and tn in _norm_title_ws(cand):
+            return 1.0
+        return _jaccard(_title_tokens(title), _title_tokens(cand))
+
+    return max(_one(name), _one(keyword))
+
+
 def _coverage_gain(eps, season, existing_eps):
     """existing_eps 为 set[(season, ep)] 或 set[int] 时，返回 mi.episodes 中不在其中的个数；否则 0。"""
     if not isinstance(existing_eps, (set, frozenset)) or not eps:
@@ -79,9 +109,7 @@ def score_candidate(cand, sub, existing_eps=None, opts=None):
     csub_ok = bool(sub_tags & {"CNSUB", "中字", "简中"})
 
     title = mi.get("title") or ""
-    tt = _tokens(title)
-    title_match = max(_jaccard(tt, _tokens(sub.get("name"))),
-                      _jaccard(tt, _tokens(sub.get("keyword"))))
+    title_match = _title_match(title, sub.get("name"), sub.get("keyword"))
 
     coverage_gain = _coverage_gain(mi.get("episodes") or [], mi.get("season") or 0,
                                     existing_eps)
