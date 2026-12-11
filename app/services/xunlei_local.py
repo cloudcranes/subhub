@@ -422,7 +422,14 @@ def _claim_files(paths, jid, spool=None):
                 # 已被某任务（可能跨进程）认领；仅本人可复用
                 if _claim_owner(spool, rp) == me:
                     ok = True
-            except Exception:
+            except Exception as e:
+                # D3-P2：认领失败（权限/磁盘满/路径异常）不能直接当「无人认领」放行——
+                # 那样两个任务会同时认领同一文件，互相截断对方的写入。只有确认无人认领
+                # （进程内缓存也没有其它 owner）才放行，并且必须留痕。
+                try:
+                    log.warn("xunlei.claim_fail", e, rp)
+                except Exception:
+                    pass
                 owner = _CLAIMS.get(rp)
                 if owner is None or owner == me:
                     ok = True
@@ -889,11 +896,16 @@ def run_job(job_id, url, name, category, sid=0, dry_run=False, cancel=None,
                 pass
             raise _Cancelled()
         if not w.get("ok"):
-            if fallback_on_slow:
+            # D3-P2：旧实现只在 fallback_on_slow 时取消迅雷任务；非回退路径（或超时）直接抛错，
+            # 迅雷侧任务继续跑，继续往 spool 写文件，后续任务会把它的文件当自己的认领走。
+            try:
+                cancel_task(tid)
+            except Exception as e:
                 try:
-                    cancel_task(tid)
+                    log.warn("xunlei.cancel_after_fail", e, "task=%s" % tid)
                 except Exception:
                     pass
+            if fallback_on_slow:
                 return _fallback_payload("local_slow" if w.get("slow") else "local_failed",
                                          w.get("error") or "迅雷下载失败", w.get("task"))
             raise RuntimeError(w.get("error") or "迅雷下载失败")

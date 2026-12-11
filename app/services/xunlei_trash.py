@@ -230,9 +230,16 @@ def clear(dry_run=False):
     _save_state(state)
     try:
         code, obj = _official_request("PATCH", "/drive/v1/files/trash:empty")
-        if code not in (200, 201, 202):
-            msg = str((obj or {}).get("error_description") or (obj or {}).get("error") or
-                      (obj or {}).get("message") or ("HTTP %s" % code))
+        # D3-P2：迅雷云盘官方接口可能以 HTTP 200 + 业务错误码返回失败（error/error_code 非空），
+        # 旧实现只看 HTTP 状态码，会把「明确拒绝」记成「已提交清空」，之后状态页长期显示成功。
+        _biz_err = ""
+        if isinstance(obj, dict):
+            _biz_err = str(obj.get("error_description") or obj.get("error")
+                           or obj.get("error_code") or "")
+            if _biz_err in ("", "0", "None"):
+                _biz_err = ""
+        if code not in (200, 201, 202) or _biz_err:
+            msg = _biz_err or str((obj or {}).get("message") or ("HTTP %s" % code))
             state["last_error"] = msg[:500]
             _save_state(state)
             return {"ok": False, "error": "迅雷云盘拒绝清空回收站：" + msg, "http_status": code}
