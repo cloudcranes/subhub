@@ -116,7 +116,11 @@ def scan(title, root=None):
                 except Exception:
                     _sn = None
                 if _sn is not None:
-                    seasons.setdefault(int(_sn), set()).add(int(re.findall(r"\d{1,4}", fn)[-1]))
+                    # F-P2-15：文件名可能只有中文季标记（如「第二季」）而无 ASCII 数字，
+                    # 此时 findall 为空，[-1] 会 IndexError → 500。无数字则跳过集号（不臆造）。
+                    _digits = re.findall(r"\d{1,4}", fn)
+                    if _digits:
+                        seasons.setdefault(int(_sn), set()).add(int(_digits[-1]))
                 else:
                     m = re.search(r"(?:^|[^0-9])(\d{1,4})(?:[^0-9]|$)", fn)
                     if m:

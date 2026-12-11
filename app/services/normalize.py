@@ -201,7 +201,7 @@ def _normalize_episodes(sub, folder_path, title=None, apply=True):
             except Exception as e:
                 log.err("normalize.list_subdir", e, subp)
                 sf = []
-            targets.append((subp, (_parse_season(f.get("name") or "") if _parse_season(f.get("name") or "") is not None else folder_season),
+            targets.append((subp, (_season_or_none(f.get("name") or "") if _season_or_none(f.get("name") or "") is not None else folder_season),
                             [x for x in sf if not x.get("isDirectory")]))
     plans = []  # (dirpath, old, new)
     for dirpath, season, files in targets:
