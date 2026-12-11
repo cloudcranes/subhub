@@ -479,6 +479,11 @@ async function loadArchivedMeta() {
   }
 }
 async function archiveSub(id, on, enable) {
+  // P2-11：加 in-flight 守卫（连点会重复 POST 同一订阅）+ 归档类操作二次确认，
+  // 避免误归档以及重复提交。
+  if (window._ARCH_INFLIGHT) { toast('操作进行中，请稍候', 'warn'); return; }
+  if (on && !(await confirmDialog('归档订阅 #' + id + '？\n归档后不再自动调度（可从「已归档」恢复）。', {confirmText: '归档'}))) return;
+  window._ARCH_INFLIGHT = true;
   try {
     const body = {archived: on ? 1 : 0};
     if (on) body.enabled = 0;
@@ -487,14 +492,7 @@ async function archiveSub(id, on, enable) {
     toast(on ? '已归档' : (enable ? '已恢复为启用订阅' : '已取消归档'), 'ok');
     loadSubs();
   } catch (e) { toast('归档失败：' + e.message, 'err'); }
-}
-async function toggleAuto() {
-  try {
-    const cur = await api('/api/auto');
-    const r = await api('/api/auto', {method: 'POST', body: JSON.stringify({enabled: !(cur && cur.auto)})});
-    toast('自动调度已' + (r.auto ? '开启' : '关闭'), 'ok');
-    loadSubs();
-  } catch (e) { toast('切换失败：' + e.message, 'err'); }
+  finally { window._ARCH_INFLIGHT = false; }
 }
 function openAddSub() {
   _EDITING = 0;
@@ -752,9 +750,14 @@ function renderPlan(id, p) {
   if (run) run.onclick = () => { closeDrawer(); runSub(id, run); };
 }
 async function runSub(id, btn) {
+  // P2-12：renderSubs() 会重建卡片，旧 btn 脱离 DOM 后再 disable 无效，新卡片的「执行」
+  // 按钮立即可再次点击 → 重复启动。用按 id 的 in-flight 集合挡住重复提交。
+  window._RUNNING_SUBS = window._RUNNING_SUBS || {};
+  if (window._RUNNING_SUBS[int(id)]) { toast('该订阅正在启动中，请稍候', 'warn'); return; }
   if (!btn || !btn.disabled) {
     if (!(await confirmDialog('将按订阅 #' + id + ' 的计划执行转存，可能写入 123 云盘。继续？', {confirmText:'执行转存', danger:true}))) return;
   }
+  window._RUNNING_SUBS[int(id)] = true;
   const isBtn = btn && btn.tagName === 'BUTTON';
   if (isBtn) setBusy(btn, true, '已启动…');
   try {
@@ -773,9 +776,10 @@ async function runSub(id, btn) {
     const _why = (r && (r.message || r.reason || r.error)) || '可能已在运行或队列未接受，请查看任务页';
     toast('任务未启动：' + _why, 'warn');
   } catch (e) { toast('启动失败：' + e.message, 'err'); }
-  if (isBtn) setBusy(btn, false);
+  finally { if (isBtn) setBusy(btn, false); delete window._RUNNING_SUBS[int(id)]; }
 }
 async function stopSub(id, btn) {
+  if (!(await confirmDialog('停止订阅 #' + id + ' 的运行？任务会在下一个检查点退出。', {confirmText: '停止', danger: true}))) return;
   const isBtn = btn && btn.tagName === 'BUTTON';
   if (isBtn) setBusy(btn, true, '停止中…');
   try {
@@ -803,7 +807,9 @@ function editRule(id) {
     <label class="field span2"><span>剧集命名模板</span><input id="er_ep" value="${attr(x.ep_template || '')}"></label>
   </div><div class="small" style="margin-top:10px">留空表示使用默认规则；修改后下次预演生效。</div>`;
   openDrawer('编辑规则 · ' + (x.name || id), html, {footer: `<button class="ghost" data-close="1">取消</button><button class="act" id="ruleSave">保存</button>`});
-  $('#ruleSave').onclick = async e => {
+  const _rsBtn = $('#ruleSave');
+  if (!_rsBtn) return;
+  _rsBtn.onclick = async e => {
     setBusy(e.target, true, '保存中…');
     try {
       await api('/api/pan/subscriptions/' + id, {method: 'POST', body: JSON.stringify({
@@ -1028,9 +1034,13 @@ async function batchDisable(btn) { await subBatch('enable', 0, btn, '已停用')
 async function batchDelete(btn) {
   if (!SUBSEL.size) { toast('请先选择订阅', 'err'); return; }
   if (!(await confirmDialog('删除选中的 ' + SUBSEL.size + ' 个订阅？只删配置，不删已转存文件。', {confirmText: '删除', danger: true}))) return;
+  // P2-14：snaps 需覆盖「已归档」列表（SUBARCH），否则归档项批量删除后无撤销数据
   const snaps = SUBS.filter(x => SUBSEL.has(int(x.id))).map(x => Object.assign({}, x));
+  const snapsArch = SUBARCH.filter(x => SUBSEL.has(int(x.id)) && !snaps.some(s => int(s.id) === int(x.id)))
+    .map(x => Object.assign({}, x));
+  const _allSnaps = snaps.concat(snapsArch);
   await subBatch('delete', 0, btn, '已删除');
-  if (snaps.length) offerUndo(snaps, '已删除 ' + snaps.length + ' 个订阅');
+  if (_allSnaps.length) offerUndo(_allSnaps, '已删除 ' + _allSnaps.length + ' 个订阅');
 }
 
 /* ── v2.14.0 体验增强：订阅详情 / 完整编辑 / 导入导出 / cron 预览 ── */
@@ -1223,7 +1233,7 @@ function offerUndo(subs, label) {
   bar.classList.remove('hidden');
   clearTimeout(_UNDO_T); _UNDO_T = setTimeout(function () { bar.classList.add('hidden'); _UNDO_DATA = null; }, 6000);
 }
-function undoPayload(s) { return { name: s.name, keyword: s.keyword, category: s.category, media_type: s.media_type, interval_hours: s.interval_hours, rename_regex: s.rename_regex, rename_repl: s.rename_repl, ep_template: s.ep_template, cron: s.cron, quality: s.quality, max_episodes_per_run: s.max_episodes_per_run, season: s.season, tmdb_id: s.tmdb_id, archived: s.archived }; }
+function undoPayload(s) { return { name: s.name, keyword: s.keyword, category: s.category, media_type: s.media_type, interval_hours: s.interval_hours, rename_regex: s.rename_regex, rename_repl: s.rename_repl, ep_template: s.ep_template, cron: s.cron, quality: s.quality, max_episodes_per_run: s.max_episodes_per_run, season: s.season, tmdb_id: s.tmdb_id, archived: s.archived, enabled: s.enabled }; }
 async function doUndo() {
   const subs = _UNDO_DATA; if (!subs || !subs.length) return;
   const bar = $('#undoBar'); if (bar) bar.classList.add('hidden'); _UNDO_DATA = null; clearTimeout(_UNDO_T);

@@ -94,9 +94,14 @@ function setInput(k, s) {
 }
 function setFields(keys, s) { return keys.filter(k => k in s).map(k => setInput(k, s)).join(''); }
 
+let _SET_GEN = 0;
 async function loadSet() {
+  // P2-27：saveSet 成功后再次 loadSet 会重建 #setbody；上一轮在途的子加载器（loadSources
+  // 等）返回后写的是已脱离 DOM 的旧节点，新卡片会永久停在「加载中…」。用代次丢弃旧轮次。
+  const _gen = ++_SET_GEN;
   try {
     const s = await api('/api/settings'); window.__SET = s;
+    if (_gen !== _SET_GEN) return;
     $('#setbody').innerHTML = `
       <div class="section-head"><div><p class="small">常用账号与开关在前；服务地址和内部参数收在高级设置</p></div></div>
       <div class="set-anchors"><a href="#set-cat" onclick="setAnchor(event,'set-cat')">分类</a><a href="#set-xunlei" onclick="setAnchor(event,'set-xunlei')">迅雷</a><a href="#set-common" onclick="setAnchor(event,'set-common')">常用</a><a href="#set-account" onclick="setAnchor(event,'set-account')">账号</a><a href="#set-advanced" onclick="setAnchor(event,'set-advanced')">高级</a></div>
@@ -144,7 +149,7 @@ async function loadSet() {
       <div class="sticky-save"><button class="act" id="setSaveBtn" onclick="saveSet(this)">保存修改</button><span class="small">保存后立即生效，只有端口变更需要重启</span><span class="small dirty-flag hidden" id="setDirty">● 未保存更改</span></div>`;
     loadSources(); loadCloudStatus(); loadAuto(); loadCycle(); loadAuth(); loadCats(); loadXunleiStatus(); loadXunleiTrash();
     initSetDirty();
-  } catch (e) { $('#setbody').innerHTML = `<div class="notice warn">设置加载失败：${esc(e.message)}</div>`; }
+  } catch (e) { if (_gen === _SET_GEN) $('#setbody').innerHTML = `<div class="notice warn">设置加载失败：${esc(e.message)}</div>`; }
 }
 async function saveSet(btn) {
   const s = window.__SET || {}, body = {};
@@ -191,9 +196,13 @@ async function saveCycle(btn) {
   finally { if (btn) setBusy(btn, false); }
 }
 async function toggleAutoSetting() {
+  // P2-27：in-flight 守卫，避免 dataset.on 尚未刷新时连点重复 POST
+  if (window._autoSetBusy) { toast('正在切换，请稍候', 'warn'); return; }
   const b = $('#autobtn'), on = b && b.dataset.on === '1';
+  window._autoSetBusy = true;
   try { const r = await api('/api/auto', {method: 'POST', body: JSON.stringify({enabled: !on})}); toast('自动调度已' + (r.auto ? '开启' : '关闭'), 'ok'); loadAuto(); }
   catch (e) { toast('切换失败：' + e.message, 'err'); }
+  finally { window._autoSetBusy = false; }
 }
 async function loadSources() {
   const b = $('#srcbody'); if (!b) return;
@@ -204,8 +213,12 @@ async function loadSources() {
   } catch (e) { b.textContent = '加载失败：' + e.message; }
 }
 async function toggleSource(k, v) {
+  // P2-27：in-flight 守卫，避免按钮值渲染时固定、连点重复 POST
+  if (window._srcBusy) { toast('正在切换，请稍候', 'warn'); return; }
+  window._srcBusy = true;
   try { await api('/api/sources', {method: 'POST', body: JSON.stringify({[k]: v})}); toast('教父资源站源' + (v ? '已启用' : '已关闭'), 'ok'); loadSources(); }
   catch (e) { toast('切换失败：' + e.message, 'err'); }
+  finally { window._srcBusy = false; }
 }
 async function loadCloudStatus() {
   const b = $('#statusbody'); if (!b) return;
@@ -268,6 +281,8 @@ async function loadCats() {
     const r = await api('/api/settings/categories');
     const rows = (r.categories || []).map(c => `<label class="setfield"><span>${esc(c.name)}</span><input data-cat="${attr(c.name)}" value="${attr(c.path)}" placeholder="${attr(c.default)}">${c.path !== c.default ? `<small>默认：${esc(c.default)}</small>` : ''}</label>`).join('');
     b.innerHTML = `<div class="setgrid">${rows}</div>`;
+    // P2-27：loadCats 在 initSetDirty 之后异步返回，新注入的 #catbody 输入框需补绑脏标记
+    wireSetDirty(b);
   } catch (e) { b.innerHTML = `<div class="notice warn">分类位置加载失败：${esc(e.message)}</div>`; }
 }
 async function saveCats(btn) {
@@ -380,8 +395,20 @@ function initSetDirty() {
   setDirtyFlag(false);
   const body = document.getElementById('setbody');
   if (!body) return;
-  body.querySelectorAll('input,select').forEach(el => el.addEventListener('change', () => setDirtyFlag(true)));
-  body.querySelectorAll('input').forEach(el => el.addEventListener('input', () => setDirtyFlag(true)));
+  wireSetDirty(body);
+}
+// P2-27：抽成可复用的绑定，loadCats 等异步子加载器重建的输入框也要绑上，
+// 否则分类路径输入框永远不触发「● 未保存更改」。
+function wireSetDirty(root) {
+  if (!root) return;
+  root.querySelectorAll('input,select').forEach(el => {
+    if (el._dirtyWired) return; el._dirtyWired = true;
+    el.addEventListener('change', () => setDirtyFlag(true));
+  });
+  root.querySelectorAll('input').forEach(el => {
+    if (el._dirtyInputWired) return; el._dirtyInputWired = true;
+    el.addEventListener('input', () => setDirtyFlag(true));
+  });
 }
 function setAnchor(e, id) {
   if (e && e.preventDefault) e.preventDefault();

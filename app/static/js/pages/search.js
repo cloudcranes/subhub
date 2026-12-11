@@ -422,7 +422,7 @@ async function subFromResult(i) {
 }
 
 /* ── v2.14.0 发现榜单（TMDB 热门/正在播出/最多人看） ── */
-let DISC_KIND = 'trending', DISC_MEDIA = 'all', DISC_PAGE = 0, DISC_ITEMS = [], DISC_TP = 0, DISC_LOADING = false;
+let DISC_KIND = 'trending', DISC_MEDIA = 'all', DISC_PAGE = 0, DISC_ITEMS = [], DISC_TP = 0, DISC_LOADING = false, DISC_GEN = 0;
 function setDiscoverMedia(m, btn) {
   DISC_MEDIA = m;
   $$('#discTypes .chip').forEach(x => x.classList.toggle('on', x === btn));
@@ -439,8 +439,12 @@ function setDiscoverKind(k, btn) {
 }
 async function loadDiscover(more) {
   const g = $('#discoverGrid'); if (!g) return;
-  if (DISC_LOADING) return;
+  // P2-22：切 kind/media 会先清空网格再 loadDiscover。若仅用 DISC_LOADING 布尔互斥，
+  // 上一次请求仍在飞时这里直接 return → 网格被清空且不再发请求（空白需再点一次），
+  // 且旧响应返回后会把旧 kind 条目写进新 kind 的 DISC_ITEMS。改用请求代次。
+  if (more && DISC_LOADING) return;   // 追加页仍简单互斥（同一 tab 内）
   if (more && DISC_PAGE >= DISC_TP) { toast('没有更多了', ''); return; }
+  const _gen = more ? DISC_GEN : ++DISC_GEN;
   const _ck = 'disc:' + DISC_KIND + ':' + DISC_MEDIA;
   if (!more) {
     try {
@@ -456,6 +460,7 @@ async function loadDiscover(more) {
   try {
     const next = more ? DISC_PAGE + 1 : 1;
     const r = await api('/api/discover?kind=' + encodeURIComponent(DISC_KIND) + '&media=' + encodeURIComponent(DISC_MEDIA) + '&page=' + next, {timeout: 20000});
+    if (_gen !== DISC_GEN) return;   // 期间已切换 kind/media，丢弃过期响应
     const items = r.results || [];
     if (!more) DISC_ITEMS = [];
     DISC_ITEMS = DISC_ITEMS.concat(items);
@@ -465,8 +470,9 @@ async function loadDiscover(more) {
     const m = $('#discoverMore'); if (m) m.classList.toggle('hidden', DISC_PAGE >= DISC_TP || !DISC_ITEMS.length);
     if (!DISC_ITEMS.length) stateView(g, {empty: '暂无榜单数据（检查 TMDB_API_KEY）'});
   } catch (e) {
+    if (_gen !== DISC_GEN) return;
     if (g && !DISC_ITEMS.length) stateView(g, {error: e, retry: () => loadDiscover(), text: '榜单加载失败：' + e.message});
-  } finally { DISC_LOADING = false; }
+  } finally { if (_gen === DISC_GEN) DISC_LOADING = false; }
 }
 const DICON_SUB = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
 const DICON_SEARCH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.2-4.2"/></svg>';

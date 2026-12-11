@@ -81,10 +81,13 @@ async function loadFeiniuItems(more) {
   if (ITEM_CTRL) ITEM_CTRL.abort();
   ITEM_CTRL = new AbortController();
   const offset = more ? FEINIU_OFF : 0;
+  // P2-24：缓存键必须区分媒体库 guid 与搜索词 q，否则切换库/搜索会命中上一个库的缓存。
+  const q = ($('#fq') && $('#fq').value.trim()) || '';
+  const _ck = 'media:' + lib.guid + ':' + q;
   let _cacheHit = false;
   if (!more && !FEINIU_ITEMS.length) {
     try {
-      const _c = Cache.get('media', 3600000);
+      const _c = Cache.get(_ck, 3600000);
       if (_c && Array.isArray(_c.items) && _c.items.length) {
         FEINIU_ITEMS = _c.items; FEINIU_TOTAL = _c.total || _c.items.length; FEINIU_OFF = FEINIU_ITEMS.length;
         box.innerHTML = FEINIU_ITEMS.map(feiniuCard).join('');
@@ -95,7 +98,6 @@ async function loadFeiniuItems(more) {
     } catch (e) {}
   }
   if (!more && !_cacheHit) { FEINIU_OFF = 0; box.innerHTML = '<div class="loading-block">正在读取媒体条目…</div>'; }
-  const q = ($('#fq') && $('#fq').value.trim()) || '';
   try {
     const r = await api('/api/feiniu/items?library=' + encodeURIComponent(lib.guid) +
       '&offset=' + offset + '&limit=' + FEINIU_PAGE + '&q=' + encodeURIComponent(q), {signal: ITEM_CTRL.signal, timeout: 30000});
@@ -105,7 +107,7 @@ async function loadFeiniuItems(more) {
     const prevLen = FEINIU_ITEMS.length;
     if (!more) FEINIU_ITEMS = rows; else FEINIU_ITEMS = FEINIU_ITEMS.concat(rows);
     FEINIU_OFF = FEINIU_ITEMS.length;
-    if (!more) { try { Cache.set('media', {items: FEINIU_ITEMS, total: FEINIU_TOTAL}); } catch (e) {} }
+    if (!more) { try { Cache.set(_ck, {items: FEINIU_ITEMS, total: FEINIU_TOTAL}); } catch (e) {} }
     if (!FEINIU_ITEMS.length) {
       stateView(box, {empty: q ? ('没有匹配「' + q + '」的媒体条目') : '没有匹配的媒体条目'});
     } else if (more && prevLen > 0) {
@@ -203,16 +205,23 @@ function cloudUp() {
 }
 async function cloudMkdir() {
   const name = ($('#cnm').value || '').trim(); if (!name) { toast('请输入文件夹名', 'err'); return; }
+  // P2-24：in-flight 守卫，连点会建两个同名文件夹
+  if (window._CLOUD_WRITE) { toast('操作进行中，请稍候', 'warn'); return; }
+  window._CLOUD_WRITE = true;
   try {
     const r = await api('/api/cloud/mkdir', {method: 'POST', body: JSON.stringify({parent: CLOUD_PATH, name}), timeout: 30000});
     if (!r.success) throw new Error(r.error || '新建失败');
     $('#cnm').value = ''; toast('已新建文件夹', 'ok'); loadCloud();
   } catch (e) { toast('新建失败：' + e.message, 'err'); }
+  finally { window._CLOUD_WRITE = false; }
 }
 async function cloudRename(i) {
   const x = CLOUD_ITEMS[i]; if (!x) return;
   const nn = await promptDialog('新名称', x.name, {title:'重命名'});
   if (nn == null || !nn.trim() || nn === x.name) return;
+  // P2-24：in-flight 守卫，防重复提交重命名
+  if (window._CLOUD_WRITE) { toast('操作进行中，请稍候', 'warn'); return; }
+  window._CLOUD_WRITE = true;
   try {
     const r = await api('/api/cloud/rename', {method: 'POST', body: JSON.stringify({path: x.path, new_name: nn.trim()}), timeout: 30000});
     if (!r.success) throw new Error(r.error || '重命名失败');
@@ -220,6 +229,7 @@ async function cloudRename(i) {
     toast('已重命名' + (_strmFail ? '（strm 刷新失败，稍后会自动重试）' : ''), _strmFail ? 'warn' : 'ok');
     loadCloud();
   } catch (e) { toast('重命名失败：' + e.message, 'err'); }
+  finally { window._CLOUD_WRITE = false; }
 }
 async function cloudDel(i) {
   const x = CLOUD_ITEMS[i]; if (!x) return;
