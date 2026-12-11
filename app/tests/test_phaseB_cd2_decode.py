@@ -414,3 +414,50 @@ def test_cs_tok_locked_single_login(monkeypatch):
         th.join()
     assert results == ["T"] * 8
     assert len(logins) == 1
+
+
+# ---------------- D3-P2：jiaofu PoW / _norm_123 / search_links 兜底 ----------------
+
+def test_norm_123_rejects_lookalike_hosts():
+    from integrations import jiaofu
+    assert jiaofu._norm_123("https://123abc.com/s/fake") == (None, "")
+    assert jiaofu._norm_123("https://12306.cn/123pan/x") == (None, "")
+    assert jiaofu._norm_123("https://evil.com/123pan/zzz") == (None, "")
+
+
+def test_norm_123_accepts_official():
+    from integrations import jiaofu
+    assert jiaofu._norm_123("https://123pan.com/123pan/xyz")[0].endswith("/s/xyz")
+    url, pwd = jiaofu._norm_123("https://www.123pan.com/s/Q1w2?pwd=abcd")
+    assert url.endswith("/s/Q1w2") and pwd == "abcd"
+
+
+def test_search_links_swallows_inner_failure(monkeypatch):
+    from integrations import jiaofu
+    monkeypatch.setattr(jiaofu, "_search_shows", lambda kw: (_ for _ in ()).throw(RuntimeError("site down")))
+    assert jiaofu.search_links("某剧") == []
+
+
+def test_get_raw_propagates_pow_failure(monkeypatch):
+    from integrations import jiaofu
+
+    class _R(object):
+        def __init__(self, text):
+            self.text = text
+            self.ok = True
+
+    class _S(object):
+        def __init__(self):
+            self.gets = 0
+
+        def get(self, url, timeout=None):
+            self.gets += 1
+            return _R("浏览器安全验证")
+
+    monkeypatch.setattr(jiaofu, "_base", lambda: "https://x")
+    monkeypatch.setattr(jiaofu, "_timeout", lambda: 5)
+    monkeypatch.setattr(jiaofu, "_solve_pow", lambda s, r: False)
+    s = _S()
+    r = jiaofu._get_raw(s, "/search?q=a")
+    assert "浏览器安全验证" in r.text
+    assert s.gets == 1  # 求解失败不再重复 GET

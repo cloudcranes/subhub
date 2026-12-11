@@ -184,8 +184,16 @@ def _get_raw(s, path):
     url = _base() + path
     r = s.get(url, timeout=_timeout())
     if "浏览器安全验证" in (r.text or ""):
-        _solve_pow(s, r)
-        r = s.get(url, timeout=_timeout())
+        # D3-P2：旧实现丢弃 _solve_pow 的返回值，PoW 求解失败也照样再 GET 一次，
+        # 结果仍是验证页 → 上层把「验证页 HTML」当成正常响应去解析 _obj，得到空数据
+        # 当作「无结果」。现在求解失败直接返回验证页并留痕；成功后若仍是验证页也留痕。
+        if not _solve_pow(s, r):
+            _magnet_log("PoW 求解失败（%s），返回验证页" % path)
+            return r
+        r2 = s.get(url, timeout=_timeout())
+        if "浏览器安全验证" in (r2.text or ""):
+            _magnet_log("PoW 通过后仍返回验证页（%s）" % path)
+        return r2
     return r
 
 
@@ -705,11 +713,15 @@ def search_magnets(keyword, limit=50, season=0):
 
 
 def _norm_123(url):
-    """把 123pan.cn 分享地址统一成 www.123pan.com/s/<code>。"""
+    """把 123pan 分享地址统一成 www.123pan.com/s/<code>。"""
     u = urllib.parse.unquote(url or "")
-    m = re.search(r"https?://[^/\s]+/123pan/([A-Za-z0-9_-]+)", u)
+    # D3-P2：旧正则 /123pan/(code) 不带主机约束，任意站点 /123pan/xxx 都会被当 123；
+    # 第二条 `123[^/]*\.com/s/` 同样会命中 123abc.com、12306.cn 等无关域名。
+    # 收敛为只认 123pan 家族主机（与 pan.SHARE_RE 同口径）。
+    _host = r"(?:(?:[A-Za-z0-9\-]+\.)?(?:123pan\.(?:com|cn)|123684\.com|123865\.com|123912\.com))"
+    m = re.search(r"https?://" + _host + r"/123pan/([A-Za-z0-9_-]+)", u)
     if not m:
-        m = re.search(r"https?://[^/\s]*123[^/\s]*\.com/s/([A-Za-z0-9_-]+)", u)
+        m = re.search(r"https?://" + _host + r"/s/([A-Za-z0-9_-]+)", u)
     if not m:
         return None, ""
     code = m.group(1)
@@ -725,6 +737,16 @@ def search_links(keyword, provider="123", max_details=None):
     """搜索关键词，返回站内网盘链接列表（provider='123'/'quark'）。"""
     if str(g("JIAOFU_ENABLED", "1")).lower() in ("0", "false", "no", "off", ""):
         return []
+    try:
+        return _search_links_inner(keyword, provider, max_details)
+    except Exception as e:
+        # D3-P2：旧实现无外层兜底，_search_shows/_detail_links 抛错会直接冒到
+        # 聚合搜索层，使「教父源不可用」变成整个搜索失败。这里降级为空结果 + 留痕。
+        _magnet_log("search_links 失败（%s/%s）：%s" % (keyword, provider, e))
+        return []
+
+
+def _search_links_inner(keyword, provider, max_details):
     try:
         limit = int(g("JIAOFU_MAX_DETAILS", "6") or 6)
     except Exception:
