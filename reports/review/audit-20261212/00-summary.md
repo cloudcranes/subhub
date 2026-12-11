@@ -193,3 +193,5 @@ P0-3 是 P0-1/P0-2 的放大器：拿到令牌（0.0.0.0 免鉴权即可）→ �
 | B-P2-13 | ✅ 已修 | `app/app.py` 404 不回显请求 `path`；`api/runtime.py:health()` 失败回 `db:"error"` 不泄露异常细节。 |
 
 回归测试：`test_task39_hardening.py::test_bp211_wildcard_proxy_no_xff_trust`（B-P2-11）、`test_phaseB_cd2_decode.py::test_bp28_strm_dir_for_rejects_category_traversal`（B-P2-8）、`test_runtime.py::test_health_503_when_db_unreadable` 断言改 `db=="error"`。全量 **1135 passed**；node `NODE_FAIL=0`；`build_clean.py --check` CHECK OK。
+
+**第四梯队后续批次（commit `5798c6f`）**：C-P2-20 `core/db.py:resolve_review` 终态收口加 `WHERE ... AND status IN ('manual_review','failed','error','skip','interrupted','partial')` 守卫（防并发状态交错覆盖；含 `partial` 因是 review 常见来源态）；C-P2-24 `api/runtime.py:health()` 改 `with db.connx() as _c` 及时归还连接（不依赖 GC）。测试 `test_runtime.py::test_health_503_when_db_unreadable` 适配（先清 TLS 缓存）。全量 **1135 passed**；node/build CHECK OK。
