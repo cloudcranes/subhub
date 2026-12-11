@@ -81,14 +81,33 @@ def _new_manifest(items):
     }
 
 
+# D2-P2：manifest 落盘节流。原实现每条 op 都全量重写 + fsync（上限 1200 op →
+# 1200 次全量写盘）。改为「距上次落盘超过 _MANIFEST_FLUSH_SEC 才写」，
+# 关键节点（新建/收尾/异常）仍强制 flush，进程崩溃最多丢几秒的 op 记录，
+# 不影响 123 侧已执行的真实操作（撤销以 ops 为线索，允许少量缺失）。
+_MANIFEST_FLUSH_SEC = 2.0
+_MANIFEST_LAST = {}
+
+
+def _flush_manifest(manifest, force=False):
+    mid = manifest.get("id")
+    now = time.time()
+    if not force and (now - _MANIFEST_LAST.get(mid, 0)) < _MANIFEST_FLUSH_SEC:
+        return False
+    _MANIFEST_LAST[mid] = now
+    try:
+        _atomic_json(_manifest_path(mid), manifest)
+        return True
+    except Exception as e:
+        log.err("library.apply.manifest", e, mid)
+        return False
+
+
 def _record(manifest, op, **kw):
     rec = {"op": op, "ts": _now()}
     rec.update({k: v for k, v in kw.items() if v is not None})
     manifest.setdefault("ops", []).append(rec)
-    try:
-        _atomic_json(_manifest_path(manifest["id"]), manifest)
-    except Exception as e:
-        log.err("library.apply.manifest", e, manifest.get("id"))
+    _flush_manifest(manifest)
     return rec
 
 
@@ -449,10 +468,8 @@ def _apply_items_impl(item_ids, action_ids=None, dry_run=True, confirm=False, ma
         results.append(item_res)
     manifest["status"] = "done" if all(x.get("ok") for x in results) else "partial"
     manifest["finished_at"] = _now()
-    try:
-        _atomic_json(_manifest_path(manifest_id), manifest)
-    except Exception as e:
-        log.err("library.apply.finalize", e, manifest_id)
+    _flush_manifest(manifest, force=True)
+    _MANIFEST_LAST.pop(manifest_id, None)
     return {"ok": all(x.get("ok") for x in results), "dry_run": False,
             "manifest_id": manifest_id, "items": results,
             "total_items": len(selected), "total_files": total_files}
