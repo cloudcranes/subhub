@@ -40,9 +40,13 @@ def _load_cache():
         _state.update({k: d.get(k, _state[k]) for k in _state})
     except Exception:
         pass
-    if os.environ.get("ALIYUN_REFRESH_TOKEN"):
+    # D3-P2：旧实现无条件用环境变量覆盖缓存里的 refresh_token。阿里云每次刷新都会
+    # 轮换 refresh_token，用旧值覆盖会把刚存下的新 token 打回旧值，下一次刷新即失效
+    # （多进程/多次 refresh 后彻底登不上）。改为：仅当缓存里没有可用 refresh_token
+    # 时才用环境变量引导一次。
+    if os.environ.get("ALIYUN_REFRESH_TOKEN") and not _state.get("refresh_token"):
         _state["refresh_token"] = os.environ["ALIYUN_REFRESH_TOKEN"]
-    if os.environ.get("ALIYUN_DRIVE_ID"):
+    if os.environ.get("ALIYUN_DRIVE_ID") and not _state.get("drive_id"):
         _state["drive_id"] = os.environ["ALIYUN_DRIVE_ID"]
 
 
@@ -135,9 +139,13 @@ def share_list_page(share_id, share_token, parent_file_id="root", limit=100, mar
     return {"ok": True, "items": j.get("items") or [], "next_marker": j.get("next_marker") or ""}
 
 
+_MAX_LIST_PAGES = 200
+
+
 def share_list_all(share_id, share_token, parent_file_id="root"):
     items, marker = [], ""
-    for _ in range(200):
+    truncated = False
+    for _ in range(_MAX_LIST_PAGES):
         r = share_list_page(share_id, share_token, parent_file_id, 100, marker)
         if not r["ok"]:
             return r
@@ -145,7 +153,9 @@ def share_list_all(share_id, share_token, parent_file_id="root"):
         marker = r.get("next_marker") or ""
         if not marker:
             break
-    return {"ok": True, "items": items}
+    else:
+        truncated = bool(marker)  # 跑满页数上限仍有下一页 → 截断
+    return {"ok": True, "items": items, "truncated": truncated}
 
 
 def preview_share(share_id, share_pwd=""):
@@ -173,10 +183,32 @@ def preview_share(share_id, share_pwd=""):
                 out.extend(walk(node["fileId"], rel, depth + 1))
         return out
 
-    tree = walk("root", "")
+    trunc_state = {"v": False}
+
+    def walk2(parent_id, relbase, depth=0):
+        if depth > 8:
+            return []
+        r = share_list_all(share_id, tok, parent_id)
+        if not r.get("ok"):
+            return []
+        if r.get("truncated"):
+            trunc_state["v"] = True
+        out = []
+        for it in r["items"]:
+            name = it.get("name") or ""
+            rel = (relbase + "/" + name) if relbase else name
+            node = {"name": name, "size": int(it.get("size") or 0),
+                    "isDir": (it.get("type") == "folder"), "rel": rel,
+                    "fileId": it.get("file_id") or "", "driveId": it.get("drive_id") or ""}
+            out.append(node)
+            if node["isDir"]:
+                out.extend(walk2(node["fileId"], rel, depth + 1))
+        return out
+
+    tree = walk2("root", "")
     if not tree:
-        return {"ok": False, "error": "分享为空或无法列出", "tree": []}
-    return {"ok": True, "tree": tree, "share_token": tok}
+        return {"ok": False, "error": "分享为空或无法列出", "tree": [], "truncated": trunc_state["v"]}
+    return {"ok": True, "tree": tree, "share_token": tok, "truncated": trunc_state["v"]}
 
 
 # ---------------- 自己的盘 ----------------
@@ -184,7 +216,8 @@ def list_dir(parent_file_id="root", drive_id=None, limit=100):
     h = _auth_headers()
     did = drive_id or refresh().get("drive_id") or ""
     items, marker = [], ""
-    for _ in range(200):
+    truncated = False
+    for _ in range(_MAX_LIST_PAGES):
         body = {"drive_id": did, "parent_file_id": parent_file_id, "limit": limit,
                 "order_by": "name", "order_direction": "ASC"}
         if marker:
@@ -196,7 +229,9 @@ def list_dir(parent_file_id="root", drive_id=None, limit=100):
         marker = j.get("next_marker") or ""
         if not marker:
             break
-    return {"ok": True, "items": items, "drive_id": did}
+    else:
+        truncated = bool(marker)
+    return {"ok": True, "items": items, "drive_id": did, "truncated": truncated}
 
 
 def create_folder(name, parent_file_id="root", drive_id=None):
@@ -243,7 +278,24 @@ def save_share(share_id, share_pwd, file_ids, to_parent_file_id, drive_id=None):
     st, j = _req("POST", "/adrive/v2/batch", {"requests": reqs, "resource": "file"}, h, timeout=60)
     if st != 200:
         return {"ok": False, "error": "batch %s %s" % (st, j.get("message") or j.get("code") or ""), "raw": j}
-    return {"ok": True, "responses": j.get("responses") or [], "raw": j}
+    # D3-P2：batch 逐条返回 status，旧实现无条件 ok:True 直接丢 responses。
+    # 部分 file_id 转存失败（已存在/无权限/超限）时调用方会误以为全部成功，
+    # 造成订阅被标完成但缺集。这里逐条校验，任一非 2xx 即整体失败并带上失败项。
+    responses = j.get("responses") or []
+    failed = []
+    for resp in responses:
+        try:
+            _st = int(resp.get("status") or 0)
+        except Exception:
+            _st = 0
+        if _st < 200 or _st >= 300:
+            failed.append({"id": resp.get("id"), "status": _st,
+                           "message": ((resp.get("body") or {}).get("message")
+                                       or (resp.get("body") or {}).get("code") or "")})
+    if failed:
+        return {"ok": False, "error": "batch 部分失败：%d/%d" % (len(failed), len(responses)),
+                "responses": responses, "failed": failed, "raw": j}
+    return {"ok": True, "responses": responses, "raw": j}
 
 
 def delete_file(file_id, drive_id=None):

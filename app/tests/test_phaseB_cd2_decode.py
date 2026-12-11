@@ -505,3 +505,63 @@ def test_quark_detail_single_page_clean(monkeypatch):
     out = quark._detail("s", "t", "0")
     assert len(out) == 30
     assert quark.last_list_truncated() is False
+
+
+# ---------------- D3-P2：aliyun token / batch / 截断 ----------------
+
+def test_aliyun_env_refresh_token_does_not_clobber_rotated(monkeypatch, tmp_path):
+    from integrations import aliyun
+    import json as _json
+    tokfile = tmp_path / "aliyun_token.json"
+    tokfile.write_text(_json.dumps({"refresh_token": "ROTATED_NEW", "drive_id": "d1"}))
+    monkeypatch.setattr(aliyun, "_TOKEN_FILE", str(tokfile))
+    monkeypatch.setenv("ALIYUN_REFRESH_TOKEN", "STALE_ENV")
+    aliyun._state.update({"refresh_token": "", "access_token": "", "expires_at": 0, "drive_id": ""})
+    aliyun._load_cache()
+    assert aliyun._state["refresh_token"] == "ROTATED_NEW"
+
+
+def test_aliyun_env_refresh_token_bootstraps_when_empty(monkeypatch, tmp_path):
+    from integrations import aliyun
+    import json as _json
+    tokfile = tmp_path / "aliyun_token.json"
+    tokfile.write_text(_json.dumps({}))
+    monkeypatch.setattr(aliyun, "_TOKEN_FILE", str(tokfile))
+    monkeypatch.setenv("ALIYUN_REFRESH_TOKEN", "BOOT_TOKEN")
+    aliyun._state.update({"refresh_token": "", "access_token": "", "expires_at": 0, "drive_id": ""})
+    aliyun._load_cache()
+    assert aliyun._state["refresh_token"] == "BOOT_TOKEN"
+
+
+def test_aliyun_save_share_flags_partial_failure(monkeypatch):
+    from integrations import aliyun
+    monkeypatch.setattr(aliyun, "_auth_headers", lambda: {})
+    monkeypatch.setattr(aliyun, "share_token", lambda *a, **kw: {"share_token": "st"})
+    monkeypatch.setattr(aliyun, "refresh", lambda force=False: {"drive_id": "did"})
+    monkeypatch.setattr(aliyun, "_req", lambda *a, **kw: (
+        200, {"responses": [{"id": "1", "status": 200},
+                            {"id": "2", "status": 409, "body": {"message": "already exists"}}]}))
+    r = aliyun.save_share("s", "", ["a", "b"], "parent")
+    assert r["ok"] is False
+    assert r["failed"] and r["failed"][0]["id"] == "2"
+
+
+def test_aliyun_save_share_all_ok(monkeypatch):
+    from integrations import aliyun
+    monkeypatch.setattr(aliyun, "_auth_headers", lambda: {})
+    monkeypatch.setattr(aliyun, "share_token", lambda *a, **kw: {"share_token": "st"})
+    monkeypatch.setattr(aliyun, "refresh", lambda force=False: {"drive_id": "did"})
+    monkeypatch.setattr(aliyun, "_req", lambda *a, **kw: (
+        200, {"responses": [{"id": "1", "status": 200}]}))
+    r = aliyun.save_share("s", "", ["a"], "parent")
+    assert r["ok"] is True
+
+
+def test_aliyun_share_list_all_marks_truncation(monkeypatch):
+    from integrations import aliyun
+    monkeypatch.setattr(aliyun, "share_list_page",
+                        lambda *a, **kw: {"ok": True, "items": [{"name": "f"}], "next_marker": "next"})
+    monkeypatch.setattr(aliyun, "_MAX_LIST_PAGES", 3)
+    r = aliyun.share_list_all("s", "t", "root")
+    assert r["ok"] is True
+    assert r["truncated"] is True

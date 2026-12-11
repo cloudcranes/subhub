@@ -473,6 +473,11 @@ def _ali_stage_trees(sub, target_name, needed=None):
         tr = pv.get("tree") if pv.get("ok") else None
         if not tr:
             continue
+        # D3-P2：阿里云分享目录列举被翻页上限截断时，tr 只是子集；把它当完整清单
+        # 会漏集。跳过该候选（其他源仍会尝试），避免用残缺树去转存。
+        if pv.get("truncated"):
+            print("[aliyun] 分享 %s 目录列举触达上限，跳过该候选" % c.get("shareId"), flush=True)
+            continue
         trees.append({"shareCode": "ali:" + c["shareId"], "receiveCode": c.get("pwd", ""),
                       "tree": tr, "quality": None, "channel": "阿里云盘", "via": "aliyun",
                       "note": c.get("note", ""),
