@@ -61,6 +61,28 @@ except Exception as _e:
         log.err("app.migrate_legacy_data", _e)
     except Exception:
         pass
+# R4-D P1-9 / §6-9：migrate.py 通道缺失自检（live 未设 MIGRATE_PY 时 /api/reap/* 全部失效且无告警）。
+try:
+    from services import reap as _reap_boot
+    _ra_boot = _reap_boot.available() or {}
+    if not _ra_boot.get("ok"):
+        log.warn("reap.unavailable", "本地清理通道不可用：%s（/api/reap/* 将全部失败）"
+                 % _ra_boot.get("reason"))
+except Exception as _e:
+    try:
+        log.warn("reap.selfcheck", _e)
+    except Exception:
+        pass
+# R4-C P1-12：启动期回收上次崩溃遗留的 running manifest（否则 rollback 永久拒绝）。
+# 只在进程启动时跑一次；单进程部署下不会误伤本进程正在执行的 apply。
+try:
+    from services import library_apply as _la_boot
+    _la_boot.recover_stale_manifests()
+except Exception as _e:
+    try:
+        log.warn("app.recover_stale_manifests", _e)
+    except Exception:
+        pass
 
 _API_GROUPS = (cd2api, overview, search, subs, cloud, feiniu, tasks, settings, reap_api, dashboard, downloads, review, runtime, xunlei, library)
 

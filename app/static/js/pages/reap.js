@@ -1,7 +1,23 @@
 /* reap.js — 本地热缓存清理（保留原始输出便于排查） */
+/* R4-D P1-9 / §6-9：后端 MIGRATE_PY 未配置时 /api/reap/* 全部失败且此前无任何提示，
+   这里按 /api/runtime 的 reap.available 显式告警，避免「功能坏了」无从发现。 */
+async function reapAvailBanner() {
+  const box = $('#reapwarn');
+  if (!box) return;
+  let rp = null;
+  try { const r = await api('/api/runtime'); rp = (r && r.reap) || null; } catch (e) { rp = null; }
+  if (!rp) { box.innerHTML = ''; return; }
+  if (rp.available === false) {
+    box.innerHTML = '<div class="notice warn">本地清理通道不可用：' + esc(rp.reason || 'MIGRATE_PY 未配置') +
+      '（扫描 / 预演 / 执行都会失败，请先在 .env 配置 MIGRATE_PY）</div>';
+  } else {
+    box.innerHTML = '';
+  }
+}
 function loadReap() {
   const o = $('#reapout');
   if (o && !o.textContent) o.textContent = '点「扫描」查看当前本地热缓存概况。';
+  reapAvailBanner();
 }
 function _reapParams() {
   return {

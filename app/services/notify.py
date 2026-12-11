@@ -34,6 +34,18 @@ def _redact(s):
             m = pu.rstrip("/").rsplit("/", 1)
             if len(m) == 2 and len(m[1]) >= 8 and m[1] in s:
                 s = s.replace(m[1], "***")
+        # R4-C P1-10：飞书 webhook 末段是机器人 token（.../open-apis/bot/v2/hook/<token>），
+        # 异常信息里带 URL 时同样会泄漏，此前未脱敏。
+        fw = config.g("NOTIFY_FEISHU_WEBHOOK", "") or ""
+        if fw:
+            if fw in s:
+                s = s.replace(fw, "***")
+            m = fw.rstrip("/").rsplit("/", 1)
+            if len(m) == 2 and len(m[1]) >= 8 and m[1] in s:
+                s = s.replace(m[1], "***")
+        # 兜底：任意 hook/<token> 形态
+        import re as _re
+        s = _re.sub(r"(hook/)[A-Za-z0-9_\-]{8,}", r"\1***", s)
         return s
     except Exception:
         return str(s or "")
@@ -54,7 +66,18 @@ def _notify_worker():
                     _NOTIFY_CV.wait()
                 fn = _NOTIFY_Q.pop(0)
             try:
-                fn()
+                _res = fn()
+                # R4-C P1-10：_send_sync 的业务失败（HTTP 200 但 code!=0 / ok=false /
+                # 全部渠道异常）是通过返回值 errors 表达的，此前被 worker 直接丢弃 →
+                # 「通知没送到」永远无从发现（只有抛异常才留痕）。
+                if isinstance(_res, dict):
+                    _errs = [str(x) for x in (_res.get("errors") or [])]
+                    if _errs or not _res.get("ok", True):
+                        try:
+                            log.warn("notify.failed",
+                                     _redact("; ".join(_errs) or "sent=%s" % _res.get("sent")))
+                        except Exception:
+                            pass
             except Exception as e:
                 # A-5：后台发送失败绝不能静默丢弃——留 warn 日志（脱敏后），否则「通知没送到」
                 # 这件事永远无从发现。
@@ -67,29 +90,55 @@ def _notify_worker():
 
 
 def _ensure_worker():
+    """确保后台 worker 已启动；返回 True 表示可用。
+
+    R4-C P1-10：t.start() 抛错时必须复位 _NOTIFY_STARTED，否则标志恒 True，
+    队列永久停摆且不再重试启动（此前无 try/except）。
+    """
     if _NOTIFY_STARTED[0]:
-        return
+        return True
     with _NOTIFY_CV:
         if _NOTIFY_STARTED[0]:
-            return
+            return True
         _NOTIFY_STARTED[0] = True
     t = threading.Thread(target=_notify_worker, name="notify-worker", daemon=True)
-    t.start()
+    try:
+        t.start()
+    except Exception as e:
+        with _NOTIFY_CV:
+            _NOTIFY_STARTED[0] = False
+        try:
+            log.warn("notify.worker_start", _redact(e))
+        except Exception:
+            pass
+        return False
+    return True
 
 
 def _enqueue(fn):
-    _ensure_worker()
+    """入队；返回 True 表示已入队，False 表示 worker 起不来或队列已满（调用方需知情）。
+
+    R4-C P1-10：此前返回 None，send() 无条件回 {"ok": True, "queued": True}，
+    队列满/worker 挂掉时上层（alert.fire 冷却记账）会误判「已送达」。
+    """
+    if not _ensure_worker():
+        try:
+            log.warn("notify.drop", "后台 worker 不可用，丢弃一条通知")
+        except Exception:
+            pass
+        return False
     with _NOTIFY_CV:
         # 队列上限，防止异常场景无限堆积。
         if len(_NOTIFY_Q) < 500:
             _NOTIFY_Q.append(fn)
             _NOTIFY_CV.notify()
-        else:
-            # A-12：队列满时此前静默丢弃，现留 warn（脱敏），避免「通知没送到」无从发现。
-            try:
-                log.warn("notify.drop", "通知队列已满(500)，丢弃一条")
-            except Exception:
-                pass
+            return True
+        # A-12：队列满时此前静默丢弃，现留 warn（脱敏），避免「通知没送到」无从发现。
+        try:
+            log.warn("notify.drop", "通知队列已满(500)，丢弃一条")
+        except Exception:
+            pass
+        return False
 
 
 def configured():
@@ -131,7 +180,9 @@ def send(text, title=""):
         return {"ok": False, "errors": ["empty"]}
     if not configured():
         return {"ok": True, "sent": 0, "errors": [], "queued": False}
-    _enqueue(lambda: _send_sync(text, title))
+    if not _enqueue(lambda: _send_sync(text, title)):
+        # R4-C P1-10：入队失败如实回 ok=False，让 alert.fire 不记冷却、下次还能重试。
+        return {"ok": False, "queued": False, "errors": ["queue_full_or_worker_down"]}
     return {"ok": True, "queued": True}
 
 

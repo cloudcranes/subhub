@@ -150,6 +150,12 @@ def snapshot():
                 "total": rec["total"],
                 "msg": rec["msg"],
             })
+    # R4-D P1-9 / §6-9：暴露本地清理通道可用性，前端据此显式告警。
+    try:
+        from services import reap as _reap
+        _ra = _reap.available() or {}
+    except Exception:
+        _ra = {"ok": False, "reason": "reap 模块不可用"}
     return {
         "ok": True,
         "ts": int(time.time()),
@@ -157,6 +163,7 @@ def snapshot():
         "jobs_sig": _jobs_sig(),
         "running": running,
         "progress": progress,
+        "reap": {"available": bool(_ra.get("ok")), "reason": str(_ra.get("reason") or "")},
     }
 
 

@@ -134,6 +134,7 @@ def test_send_sync_records_transport_error(monkeypatch):
 def test_send_queues_when_push_configured(monkeypatch):
     _cfg(monkeypatch)
     queued = []
-    monkeypatch.setattr(notify, "_enqueue", lambda fn: queued.append(fn))
+    # R4-Tier3：_enqueue 契约改为返回 bool（入队成功 True / 队列满或 worker 起不来 False）
+    monkeypatch.setattr(notify, "_enqueue", lambda fn: (queued.append(fn), True)[1])
     r = notify.send("正文", "标题")
     assert r == {"ok": True, "queued": True} and len(queued) == 1

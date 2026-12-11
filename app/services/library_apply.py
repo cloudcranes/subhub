@@ -68,6 +68,55 @@ def _manifest_path(mid):
     return os.path.join(MANIFEST_DIR, "%s.json" % mid)
 
 
+def recover_stale_manifests():
+    """R4-C P1-12：进程启动期把仍标 running 的 manifest 改写为 interrupted。
+
+    单进程部署（cmd/* 不导入 db，apply 只在本进程线程内跑，_APPLY_LOCK 是进程内锁），
+    因此启动时仍为 running 的 manifest 必然是上一次进程崩溃/被杀遗留：apply 中断但 manifest
+    停在 running，而 rollback 见到 running 会永久拒绝（"仍处 running，暂不能回滚"），
+    用户无法收拾残局。本函数只在进程启动时调用一次，不在 apply/rollback 期间调用，
+    避免误伤本进程正在跑的 manifest。
+    返回被改写的 manifest id 列表。
+    """
+    out = []
+    try:
+        if not os.path.isdir(MANIFEST_DIR):
+            return out
+        for fn in sorted(os.listdir(MANIFEST_DIR)):
+            if not fn.endswith(".json") or fn.startswith("."):
+                continue
+            p = os.path.join(MANIFEST_DIR, fn)
+            try:
+                man = _read_json(p, {})
+            except Exception:
+                continue
+            if not isinstance(man, dict) or str(man.get("status") or "") != "running":
+                continue
+            mid = str(man.get("id") or fn[:-5])
+            man["status"] = "interrupted"
+            man["interrupted_at"] = _now()
+            man["recovered"] = "startup"
+            try:
+                _atomic_json(p, man)
+                out.append(mid)
+                try:
+                    log.warn("library.apply.stale",
+                             "manifest %s 启动时仍为 running，已标记 interrupted（可回滚）" % mid)
+                except Exception:
+                    pass
+            except Exception as e:
+                try:
+                    log.err("library.apply.recover", e, mid)
+                except Exception:
+                    pass
+    except Exception as e:
+        try:
+            log.err("library.apply.recover", e)
+        except Exception:
+            pass
+    return out
+
+
 def _new_manifest(items):
     mid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
     return mid, {

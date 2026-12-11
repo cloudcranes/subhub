@@ -1214,7 +1214,7 @@ def _fail_prebuilt_job(job_id, msg):
     回写为 fail 并给出原因，避免 job 永久卡 queued、UI 显示"已启动"却无任何记录。"""
     try:
         if job_id:
-            db.update_job(int(job_id), "fail", str(msg)[:480])
+            _final_job_status(int(job_id), "fail", str(msg)[:480])
     except Exception:
         pass
 
@@ -1428,7 +1428,7 @@ def _run_pan(sid, apply, job_id=None):
             pass
         try:
             if job_id:
-                db.update_job(job_id, "stopped", "排队期已取消（未执行转存）")
+                _final_job_status(job_id, "stopped", "排队期已取消（未执行转存）")
             else:
                 db.add_job("pan_run", sub["name"], "stopped", "排队期已取消（未执行转存）", sid=sid)
         except Exception:
@@ -1579,7 +1579,7 @@ def _run_pan(sid, apply, job_id=None):
                 nr = _backoff_next(fc)
                 _alert_sub_fail(sub, fc, res.get("msg", ""))
                 try:
-                    db.update_job(jid, "timeout", res["msg"], res)
+                    _final_job_status(jid, "timeout", res["msg"], res)
                 except Exception:
                     pass
                 try:
@@ -1608,7 +1608,7 @@ def _run_pan(sid, apply, job_id=None):
                 _mv = res.get("moved")
                 _nmv = len(_mv) if isinstance(_mv, list) else int(res.get("moved_count") or 0)
                 _mmsg = res.get("msg") or "已按请求停止"
-                db.update_job(jid, "stopped", _mmsg, res)
+                _final_job_status(jid, "stopped", _mmsg, res)
                 db.set_pan_sched(sid, last_run=db.now(), last_status="stopped", last_moved=_nmv)
                 set_progress(sid, running=False, phase="stopped", moved=_nmv, msg=_mmsg)
                 try:
@@ -1625,7 +1625,7 @@ def _run_pan(sid, apply, job_id=None):
             partial = ok and apply and (res.get("still_missing") or res.get("coverage_missing") or res.get("strm_failed"))
             _jst = "done" if (ok and not partial) else ("skip" if (not ok and (skip_kind or pending or infra)) else ("partial" if partial else "fail"))
             try:
-                db.update_job(jid, _jst, res.get("msg", ""), res)
+                _final_job_status(jid, _jst, res.get("msg", ""), res)
             except Exception as _e:
                 # C-P2-8：主状态写失败只记日志，不让成功运行被外层 except 记为 error+退避。
                 log.warn("transfer.state_write", _e)
@@ -1739,7 +1739,7 @@ def _run_pan(sid, apply, job_id=None):
             # finally，job 永久停在 running、订阅无 fail/退避——最坏情况永久卡死不再重试。
             if jid:
                 try:
-                    db.update_job(jid, "error", str(e))
+                    _final_job_status(jid, "error", str(e))
                 except Exception:
                     pass
             try:
@@ -1939,21 +1939,49 @@ def _transfer_share(share_code, receive_code, category, target_name, apply=False
     t = {"shareCode": share_code, "receiveCode": receive_code, "tree": tree, "items": items, "via": "123"}
     return _clouds.dest().save_group(t, picks, category, target_name or picks[0])
 
+# R4-C P1-11：终态集合（db._TERMINAL_STATUSES 的超集，补 error / partial / skipped）。
+# job 一旦落到其中任一状态，就不该被「迟到的另一个终态写」改掉。
+_FINAL_STATUSES = frozenset((
+    "done", "fail", "error", "skip", "skipped", "partial",
+    "timeout", "stopped", "interrupted", "orphaned",
+))
+# 「中断类」终态：既不能被后台收尾线程的 done/fail 覆盖，也不能覆盖已落定的其它终态。
+_INTERRUPT_STATUSES = frozenset(("timeout", "stopped"))
+
+
 def _final_job_status(jid, status, message, detail=None):
-    """C-2：写终态前先读当前 status，若已被主线程标记为 timeout（或用户 stopped），
-    不覆盖——否则超时后仍在后台收尾的 daemon 线程会把 job 改回 done/fail，掩盖真实超时，
-    让前端误以为转存成功。"""
+    """C-2 / R4-C P1-11：写 job 状态前先读当前 status，双向保护终态不被覆盖。
+
+    - 正向（C-2）：已被主线程标记 timeout/stopped 时，后台仍在收尾的 daemon 线程不得把 job
+      改回 done/fail/error——否则掩盖真实超时，前端误以为转存成功。
+    - 反向（R4-C P1-11）：job 已落定为其它终态（done/fail/error/skip/partial/interrupted/
+      orphaned）时，迟到的 timeout/stopped 也不得覆盖——主线程 join 超时与子线程收尾存在竞态，
+      on_timeout 可能晚于 impl 的终态写，把「其实已完成」改写成超时并触发退避重试。
+    - jid 为空（0/None/非数字）直接返回，不去 db.get_job(0) 误读。
+    """
+    try:
+        jid = int(jid)
+    except Exception:
+        return
+    if jid <= 0:
+        return
     try:
         cur = db.get_job(jid)
         _cs = str((cur or {}).get("status") or "")
     except Exception:
         _cs = ""
-    if _cs in ("timeout", "stopped") and status not in ("timeout", "stopped"):
-        try:
-            _tflog("[job] 保留终态 %s，忽略后台线程的 %s（job=%s）" % (_cs, status, jid))
-        except Exception:
-            pass
-        return
+    if _cs and _cs != str(status):
+        _keep = ""
+        if _cs in _INTERRUPT_STATUSES and str(status) not in _INTERRUPT_STATUSES:
+            _keep = _cs
+        elif str(status) in _INTERRUPT_STATUSES and _cs in _FINAL_STATUSES:
+            _keep = _cs
+        if _keep:
+            try:
+                _tflog("[job] 保留终态 %s，忽略 %s（job=%s）" % (_keep, status, jid))
+            except Exception:
+                pass
+            return
     try:
         db.update_job(jid, status, message, detail)
     except Exception as e:
@@ -2025,7 +2053,7 @@ def _run_share_transfer(share_code, receive_code, category, target_name, apply, 
     _lk = _dir_lock(category, target_name, share_code)
     if not _lk.acquire(blocking=False):
         if job_id:
-            db.update_job(int(job_id), "skip", "同一目标正在转存中，跳过重复提交")
+            _final_job_status(int(job_id), "skip", "同一目标正在转存中，跳过重复提交")
         return
     # C-1：锁的释放交给 _run_with_timeout 的 on_finish（fn 真正结束时回调），而非主线程返回即释放。
     # 否则整包转存墙钟超时后主线程先 release，daemon 子线程仍在写目标目录 → 并发保护失效。
@@ -2057,7 +2085,7 @@ def _run_share_transfer_locked(share_code, receive_code, category, target_name, 
         (share_code, receive_code, category, target_name, apply, job_id),
         run_max_seconds(),
         "整包转存超时（%ds）",
-        lambda _msg: db.update_job(int(job_id), "timeout", _msg, {"ok": False, "timeout": True})
+        lambda _msg: _final_job_status(int(job_id), "timeout", _msg, {"ok": False, "timeout": True})
         if job_id else None,
         on_finish=on_finish)
 
@@ -2956,7 +2984,7 @@ def _run_selective_transfer(share_code, receive_code, category, target_name, pic
     _lk = _dir_lock(category, target_name, share_code)
     if not _lk.acquire(blocking=False):
         if job_id:
-            db.update_job(int(job_id), "skip", "同一目标正在转存中，跳过重复提交")
+            _final_job_status(int(job_id), "skip", "同一目标正在转存中，跳过重复提交")
         return
     # C-1：锁释放交给 on_finish（fn 真正结束时回调），理由同 _run_share_transfer。
     _rel_once = {"done": False}
@@ -2984,7 +3012,7 @@ def _run_selective_transfer_locked(share_code, receive_code, category, target_na
         (share_code, receive_code, category, target_name, picks, apply, job_id),
         run_max_seconds(),
         "选择性转存超时（%ds）",
-        lambda _msg: db.update_job(int(job_id), "timeout", _msg, {"ok": False, "timeout": True})
+        lambda _msg: _final_job_status(int(job_id), "timeout", _msg, {"ok": False, "timeout": True})
         if job_id else None,
         on_finish=on_finish)
 

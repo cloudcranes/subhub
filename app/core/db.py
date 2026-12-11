@@ -541,21 +541,23 @@ def backup(dest=None):
         dest = os.path.join(bdir, "subhub-%s.db" % datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     res = {"ok": False, "path": dest, "bytes": 0, "integrity": ""}
     try:
-        with _lock:
-            src = conn()
-            dst = sqlite3.connect(dest)
+        # R4-C P1-12：在线备份不持进程级 _lock。sqlite3 backup API 对源库是只读操作、
+        # WAL 下本身并发安全；持 _lock 会让整个进程的所有 DB 写在大库备份期间
+        # （可达数十秒到数分钟）全部阻塞，表现为「整个应用卡住」。
+        src = conn()
+        dst = sqlite3.connect(dest)
+        try:
+            src.backup(dst)
             try:
-                src.backup(dst)
-                try:
-                    dst.execute("PRAGMA journal_mode=DELETE")
-                except Exception:
-                    pass
-            finally:
-                dst.close()
-                try:
-                    src.close()
-                except Exception:
-                    pass
+                dst.execute("PRAGMA journal_mode=DELETE")
+            except Exception:
+                pass
+        finally:
+            dst.close()
+            try:
+                src.close()
+            except Exception:
+                pass
         try:
             res["bytes"] = os.path.getsize(dest)
         except Exception:
@@ -576,7 +578,8 @@ def backup(dest=None):
 def integrity_check():
     """在线完整性检查（返回 'ok' 或错误文本）。"""
     try:
-        with _lock, connx() as c:
+        # R4-C P1-12：同 backup —— 只读检查不持进程级 _lock，避免全库扫描期间阻塞所有写入。
+        with connx() as c:
             row = c.execute("PRAGMA integrity_check").fetchone()
             return str(row[0]) if row else ""
     except Exception as e:
@@ -618,8 +621,11 @@ def prune_history(job_keep=2000, notif_keep=1000):
     try:
         with _lock, connx() as c:
             # 只保留最新 N 条终态 job；排队/运行中的绝不删。
+            # R4-C P1-12：待人工复核（review=1）的 job 不裁剪——review 队列按 job 行展示，
+            # 删掉 job 行会让待复核条目失去归属、resolve_review 也无从关闭。
             cur = c.execute(
                 "DELETE FROM job WHERE status NOT IN ('queued','running','downloading') "
+                "AND COALESCE(review, 0) = 0 "
                 "AND id NOT IN (SELECT id FROM job ORDER BY id DESC LIMIT ?)",
                 (_job_keep,))
             res["jobs"] = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
