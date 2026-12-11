@@ -144,7 +144,12 @@ P0-3 是 P0-1/P0-2 的放大器：拿到令牌（0.0.0.0 免鉴权即可）→ �
 
 ### 7.2 后续梯队
 
-待办：第三梯队（A-5/A-6/B-4/D-1/D-2/D-4/D-7/E-1/E-4/E-5/B-1/B-3）、第四梯队（其余 P2）。逐批修复后在此追加。
+待办：第四梯队（其余 P2）。逐批修复后在此追加。
+
+#### 7.2.2 第三梯队（可运维性与体验）——✅ 已完成（commit `36f8d6b`）
+
+| 项 | 状态 | 说明 |
+|----|------|------|
 
 #### 7.2.1 第二梯队（数据正确性）——✅ 已完成（commit `7723311`）
 
@@ -159,3 +164,17 @@ P0-3 是 P0-1/P0-2 的放大器：拿到令牌（0.0.0.0 免鉴权即可）→ �
 | C-2 | ✅ 已修 | 新增 `_final_job_status(jid,...)`：写终态前读当前 status，已是 `timeout`/`stopped` 则不覆盖（仅 `_tflog` 留痕）；两个 impl 的 3 处 `db.update_job(jid,...)` 全改为 `_final_job_status`，超时后 daemon 收尾不再把 timeout 盖成 done/fail。 |
 
 回归测试：`app/tests/test_r3_tier2_c1_c2.py`（6 项：on_finish 子线程/同步回调、超时后锁未提前释放、done 不覆盖 timeout、fail 不覆盖 stopped、普通更新）。全量 **1130 passed**；node `NODE_FAIL=0`；`build_clean.py --check` CHECK OK。踩坑：`_run_with_timeout` 的 `int(limit)` 会把 0.05 截为 0 走同步分支，测试须用整秒。
+| B-1 | ✅ 已修 | `api/settings.py` 新增 `_chk_user`（`^[A-Za-z0-9_][A-Za-z0-9_.\-]{0,31}$`，拒前导 `-`/`.`）；`_ENV_CHECKS["QBT_VPS_SSH_USER"]/["ARIA2_VPS_SSH_USER"]=_chk_user`、`["QBT_VPS_SSH_KEY"]=_chk_abs_path_opt`；`services/aria2_vps.py:110` 与 `services/qbt_vps.py:146` 的 `user@host` 改为 `args += ["--", "user@host"]` 终止 ssh getopt，堵 ProxyCommand 注入。 |
+| B-3 | ✅ 已修 | `app/app.py` `_is_local_addr`/`_ip_is_loopback`/`_ip_is_private` 对空 ip 不再返回 True（异常 TCP 空 ip 判非本机），`_is_local_effective` 仅对 None/str 真 unix 短路；`_token_disclosure_allowed` 的 local 模式由 `_is_unix_conn` 显式放行 unix。`api/settings.py` `_is_local` 同步收紧。 |
+| A-5 | ✅ 已修 | `services/notify.py` 新增 `_redact`（剥 TG token/`botN:xxx`/push URL token），`_notify_worker` 的 `except: pass` 改 `log.warn(_redact(e))`，TG `ok=false` 记 errors；feishu/push/tg 的 `str(e)` 全脱敏。 |
+| A-6 | ✅ 已修 | `core/alert.py` 新增 `_INFLIGHT` 并发闸；`fire()` 仅在 send `ok` 后写 `_LAST` 冷却（失败不记），挡并发重复发送并保留失败可见。 |
+| B-4 | ✅ 已修 | `api/settings.py` GET 掩码 `sens` 加 `WEBHOOK` + `_SENSITIVE_URL_KEYS`（`NOTIFY_PUSH_URL`/`NOTIFY_FEISHU_WEBHOOK`）命中即 `***`。 |
+| D-1 | ✅ 已修 | `cmd/main` `log_msg` 定义前移到 venv/requests 探测之前（原在后导致 command not found、回退告警丢失）。 |
+| D-2 | ✅ 已修 | `cmd/main` `stop_process` SIGKILL 后复核仍存活则 `log_msg` + `return 1`（原无条件 return 0 假成功）。 |
+| D-4 | ✅ 已修 | `deploy_subhub.sh` `snapshot_and_backup` 数据库改用 `sqlite3 .backup` 在线一致性备份（无 sqlite3 回退 cp 并告警），避免服务运行时 cp 半写 db。 |
+| D-7 | ✅ 已修 | `deploy_subhub.sh` 新增 `drain_inflight`：停服前轮询 `job` 表 `status='running'` 计数并等待收尾（`DEPLOY_DRAIN_SECONDS` 默认 120s），错开部署窗口与在途转存。 |
+| E-1 | ✅ 已修 | `static/js/pages/tasks.js` `loadTasks` 错误分支清 `_TASK_SIG`，避免下次成功返回内容与旧签名相同致 `renderTasks` 早退不重绘。 |
+| E-4 | ✅ 已修 | `static/js/pages/subs.js` `subBatch` 返回响应；`batchDelete` 仅在后端 `ok!==false` 且 `deleted>=实际选中数`（事务全删）时 `offerUndo`，避免部分删除时把未删项重建为重复。 |
+| E-5 | ✅ 已修 | `static/js/api.js` body 读取纳入超时窗口（`res.text()` 在 timer 仍生效时读取，abort 同时中止 body 流），响应体卡死不再永久挂起。 |
+
+回归测试：`app/tests/test_security_v2231.py::test_b3_empty_tcp_ip_not_local`（B-3）、`test_aria2_settings_v2231.py::test_b1_ssh_user_validation`/`test_b1_ssh_key_must_be_abs`（B-1）、`test_p0_security_data.py` 10 项（含 unix local 恢复）全过。全量 **1133 passed**；node `NODE_FAIL=0`；`build_clean.py --check` CHECK OK。踩坑：`test_token_disclosure_local_mode_restores_unix` 期望 local 模式下 unix 网关放行——B-3 收紧空 ip 后须在 `_token_disclosure_allowed` local 分支用 `_is_unix_conn` 显式放行 unix（而非依赖空 ip=本机）。
