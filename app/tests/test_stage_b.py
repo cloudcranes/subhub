@@ -69,7 +69,9 @@ def test_search_no_base_degrades(env):
 
 def test_search_fetch_error_degrades(env, monkeypatch):
     env["BTNULL_ENABLE"] = "1"
-    env["BTNULL_BASE"] = "http://127.0.0.1:1"
+    # D3-P2：BTNULL_BASE 现在拒绝内网/回环，改用解析得到的公网地址，
+    # 靠 monkeypatch._fetch 抛异常来模拟站点不可达。
+    env["BTNULL_BASE"] = "https://example.com"
     env["BTNULL_TIMEOUT"] = "1"
     # 用会抛异常的 fetch 模拟站点不可达
     monkeypatch.setattr(btnull, "_fetch", lambda url, t: (_ for _ in ()).throw(RuntimeError("boom")))
@@ -114,9 +116,21 @@ def test_disabled_apply_passthrough(env):
     assert transfer._btn_apply("k", list(base)) == base
 
 
+def test_search_rejects_private_base(env, monkeypatch):
+    env["BTNULL_ENABLE"] = "1"
+    env["BTNULL_BASE"] = "http://127.0.0.1:1"
+    assert btnull.search_links("某剧") == []
+
+
+def test_search_rejects_metadata_ip(env, monkeypatch):
+    env["BTNULL_ENABLE"] = "1"
+    env["BTNULL_BASE"] = "http://169.254.169.254"
+    assert btnull.search_links("某剧") == []
+
+
 def test_consecutive_fail_alert(env, monkeypatch):
     env["BTNULL_ENABLE"] = "1"
-    env["BTNULL_BASE"] = "http://x"
+    env["BTNULL_BASE"] = "https://example.com"
     env["BTNULL_ALERT_THRESHOLD"] = "2"
     env["BTNULL_ALERT_COOLDOWN"] = "3600"
     calls = []

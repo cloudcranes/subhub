@@ -565,3 +565,47 @@ def test_aliyun_share_list_all_marks_truncation(monkeypatch):
     r = aliyun.share_list_all("s", "t", "root")
     assert r["ok"] is True
     assert r["truncated"] is True
+
+
+# ---------------- D3-P2：btnull 基址校验 ----------------
+
+def test_btnull_rejects_private_and_loopback(monkeypatch):
+    from integrations import btnull
+    from core import config
+    real_g = config.g
+    for bad in ["127.0.0.1", "http://127.0.0.1/x", "http://192.168.1.5",
+                "http://10.0.0.1", "http://169.254.169.254", "localhost",
+                "http://[::1]"]:
+        monkeypatch.setattr(config, "g", lambda k, d="", _b=bad: _b if k == "BTNULL_BASE" else real_g(k, d))
+        monkeypatch.setattr(btnull, "enabled", lambda: True)
+        assert btnull.search_links("x") == [], bad
+
+
+def test_btnull_adds_https_scheme(monkeypatch):
+    from integrations import btnull
+    from core import config
+    real_g = config.g
+    monkeypatch.setattr(config, "g",
+                        lambda k, d="": "example.com" if k == "BTNULL_BASE" else real_g(k, d))
+    monkeypatch.setattr(btnull, "enabled", lambda: True)
+    seen = {}
+
+    def fake_fetch(url, timeout=None):
+        seen["url"] = url
+        return "<html></html>"
+
+    monkeypatch.setattr(btnull, "_fetch", fake_fetch)
+    monkeypatch.setattr(btnull, "_extract", lambda h: ([], True))
+    btnull.search_links("x")
+    assert seen["url"].startswith("https://example.com/")
+
+
+def test_is_private_host_basic():
+    from integrations import btnull
+    assert btnull._is_private_host("10.1.2.3") is True
+    assert btnull._is_private_host("127.0.0.1") is True
+    assert btnull._is_private_host("169.254.169.254") is True
+    assert btnull._is_private_host("::1") is True
+    # 公网域名（不做 DNS 也可能返回，允许 True（解析失败保守拒绝）或 False；
+    # 用 IP 字面量做稳定断言）
+    assert btnull._is_private_host("8.8.8.8") is False

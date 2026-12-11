@@ -22,6 +22,8 @@
 import re
 import time
 import urllib.parse
+import ipaddress
+import socket
 import urllib.request
 
 from core import config
@@ -124,6 +126,31 @@ def _extract(html):
     return out, bool(out)
 
 
+def _is_private_host(host):
+    """回环/私有/链路本地/link-local 判定（含 IP 字面量与 localhost）。"""
+    h = (host or "").strip("[]").lower()
+    if h in ("localhost", "::1", "0.0.0.0"):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        # 域名：解析一次再判（解析失败按可疑处理，直接拒绝更安全）
+        try:
+            infos = socket.getaddrinfo(h, None)
+        except Exception:
+            return True
+        for info in infos:
+            try:
+                if ipaddress.ip_address(info[4][0]).is_private or \
+                   ipaddress.ip_address(info[4][0]).is_loopback or \
+                   ipaddress.ip_address(info[4][0]).is_link_local:
+                    return True
+            except Exception:
+                return True
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
+
 def search_links(keyword, limit=None):
     """搜索 BTNull，返回网盘直链候选（123/夸克）。
 
@@ -141,6 +168,21 @@ def search_links(keyword, limit=None):
         if mx:
             mx.inc("btn_search_total")
             mx.inc("btn_parse_fail")
+        return []
+    # D3-P2：旧实现直接把 BTNULL_BASE 拼到路径前，配置成 `evil.com`（缺协议）会被
+    # requests 当非法 URL 抛错，配置成内网地址则变成服务端请求内网的入口（SSRF）。
+    # 这里强制 http(s)（缺协议自动补 https），并拒绝回环/内网/链路本地地址。
+    if not re.match(r"^https?://", base, re.I):
+        base = "https://" + base
+    try:
+        _host = (urllib.parse.urlparse(base).hostname or "").lower()
+    except Exception:
+        _host = ""
+    if not _host or _is_private_host(_host):
+        if mx:
+            mx.inc("btn_search_total")
+            mx.inc("btn_parse_fail")
+        _maybe_alert(_FAIL["consec"], "BTNULL_BASE 非法或指向内网，已拒绝：%s" % base)
         return []
     path = str(config.g("BTNULL_SEARCH_PATH", "/search?q={kw}") or "/search?q={kw}")
     url = base + path.replace("{kw}", urllib.parse.quote(kw))
