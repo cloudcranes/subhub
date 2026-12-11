@@ -901,6 +901,15 @@ def _download_file(tid, url, path, total):
             return st.get("status") if st else "paused"
     for t in ths:
         t.join(timeout=5)
+    # C-P2-26：合并窗口内到达的取消不能被忽略——合并前复查状态。
+    _st_pre = _one(tid)
+    if _st_pre and _st_pre.get("status") == "cancelled":
+        for p in parts:
+            try: os.remove(p)
+            except Exception: pass
+        _dl_meta_rm(meta_path)
+        _set(tid, speed=0, eta=0)
+        return "cancelled"
     if stop["f"] and err["e"]:
         _set(tid, status="error", err=err["e"], speed=0, eta=0, msg="下载异常：%s" % err["e"])
         return "error"
@@ -936,6 +945,14 @@ def _download_file(tid, url, path, total):
             try: os.remove(p)
             except Exception: pass
         _dl_meta_rm(meta_path)
+    # C-P2-26：合并完成、置 done 前再复查一次，避免 merge 期间到达的取消被吞成 done。
+    _st_post = _one(tid)
+    if _st_post and _st_post.get("status") == "cancelled":
+        try: os.remove(path)
+        except Exception: pass
+        _dl_meta_rm(meta_path)
+        _set(tid, speed=0, eta=0)
+        return "cancelled"
     sz = os.path.getsize(path) if os.path.isfile(path) else 0
     _set(tid, status="done", downloaded=sz, speed=0, eta=0, msg="完成（%s）" % _human(sz))
     return "done"

@@ -226,3 +226,33 @@ def test_d4p29_transfer_rejects_nonstring_sharecode(monkeypatch):
                               {"shareCode": 12345}, None)
     assert ok is True
     assert h.code == 400 and "shareCode" in (h.obj or {}).get("error", "")
+
+
+def test_cp26_cancel_during_merge_not_marked_done(tmp_path, monkeypatch):
+    """C-P2-26：合并阶段到达的取消不应被吞成 done。模拟多连接下载完成后，
+    在置 done 前状态变为 cancelled → 应清理最终文件并返回 cancelled。"""
+    import services.downloader as D
+    path = str(tmp_path / "f.bin")
+    total = 1024 * 1024
+    with open(path + ".part", "wb") as f:
+        f.write(b"\0" * total)
+    monkeypatch.setattr(D, "_supports_range", lambda u: False)   # conn=1 单片
+    calls = {"n": 0}
+    def _one(tid):
+        calls["n"] += 1
+        # pre 复查返回 downloading（下载循环正常结束），post 复查返回 cancelled
+        return {"status": "downloading"} if calls["n"] == 1 else {"status": "cancelled"}
+    monkeypatch.setattr(D, "_one", _one)
+    monkeypatch.setattr(D, "_set", lambda tid, **kv: None)
+    monkeypatch.setattr(D, "_dl_touch", lambda tid: None)
+    monkeypatch.setattr(D, "_dl_meta_rm", lambda mp: None)
+    # 分片已完成：done=[total] → tot==total，跳过 size-mismatch
+    monkeypatch.setattr(D, "_dl_resume_plan", lambda *a, **k: ([total], path + ".meta"))
+    monkeypatch.setattr(D.time, "sleep", lambda s: None)
+    def _fake_thread(*a, **k):
+        return type("T", (), {"daemon": True, "start": lambda self: None,
+                              "is_alive": lambda self: False, "join": lambda self, **kw: None})()
+    monkeypatch.setattr(D.threading, "Thread", _fake_thread)
+    ret = D._download_file(1, "http://x/y", path, total)
+    assert ret == "cancelled"
+    assert not __import__("os").path.exists(path)

@@ -193,3 +193,16 @@ def test_init_idempotent(fresh_db):
     db = fresh_db
     db.init()
     db.init()  # 重复 init 不应因 ALTER 重列而抛异常
+
+
+def test_cp21_schema_version_drift_detected(fresh_db, monkeypatch):
+    """C-P2-21：init() 读 user_version 与 _SCHEMA_VERSION 不一致时告警（不阻断）。"""
+    db = fresh_db
+    db.init()
+    # 人为把 user_version 改成离谱值
+    with db.connx() as c:
+        c.execute("PRAGMA user_version=99")
+    warned = []
+    monkeypatch.setattr(db.log, "warn", lambda *a, **k: warned.append(a))
+    db.init()  # 不应抛异常
+    assert any("schema_version" in str(a[0]) for a in warned)

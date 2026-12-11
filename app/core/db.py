@@ -274,6 +274,15 @@ def touch_pan_sub_run(sid, owner):
 
 
 def init():
+    # C-P2-21：读 user_version 与 _SCHEMA_VERSION 比较，做 schema 漂移检测（此前只写不读，
+    # 每次 init 都全量跑迁移、无法发现版本不一致）。仅告警，不阻断（迁移本身仍幂等执行）。
+    try:
+        with connx() as _vc:
+            _uv = int((_vc.execute("PRAGMA user_version").fetchone() or [0])[0] or 0)
+        if _uv not in (0, _SCHEMA_VERSION):
+            log.warn("db.init.schema_version", "user_version=%d != _SCHEMA_VERSION=%d（继续幂等迁移）" % (_uv, _SCHEMA_VERSION))
+    except Exception as e:
+        log.warn("db.init.schema_version_probe", e)
     # 包 _lock：init 会是唯一未持锁的写事务，与其他线程并发写会导致迁移与建表交错。
     with _lock, connx() as c:
         c.executescript("""
