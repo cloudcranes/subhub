@@ -135,6 +135,24 @@ B-P2-2/5/6/12、C-P2-10/11/13/15/16/17/18/19/22/23/25、F-P2-2/3/12、D-P2-3/4/6
 
 回归测试：新增 `app/tests/test_r4_tier1.py`（12 项：复核解除 8 终态参数化、重跑中拒绝、二次调用如实失败、detail 保留/复核键保留/非复核不泄漏、台账行优先级与 job_id 兜底、磁力兜底季号归一、标题包含方向、`categories.rel` 目录口径）。
 
-### 9.2 后续梯队（待办）
+### 9.2 第二梯队（已修，commit `dee2d13`，全量 1199 passed / node OK / build CHECK OK）
 
-第二梯队（部署与生命周期可靠性，见 §6 第 6-9 条）、第三梯队（可观测性 / 告警闭环，§6 第 10-12 条）、第四梯队（安全收敛，§6 第 13 条）、第五梯队（前端与其余 P1/P2，§6 第 14-15 条）。
+| 项 | 位置 | 修复 |
+|---|---|---|
+| R4-D P1-1 | `deploy_subhub.sh` `snapshot_and_backup` | 数据库备份改 python `sqlite3.connect(src)` → `s.backup(d)` → 对备份做 `PRAGMA integrity_check`，不通过即删备份并 `die`（服务未动）；删除原「无 sqlite3 时 `cp -a subhub.db*` 热拷贝 + `|| true`」；`.env`/`access_token.txt`/`.pan123_device.json`/`*token*.json`/`*cookie*.json`/`*.login.json` 逐个 `cp -a ... \|\| die` |
+| R4-D P1-3 | `deploy_subhub.sh` `drain_inflight` | 在途任务统计改用 `$_py -c` 读 `SELECT count(*) FROM job WHERE status=?`；读失败/非数字返回值 → 告警并放弃检查，不再 `\|\| echo 0` 假装「无在途任务」 |
+| R4-D P1-4 | `deploy_subhub.sh` 停服后 | 新增 `/dev/tcp/127.0.0.1/$PORT` 端口释放确认循环（最多 30s）；仍监听则重新起服并 `exit 1`，不再「停服未生效就 rsync」 |
+| R4-D P1-5 / P1-6 | `deploy_subhub.sh` rsync 失败与健康失败分支 | 新增 `_rollback_code()`（stop → `rsync -a --delete app.old/` 失败告警混合态 → chown/chmod → start）；app 与 **config** 两条 rsync 失败分支都改为「先回滚再起服再 `exit 1`」（原 config 分支直接 `exit 1`，把服务留在停机态）；回滚后补 `verify_health` 复核 |
+| R4-D P1-13 / P2-1 | `deploy_subhub.sh` + `cmd/main` PORT 解析 | 两处统一为 `^[[:space:]]*(export[[:space:]]+)?PORT[[:space:]]*=` + `s/#.*$//` 剥行尾注释 + 去引号，并加「非数字 / 越界 1-65535 → 回退 8788 并告警」 |
+| R4-D P2-4 | `deploy_subhub.sh` `EXC` | 追加 `--exclude='.env.*' '*.pem' '*.key' 'id_rsa*' '*.bak' '*.crt' '*.cer'` |
+| R4-D P1-11 | `cmd/main` `restart)` | 改为 `if ! stop_process; then log_msg "restart aborted..."; exit 1; fi; start_process ;;`（原 `stop_process; start_process` 吞掉 D-2 的 `return 1`，停服失败仍启动新进程） |
+| R4-D P1-12 | `cmd/install_callback`、`upgrade_callback`、`config_callback`、`upgrade_init`、`uninstall_init` | 五处 `cmd/main <动作> >/dev/null 2>&1 \|\| true` 全部改为「失败写 `${PKGVAR}/install.log`（带时间戳 ERROR）+ stderr 提示 + `exit 1`」；`upgrade_callback` 额外补幂等 `pip install -r requirements.txt`（失败只 WARN 不阻断）；`config_callback`/`upgrade_init`/`uninstall_init` 补 `PKGVAR` 定义 |
+| R4-D P1-7 | `.gitea/workflows/ci.yml:38` | `python3 fpk/build_clean.py --check` → `python3 build_clean.py --check`（仓库根无 `fpk/` 子目录，该步骤自 D-P2-8 引入起必然失败） |
+| R4-D P1-8 | `build_clean.py` `check()` | `if check_artifact and os.path.isfile(art)` 改为 `if check_artifact:`：有产物走 `verify_artifact`；**无产物（CI 全新 checkout）走新增 `_verify_staging()`**——按打包同一规则复制到临时目录后对副本成员做 `FORBIDDEN_DIRS_IN_ARTIFACT`/`FORBIDDEN_IN_ARTIFACT`/`REQUIRED_IN_ARTIFACT` 断言。原实现在 CI 永不执行防泄露断言（等于没有门） |
+| R4-D P1-9 / P2-14 | `manifest`、`app/core/version.py`、`app/static/index.html` | 新建 `app/core/version.py`（`VERSION = "2.32.3"`）作为版本号单一事实源；`build_clean.py` 新增 `_check_version_consistency()`（manifest `version =` 与 `index.html` 的 `var V=` 必须等于 `VERSION`，否则 `check` 失败）；镜像仓库 `manifest` 由 2.32.2 同步到 2.32.3；`xunlei_trash._read_app_version()` 优先读 `core.version.VERSION`；`/api/health` 新增 `version` 字段 |
+
+回归测试：新增 `app/tests/test_r4_tier2.py`（20 项：`/api/health` 回版本、迅雷 UA 取 `core.version`、`_check_version_consistency` 正例/manifest+index 漂移/缺 version.py、无产物时 staging 门执行、放行 `app/.env` 后 `check` 与 `_verify_staging` 必须报错、`cmd/main` restart 校验 stop 结果、PORT 剥注释、五个回调不吞失败且写 `install.log` + `exit 1`、`upgrade_callback` 补依赖安装、部署脚本一致性备份/`drain` 不吞读失败/停服确认与回滚/PORT 与排除项）。同步更新 `app/tests/test_packaging_v2231.py` 的 `_fake_tree`（补 `app/core/version.py` + manifest `version =` + `index.html` 的 `var V=`，以满足新的版本一致性门）。
+
+### 9.3 后续梯队（待办）
+
+第三梯队（可观测性 / 告警闭环，§6 第 10-12 条）、第四梯队（安全收敛，§6 第 13 条）、第五梯队（前端与其余 P1/P2，§6 第 14-15 条）。
