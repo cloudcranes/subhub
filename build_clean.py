@@ -75,6 +75,8 @@ EXCLUDE_FILE_PATTERNS = [
     "*.key",
     "*.p12",
     "id_rsa*",
+    "*.sock",
+    "*.lock",
 ]
 
 # 打包产物中绝不允许出现的 basename 模式（校验用，比排除清单更严格）
