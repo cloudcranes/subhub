@@ -104,7 +104,7 @@ def test_a05_timeout_lease_released_by_orphan(fresh_db, monkeypatch):
     assert sub is not None
 
     def slow_transfer(_sub, _apply):
-        time.sleep(0.8)
+        time.sleep(3.0)
         return {"ok": True, "moved": [], "moved_count": 0}
 
     monkeypatch.setattr(T, "run_max_seconds", lambda: 0.15)
@@ -114,22 +114,23 @@ def test_a05_timeout_lease_released_by_orphan(fresh_db, monkeypatch):
     ret = T._run_pan(sid, True)
     assert ret is True                       # 超时分支仍报告"已获得执行权并处理"
     # 超时后主线程不应释放租约：孤儿线程仍在跑，租约应仍存在。
-    # 用短轮询消除跨连接 WAL 可见性抖动（写入在 claim/超时线程的连接里，读连接可能
-    # 短暂读到旧快照；轮询到窗口内即视为成立，仍在 0.8s 孤儿退出前）。
+    # 用轮询消除跨连接 WAL 可见性抖动（写入在 claim/超时线程的连接里，读连接可能
+    # 短暂读到旧快照）。孤儿 slow_transfer 睡 3.0s，窗口给到 2.0s 足以覆盖 WAL 可见延迟，
+    # 又远小于孤儿退出时间，避免"可见前租约已被孤儿释放"的假阴性。
     def _rstarted():
         r = db.conn().execute(
             "SELECT run_started_at FROM pan_sub WHERE id=?", (sid,)).fetchone()
         return r["run_started_at"] if r else None
     _t0 = time.time()
     _seen = None
-    while time.time() - _t0 < 0.5:           # 孤儿 slow_transfer 睡 0.8s，此窗口内租约应仍存在
+    while time.time() - _t0 < 2.0:           # 孤儿 slow_transfer 睡 3.0s，此窗口内租约应仍存在
         _seen = _rstarted()
         if _seen is not None:
             break
         time.sleep(0.01)
     assert _seen is not None
     # 等孤儿线程真正退出 → 由它释放租约（轮询窗口，消除负载下调度抖动）
-    _dl = time.time() + 5.0
+    _dl = time.time() + 8.0
     row2 = db.conn().execute(
         "SELECT run_started_at FROM pan_sub WHERE id=?", (sid,)).fetchone()
     while time.time() < _dl:

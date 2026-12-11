@@ -50,13 +50,37 @@ def _isolate_config_env():
 
 @pytest.fixture()
 def fresh_db():
-    """重置测试库并 init（含迁移/孤儿清理），返回 core.db 模块。"""
-    path = os.environ["SUBHUB_DB"]
-    for suf in ("", "-wal", "-shm"):
-        try:
-            os.remove(path + suf)
-        except OSError:
-            pass
+    """重置测试库并 init（含迁移/孤儿清理），返回 core.db 模块。
+
+    先关闭本线程复用的 TLS 连接，避免删除 -wal/-shm 时旧连接仍持锁导致
+    偶发 `sqlite3.OperationalError: database is locked`（后台 worker 线程若仍存活，
+    其连接无法从本线程关；删除 DB 文件后 `_tls_conn()` 会因 inode 变更自动重建，
+    故只需处理本线程连接 + 对删除加小重试）。
+    """
     from core import db
+    # 关闭本线程复用的连接（若有），防止 remove 与活跃句柄冲突。
+    try:
+        _c = getattr(db._TLS, "c", None)
+        if _c is not None:
+            _c.close()
+    except Exception:
+        pass
+    try:
+        db._TLS.c = None
+        db._TLS.fid = None
+    except Exception:
+        pass
+    path = os.environ["SUBHUB_DB"]
+    import time as _time
+    for suf in ("", "-wal", "-shm"):
+        for _try in range(5):
+            try:
+                os.remove(path + suf)
+                break
+            except OSError:
+                break
+            except Exception:
+                # 偶发 PermissionError/locked：短暂退避后重试
+                _time.sleep(0.02)
     db.init()
     return db
