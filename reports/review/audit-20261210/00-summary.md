@@ -289,3 +289,13 @@ D3 报告 37 项（P0 0 / P1 11 / P2 26）分三阶段全部修复并推送，�
 - **D5 路由别名（`078b75a`）**：`static/js/boot.js` 新增 `PAGE_ALIASES`，手输/旧链接（`settings`/`sys`/`home`/`task`/`library` 等）解析到规范页 id，不再静默落到 dash。
 
 > 结论：至此「真 bug」与「可低风险提升可靠性」的项均已处理。B 类（动 live）：订阅 #9 遗留状态经查已自然变为 `uptodate`+`archived=1`，无需动作；CD2 status=16 属环境侧；上线部署受文件系统权限墙（live 目录属 subhub、Harness 无写权且无免密 sudo），需应用中心/root 侧执行。
+
+#### 7.5 上线（2026-12-12）
+
+新代码（Phase 0-7 全部 + D3 37 项 + 二轮 A/B/C）已部署到 live 生产环境并验证通过。
+
+- **构建**：`build_clean.py` 补排除 `*.sock`/`*.lock`（否则 `app.sock` 存在时打包报 `No such device` 失败，commit `366ffcc`）；产出 `fpk/subhub.fpk`（532 KB / version 2.32.1，产物校验无 .env/token/db/log 泄露）。
+- **部署方式**：`appcenter-cli install-fpk` 对**同版本已装应用只校验不替换、不重启**（回 "installed" 但 app.py 仍为旧时间戳），故改用：`appcenter-cli stop subhub` → root `rsync` 精确铺代码（排除 .env/*.db/token/log/data/sock/lock/__pycache__/tests/reports）到 `/vol1/@appcenter/subhub` → `chown root:root` + 644/755 → `appcenter-cli start subhub`。
+- **前置备份**（非 btrfs subvolume，无法快照）：`/vol1/@appdata/subhub-backup/predeploy-20261212-001057/` 含 `.env`/`subhub.db`/`-wal`/`-shm`/`code.tgz`(5.7M)/`data.tgz`。
+- **部署后验证**：`GET /api/health` → `{"ok":true,"db":"ok"}`（新路由，仅新代码具备）；`POST /api/health` → no route（P1-8 正确）；268 条订阅数据完好；`boot.js` 含 `PAGE_ALIASES`（D5 路由别名生效）；index 200；无新增 traceback。live pid 更新为 4045014，8788 正常监听。
+- **脚本**：`/vol3/1000/code/movies/deploy_subhub.sh`（首选 install-fpk / `--manual` 精确铺代码两路径，含备份+回滚+健康校验）。
