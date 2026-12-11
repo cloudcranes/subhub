@@ -257,3 +257,52 @@ def test_save_123_share_works_without_truncated_key(monkeypatch):
     r = fast123.save_123_share("k")
     assert r["ok"] is True
     assert r["saved_count"] == 1
+
+
+# ---------------- D3-09：share_list / preview_share 截断透出 ----------------
+
+def test_share_list_marks_truncation_at_max_pages(monkeypatch):
+    from integrations import pan123
+
+    def fake_req(url, auth=False, **kw):
+        return {"code": 0, "data": {"InfoList": [{"FileName": "f", "FileId": 1, "Type": 0}],
+                                    "Next": "2"}}
+
+    monkeypatch.setattr(pan123, "_req", fake_req)
+    out = pan123.share_list("k", "", "0", max_pages=3)
+    assert len(out) == 3
+    assert pan123.last_share_list_truncated() is True
+
+
+def test_share_list_not_truncated_when_next_is_minus_one(monkeypatch):
+    from integrations import pan123
+    monkeypatch.setattr(pan123, "_req", lambda url, auth=False, **kw: {
+        "code": 0, "data": {"InfoList": [{"FileName": "f", "FileId": 1, "Type": 0}],
+                            "Next": "-1"}})
+    assert len(pan123.share_list("k", "", "0")) == 1
+    assert pan123.last_share_list_truncated() is False
+
+
+def test_preview_share_propagates_root_truncation(monkeypatch):
+    """根目录被翻页截断时，整份预览必须标 truncated（不能只算子目录）。"""
+    from integrations import pan123
+    monkeypatch.setattr(pan123, "share_info", lambda k: {})
+    monkeypatch.setattr(pan123, "share_list",
+                        lambda k, p="", pid="0", max_pages=20: (
+                            setattr(pan123._LAST_SHARE_TRUNC, "v", True) or
+                            [{"FileName": "E01.mkv", "FileId": 1, "Type": 0, "Size": 10}]))
+    r = pan123.preview_share("k")
+    assert r["success"] is True
+    assert r["truncated"] is True
+
+
+def test_preview_share_clean_when_no_truncation(monkeypatch):
+    from integrations import pan123
+    monkeypatch.setattr(pan123, "share_info", lambda k: {})
+    monkeypatch.setattr(pan123, "share_list",
+                        lambda k, p="", pid="0", max_pages=20: (
+                            setattr(pan123._LAST_SHARE_TRUNC, "v", False) or
+                            [{"FileName": "E01.mkv", "FileId": 1, "Type": 0, "Size": 10}]))
+    r = pan123.preview_share("k")
+    assert r["success"] is True
+    assert r["truncated"] is False

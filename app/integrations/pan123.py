@@ -282,6 +282,9 @@ def preview_share(share_key, pwd="", depth=3, max_nodes=400):
         root = share_list(share_key, pwd)
     except Exception as e:
         return {"success": False, "error": str(e), "tree": []}
+    # D3-09：根目录本身翻页截断时，后面 walk 到的只是分享的前 2000 个条目，
+    # 必须在整份预览上标 truncated，否则上层会把「没列出来」当成「分享里没有」。
+    root_trunc = last_share_list_truncated()
     if not root:
         return {"success": False, "error": "分享为空（0 文件）", "tree": []}
     tree = []
@@ -316,7 +319,7 @@ def preview_share(share_key, pwd="", depth=3, max_nodes=400):
                 walk(sub, d + 1, rel)
 
     walk(root, 0, "")
-    _trunc = bool(state["trunc"] or state["page_trunc"])
+    _trunc = bool(state["trunc"] or state["page_trunc"] or root_trunc)
     if state["err"]:
         return {"success": False, "error": "分享子目录预览失败：%s" % state["err"],
                 "tree": tree, "truncated": _trunc}
