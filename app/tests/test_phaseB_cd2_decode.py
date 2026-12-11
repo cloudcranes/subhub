@@ -368,3 +368,49 @@ def test_tmdb_header_auth_used_when_enabled(monkeypatch):
     assert tmdb._get("/movie/1", {}) == {"ok": 1}
     assert "api_key" not in seen.get("params", {})
     assert seen.get("headers", {}).get("Authorization") == "Bearer v4token"
+
+
+# ---------------- D3-P2：pan.SHARE_RE 收敛 ----------------
+
+def test_share_re_accepts_official_hosts():
+    from integrations import pan
+    ok = [
+        ("https://www.123pan.com/s/abc-123", "abc-123"),
+        ("https://123pan.com/s/xyz", "xyz"),
+        ("https://123684.com/s/Q1w2", "Q1w2"),
+        ("https://www.123pan.cn/123pan/zzz", "zzz"),
+    ]
+    for u, exp in ok:
+        m = pan.SHARE_RE.search(u)
+        assert m and m.group(1) == exp, u
+
+
+def test_share_re_rejects_lookalike_hosts():
+    from integrations import pan
+    for u in ["https://123abc.com/s/fake", "https://12306.cn/s/x",
+              "https://pan.quark.cn/s/abcd", "https://evil-123pan.com.evil.com/s/x"]:
+        assert pan.SHARE_RE.search(u) is None, u
+
+
+def test_cs_tok_locked_single_login(monkeypatch):
+    """并发下 token 过期时只登录一次。"""
+    import threading as _t
+    from integrations import pan
+    pan._cs_token["t"] = None
+    pan._cs_token["ts"] = 0
+    logins = []
+
+    def fake_login():
+        logins.append(1)
+        pan._cs_token["t"] = "T"
+        pan._cs_token["ts"] = pan.time.time()
+
+    monkeypatch.setattr(pan, "cs_login", fake_login)
+    results = []
+    threads = [_t.Thread(target=lambda: results.append(pan.cs_tok())) for _ in range(8)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert results == ["T"] * 8
+    assert len(logins) == 1

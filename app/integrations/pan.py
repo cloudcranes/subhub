@@ -1,5 +1,5 @@
 """网盘引擎：PanSou 搜索 + CloudSaver /pan123 转存 + CD2 校验/管理 + SmartStrm 触发。"""
-import json, re, time, html as _html, urllib.request, urllib.parse, urllib.error, http.cookiejar
+import json, re, time, threading, html as _html, urllib.request, urllib.parse, urllib.error, http.cookiejar
 
 from core.net import force_ipv4 as _force_ipv4
 _force_ipv4()
@@ -39,7 +39,12 @@ def reload_env():
     except Exception:
         pass
 
-SHARE_RE = re.compile(r"https?://[^\s'\"<>]*(?:123[^\s'\"<>]*\.(?:com|cn)/s/|123pan\.cn/123pan/)([A-Za-z0-9_\-]+)")
+# D3-P2：旧正则 `123[^\s]*\.(com|cn)/s/` 会把 123abc.com、123456.cn 之类任意站点的
+# /s/ 路径当成 123 分享链接（甚至 12306.cn 之类的链接也会命中），抓取到错误 share_code。
+# 收敛为只认 123pan 官方域名（含已知镜像）下的 /s/<code>，以及旧式 123pan.cn/123pan/。
+_P123_HOST_RE = r"(?:123pan\.com|123684\.com|123865\.com|123912\.com|123pan\.cn|www\.123pan\.com|www\.123684\.com|www\.123865\.com|www\.123912\.com|www\.123pan\.cn)"
+SHARE_RE = re.compile(r"https?://(?:[A-Za-z0-9\-]+\.)?" + _P123_HOST_RE +
+                      r"(?:/s/|/123pan/)([A-Za-z0-9_\-]+)")
 
 # ---------- PanSou ----------
 # ---------- PanSou 源可见性与排除（v2.29.0）----------
@@ -307,6 +312,10 @@ def parse_share(url, pwd=""):
 
 # ---------- CloudSaver ----------
 _cs_token = {"t": None, "ts": 0}
+# D3-P2：cs_tok() 被多个下载/搜索线程并发调用，token 过期时每个线程都会各自
+# cs_login()（CloudSaver 有登录频控），且 "_cs_token['t'] = tok; ts = time.time()"
+# 在两行之间不是原子的，可能读到新 token 配旧 ts。这里用锁把「检查过期→登录→写回」串行化。
+_CS_LOCK = threading.Lock()
 def cs_login():
     body = json.dumps({"username": CS_USER, "password": CS_PASS}).encode()
     req = urllib.request.Request(CS_BASE + "/user/login", data=body, method="POST")
@@ -318,9 +327,10 @@ def cs_login():
     return tok
 
 def cs_tok():
-    if not _cs_token["t"] or time.time() - _cs_token["ts"] > 1800:
-        cs_login()
-    return _cs_token["t"]
+    with _CS_LOCK:
+        if not _cs_token["t"] or time.time() - _cs_token["ts"] > 1800:
+            cs_login()
+        return _cs_token["t"]
 
 def _cs(method, path, params=None, body=None, timeout=25):
     url = CS_BASE + path
