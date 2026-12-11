@@ -320,8 +320,11 @@ def search(query, limit=20, sources=None, season=0):
         key=lambda x: (bool(x.get("suspicious")), -int(x.get("seeders") or 0),
                        -int(x.get("size_bytes") or 0)),
     )[:limit]
+    # F-P2-13：部分源失败或结果为空时，不写缓存（避免把失败态冻结 300s），并标 partial。
+    partial = bool(errors) or not items
     out = {"ok": True, "query": q, "count": len(items), "items": items,
-           "min_size_mb": min_mb,
+           "min_size_mb": min_mb, "partial": partial,
            "sources": source_stats, "errors": errors, "cached": False}
-    _CACHE[key] = (time.time(), out)
+    if not partial:
+        _CACHE[key] = (time.time(), out)
     return out

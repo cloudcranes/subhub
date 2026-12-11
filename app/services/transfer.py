@@ -1027,8 +1027,10 @@ def _plan_compute(sub, apply=False):
                     quark_note = "；夸克源可秒传补 %d 集" % len(qcov)
                 else:
                     quark_note = "；夸克源无可秒传"
-        except Exception:
-            pass
+        except Exception as e:
+            # F-P2-9：补缺阶段上游失败不再静默吞掉，note 里记录，便于排障（不臆造为成功）
+            from core import errtext as _et
+            quark_note = "；夸克源补缺异常(%s)" % _et.safe_err(e, 80)
     xl_note, xl_slots = "", []
     if miss and _xl_enabled():
         try:
@@ -1045,8 +1047,9 @@ def _plan_compute(sub, apply=False):
                     cov = sorted(set(cov) | set(xcov))
                     miss = sorted(need - set(xcov))
                     xl_note = "；迅雷源补 %d 集" % len(xcov)
-        except Exception:
-            pass
+        except Exception as e:
+            from core import errtext as _et
+            xl_note = "；迅雷源补缺异常(%s)" % _et.safe_err(e, 80)
         finally:
             for _s in xl_slots:
                 try: cd2x.cleanup(_s)
@@ -1067,8 +1070,9 @@ def _plan_compute(sub, apply=False):
                     cov = sorted(set(cov) | set(acov))
                     miss = sorted(need - set(acov))
                     ali_note = "；阿里云盘补 %d 集" % len(acov)
-        except Exception:
-            pass
+        except Exception as e:
+            from core import errtext as _et
+            ali_note = "；阿里云盘补缺异常(%s)" % _et.safe_err(e, 80)
     if not cov:
         # task-92：有分享链接但本次一集都补不了（认不出 SxxExx / 全都已存在）→ 磁力兜底
         _mp = _magnet_plan(sub)
