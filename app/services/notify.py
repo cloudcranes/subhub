@@ -45,20 +45,25 @@ _NOTIFY_STARTED = [False]
 
 
 def _notify_worker():
-    while True:
-        with _NOTIFY_CV:
-            while not _NOTIFY_Q:
-                _NOTIFY_CV.wait()
-            fn = _NOTIFY_Q.pop(0)
-        try:
-            fn()
-        except Exception as e:
-            # A-5：后台发送失败绝不能静默丢弃——留 warn 日志（脱敏后），否则「通知没送到」
-            # 这件事永远无从发现。
+    # A-12：worker 若在 wait()/循环中因意外异常退出，必须复位 _NOTIFY_STARTED，
+    # 否则 _ensure_worker 恒判「已启动」，队列永久停摆。finally 兜底复位。
+    try:
+        while True:
+            with _NOTIFY_CV:
+                while not _NOTIFY_Q:
+                    _NOTIFY_CV.wait()
+                fn = _NOTIFY_Q.pop(0)
             try:
-                log.warn("notify.worker", _redact(e))
-            except Exception:
-                pass
+                fn()
+            except Exception as e:
+                # A-5：后台发送失败绝不能静默丢弃——留 warn 日志（脱敏后），否则「通知没送到」
+                # 这件事永远无从发现。
+                try:
+                    log.warn("notify.worker", _redact(e))
+                except Exception:
+                    pass
+    finally:
+        _NOTIFY_STARTED[0] = False
 
 
 def _ensure_worker():
@@ -79,6 +84,12 @@ def _enqueue(fn):
         if len(_NOTIFY_Q) < 500:
             _NOTIFY_Q.append(fn)
             _NOTIFY_CV.notify()
+        else:
+            # A-12：队列满时此前静默丢弃，现留 warn（脱敏），避免「通知没送到」无从发现。
+            try:
+                log.warn("notify.drop", "通知队列已满(500)，丢弃一条")
+            except Exception:
+                pass
 
 
 def configured():

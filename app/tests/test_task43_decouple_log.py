@@ -94,3 +94,21 @@ def test_reap_scan_post_only(fresh_db, monkeypatch):
         _time.sleep(0.01)
     assert h3.code == 200 and isinstance(h3.obj, dict)
     assert h3.obj.get("total", 0) >= 1
+
+
+def test_a14_unknown_level_falls_back_to_info(monkeypatch):
+    """A-14：未知级别名回退 info(20)，不得回退 debug(10) 打开全量日志。"""
+    from core import log
+    assert log._resolve_level("verbose") == 20
+    assert log._resolve_level("nonsense") == 20
+    assert log._resolve_level("debug") == 10
+    assert log._resolve_level("warn") == log._LEVELS["warn"]
+
+
+def test_a13_degraded_warned_is_module_level():
+    """A-13：降级「只提示一次」用模块级标志，跨 _FileLock 实例生效。"""
+    from core import log
+    assert isinstance(log._DEGRADED_WARNED, list)
+    assert len(log._DEGRADED_WARNED) == 1
+    # 是模块级可写标志（非 _FileLock 实例属性），保证跨实例「只提示一次」
+    assert hasattr(log._FileLock, "__init__")

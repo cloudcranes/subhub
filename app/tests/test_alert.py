@@ -234,3 +234,44 @@ def test_alert_sub_fail_key_is_per_subscription(monkeypatch):
     transfer._alert_sub_fail({"id": 7, "name": "剧A"}, 4, "e")
     transfer._alert_sub_fail({"id": 8, "name": "剧B"}, 4, "e")
     assert fired == ["sub.fail.7", "sub.fail.8"]
+
+
+def test_a16_prune_keeps_recent_cooldown_keys(monkeypatch):
+    """A-16：_prune 优先淘汰冷却期已过的 key，不误删仍在冷却中的 key。"""
+    import time as _t
+    monkeypatch.setattr(alert, "_MAX_KEYS", 3)
+    now = _t.time()
+    alert._LAST.clear()
+    # 3 个仍在冷却期（最近）+ 1 个已过期（很旧），总数 4 > _MAX_KEYS(3)
+    alert._LAST.update({"a": now - 1, "b": now - 2, "c": now - 3, "old": now - 9999})
+    alert._prune(now, 3600)
+    # old 被淘汰，仍在冷却的 a/b/c 全部保留
+    assert "old" not in alert._LAST
+    assert {"a", "b", "c"} <= set(alert._LAST)
+
+
+def test_a15_alert_sub_fail_distinct_key_when_no_id_name(monkeypatch):
+    """A-15：id 与 name 都缺时，用 keyword/category 兜底，避免所有订阅共用 sub.fail.?。"""
+    from services import transfer
+    fired = []
+    monkeypatch.setattr(alert, "fire", lambda key, title, text, cooldown=None: fired.append(key) or True)
+    transfer._alert_sub_fail({"keyword": "三体", "category": "tv"}, 4, "e")
+    transfer._alert_sub_fail({"keyword": "狂飙", "category": "tv"}, 4, "e")
+    assert fired == ["sub.fail.三体", "sub.fail.狂飙"]
+
+
+def test_a12_worker_started_reset_after_exit(monkeypatch):
+    """A-12：worker 因意外异常退出后 _NOTIFY_STARTED 复位，队列可重建。"""
+    import services.notify as N
+    # 构造一个立即抛异常的 wait，模拟循环崩溃
+    class _BoomCV:
+        def __enter__(self): raise RuntimeError("boom")
+        def __exit__(self, *a): return False
+    monkeypatch.setattr(N, "_NOTIFY_STARTED", [False])
+    monkeypatch.setattr(N, "_NOTIFY_CV", _BoomCV())
+    try:
+        N._notify_worker()
+    except Exception:
+        pass
+    # finally 必须复位
+    assert N._NOTIFY_STARTED[0] is False

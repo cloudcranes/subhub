@@ -1145,7 +1145,10 @@ def _alert_sub_fail(sub, fc, msg):
         from core import alert as _alert
         if int(fc or 0) < _alert.sub_fail_threshold():
             return
-        _alert.fire("sub.fail.%s" % (sub.get("id") or sub.get("name") or "?"),
+        # A-15：id 与 name 都缺时所有订阅共用 "sub.fail.?"，3600s 冷却内互相抑制。
+        # 退化为按 name/分类 兜底，最终才用固定 '?'。
+        _ak = sub.get("id") or sub.get("name") or sub.get("keyword") or sub.get("category") or "anon"
+        _alert.fire("sub.fail.%s" % _ak,
                     "SubHub 订阅连续失败 %d 次 · %s" % (int(fc or 0), sub.get("name") or ""),
                     "%s\n最近错误：%s" % (
                         "该订阅已连续失败 %d 次（阈值 %d），可能是源/凭据/空间问题而非偶发。" % (

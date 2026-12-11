@@ -51,7 +51,9 @@ _CONFIGURED = False
 def _resolve_level(level):
     if isinstance(level, int):
         return level
-    return _LEVELS.get(str(level or "").strip().lower(), 10)
+    # A-14：未知级别名不得回退 debug(10)——SUBHUB_LOG_LEVEL=verbose 之类会打开全量 debug。
+    # 仅明确写 "debug" 才用它；未知一律回退 info(20)。
+    return _LEVELS.get(str(level or "").strip().lower(), 20)
 
 
 def setup_logging(logfile=None, level=None, max_bytes=None, keep=None):
@@ -69,7 +71,8 @@ def setup_logging(logfile=None, level=None, max_bytes=None, keep=None):
             _LEVEL = str(level).strip().lower() if not isinstance(level, int) else level
         if max_bytes:
             _MAX_BYTES = int(max_bytes)
-        if keep:
+        if keep is not None:
+            # A-14：原先 `if keep:` 让 keep=0 被忽略；改用 is not None，允许显式关闭轮转留存。
             _KEEP = int(keep)
         _CONFIGURED = True
     except Exception:
@@ -104,13 +107,17 @@ def _log_path():
     return os.path.join(_persist_dir(), "app.log")
 
 
+# A-13：降级警告「只提示一次」必须是模块级——_write_locked 每写一行都新建 _FileLock，
+# 实例属性守卫恒为真，导致每行都刷 degraded 警告。
+_DEGRADED_WARNED = [False]
+
+
 class _FileLock(object):
     """跨进程 + 跨线程排他锁（在 <log>.lock 上 flock）。失败静默降级。"""
 
     def __init__(self, path):
         self._lockpath = path + ".lock"
         self._fh = None
-        self._degraded = False
 
     def __enter__(self):
         try:
@@ -118,8 +125,8 @@ class _FileLock(object):
         except Exception as e:
             # D6-P2：降级无锁必须留痕（stderr，避免递归写日志），否则无从发现日志交错。
             self._fh = None
-            if not self._degraded:
-                self._degraded = True
+            if not _DEGRADED_WARNED[0]:
+                _DEGRADED_WARNED[0] = True
                 try:
                     import sys as _sys
                     _sys.stderr.write("[log] lock open failed, degraded to lock-free: %s: %s\n" % (

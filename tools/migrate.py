@@ -1808,6 +1808,12 @@ def cmd_py(args):
     except subprocess.TimeoutExpired:
         print("TIMEOUT")
         return 3
+    finally:
+        # A-18：临时脚本落地后必须清理，否则 /vol3/1000/code/movies 长期堆积 .py_run_*.py
+        try:
+            os.remove(fpath)
+        except Exception:
+            pass
 
 
 def main():

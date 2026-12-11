@@ -138,3 +138,20 @@ if __name__ == "__main__":
     os.environ.setdefault("SUBHUB_ENV", os.path.join(_d, ".env"))
     os.environ.setdefault("SUBHUB_DB", os.path.join(_d, "subhub.db"))
     pytest.main([__file__, "-q"])
+
+
+def test_a18_cmd_py_cleans_temp_script(mig, monkeypatch):
+    """A-18：cmd_py 执行后必须删除落地临时脚本 .py_run_*.py（finally 清理）。"""
+    import os as _os
+    monkeypatch.setattr(mig, "subprocess", type("S", (), {
+        "run": staticmethod(lambda *a, **k: type("P", (), {"stdout": "ok", "stderr": "", "returncode": 0})()),
+        "TimeoutExpired": Exception,
+    })())
+    ts = "TESTA18UNIQUE"
+    monkeypatch.setattr(mig.time, "strftime", lambda fmt: ts)
+    expected = "/vol3/1000/code/movies/.py_run_%s.py" % ts
+    args = type("A", (), {"root": "py:print(1)"})()
+    rc = mig.cmd_py(args)
+    assert rc == 0
+    # finally 已删除临时脚本
+    assert not _os.path.exists(expected)

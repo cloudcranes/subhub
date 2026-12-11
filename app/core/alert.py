@@ -43,12 +43,17 @@ def _cooldown():
 
 
 def _prune(now, cd):
-    """key 无界增长保护：超限时丢掉最旧的一半。"""
+    """key 无界增长保护。A-16：优先只淘汰冷却期已过的条目，避免把仍在冷却中的 key
+    淘汰后放宽去重；若淘汰后仍超限（大量 key 均在冷却期），再按最旧补淘汰以保证有界。"""
     if len(_LAST) <= _MAX_KEYS:
         return
-    drop = sorted(_LAST.items(), key=lambda kv: kv[1])[: len(_LAST) // 2]
-    for k, _ts in drop:
+    expired = [k for k, ts in _LAST.items() if cd <= 0 or (now - ts) >= cd]
+    for k in expired:
         _LAST.pop(k, None)
+    if len(_LAST) > _MAX_KEYS:
+        drop = sorted(_LAST.items(), key=lambda kv: kv[1])[: len(_LAST) - _MAX_KEYS]
+        for k, _ts in drop:
+            _LAST.pop(k, None)
 
 
 def fire(key, title, text, cooldown=None):
