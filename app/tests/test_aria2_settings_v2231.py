@@ -160,3 +160,23 @@ def test_aria2_post_never_writes_source_env(monkeypatch, tmp_path, fresh_db):
         with open(REAL_ENV, "rb") as f:
             assert f.read() == before, "真实 .env 被测试改写"
     assert (tmp_path / ".env").exists()
+
+
+# ────────────────────────── B-1：SSH 用户名/私钥校验 ──────────────────────────
+def test_b1_ssh_user_validation(monkeypatch, tmp_path):
+    # 合法用户名通过
+    h = _post(monkeypatch, tmp_path, {"ARIA2_VPS_SSH_USER": "root"})
+    assert h.obj["ok"] is True, h.obj
+    # 以 - 开头（ssh argv 注入面）被拒
+    h = _post(monkeypatch, tmp_path, {"ARIA2_VPS_SSH_USER": "-oProxyCommand=id"})
+    assert h.obj["ok"] is False and "用户名" in h.obj["error"], h.obj
+    # 含空格/@ 被拒
+    h = _post(monkeypatch, tmp_path, {"ARIA2_VPS_SSH_USER": "a b"})
+    assert h.obj["ok"] is False, h.obj
+
+
+def test_b1_ssh_key_must_be_abs(monkeypatch, tmp_path):
+    h = _post(monkeypatch, tmp_path, {"QBT_VPS_SSH_KEY": "relative/key"})
+    assert h.obj["ok"] is False, h.obj
+    h = _post(monkeypatch, tmp_path, {"QBT_VPS_SSH_KEY": "/abs/id_rsa"})
+    assert h.obj["ok"] is True, h.obj

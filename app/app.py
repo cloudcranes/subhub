@@ -110,7 +110,9 @@ def _is_local_addr(client_address):
     except Exception:
         return True
     if not ip:
-        return True
+        # B-3：TCP 连接拿到空 ip 属异常来源，不能默认本机可信（真正的 unix socket
+        # 已在上面 `not client_address` / isinstance(str) 分支处理）。
+        return False
     if ip in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"):
         return True
     return ip.startswith("127.")
@@ -241,9 +243,12 @@ def _effective_client_ip(client_address, headers):
 
 
 def _ip_is_private(ip):
-    """私有/本机判断：空(unix)/localhost/回环/RFC1918/链路本地 均视为可信内网来源。"""
+    """私有/本机判断：localhost/回环/RFC1918/链路本地 视为可信内网来源。
+
+    B-3：空 ip 不再判可信（unix socket 已在 `_is_local_effective` 前置短路，不依赖此函数）。
+    """
     ip = str(ip or "").strip()
-    if not ip or ip == "localhost":
+    if ip == "localhost":
         return True
     try:
         a = ipaddress.ip_address(ip)
@@ -255,16 +260,20 @@ def _ip_is_private(ip):
 def _ip_is_loopback(ip):
     """A-05/D-01：仅回环/unix 视为本机可信；不再把 RFC1918 私网整体当本机。"""
     ip = str(ip or "").strip()
-    if not ip or ip == "localhost":
+    if ip == "localhost":
         return True
     try:
         return bool(ipaddress.ip_address(ip).is_loopback)
     except Exception:
+        # B-3：空 ip（异常客户端地址）不再返回 True；空/无法解析一律判非本机。
         return False
 
 
 def _is_local_effective(client_address, headers):
     """A-05/D-01：经可信代理解析后的真实来源，仅回环/unix 视为本机可信。"""
+    # B-3：真正的 unix socket（地址为空或 str）才算本机；TCP 链路的空 ip 不再默认可信。
+    if not client_address or isinstance(client_address, str):
+        return True
     return _ip_is_loopback(_effective_client_ip(client_address, headers))
 
 
@@ -292,6 +301,10 @@ def _token_disclosure_allowed(handler, client_address, headers):
     except Exception:
         mode = "loopback"
     if mode in ("local", "1", "true", "yes", "on"):
+        # 恢复旧行为：unix 网关与回环都放行。B-3 收紧的只是「空 ip 的异常 TCP 来源」，
+        # 真 unix 网关由 _is_unix_conn 识别后在此显式放行。
+        if _is_unix_conn(handler):
+            return True
         return _is_local_effective(client_address, headers)
     if _is_unix_conn(handler):
         return False

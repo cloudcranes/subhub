@@ -29,24 +29,29 @@ async function api(path, opt) {
   }
   const fetchOpt = Object.assign({}, opt, {headers, signal: ctrl.signal});
   delete fetchOpt.timeout;
-  let res;
+  let res, text;
   try {
     res = await fetch(BASE + path, fetchOpt);
+    // E-5：body 读取纳入超时窗口——原实现 fetch 头到达即清 timer，若服务端迟迟不发 body
+    // 会永久挂起。这里在 timer 仍生效时读完 body；abort 会同时中止 fetch 与 body 流。
+    try { text = await res.text(); }
+    catch (e) {
+      if (e && e.name === 'AbortError') {
+        if (timedOut) throw new Error('请求超时（' + Math.round(timeout / 1000) + ' 秒）');
+        throw abortError();
+      }
+      throw new Error('读取响应失败：' + e.message);
+    }
   } catch (e) {
     if (e && e.name === 'AbortError') {
       if (timedOut) throw new Error('请求超时（' + Math.round(timeout / 1000) + ' 秒）');
       throw abortError();
     }
+    if (e && /^(读取响应失败|请求超时)/.test(e.message)) throw e;
     throw new Error('网络连接失败：' + e.message);
   } finally {
     if (timer) clearTimeout(timer);
     if (external) external.removeEventListener('abort', abortExternal);
-  }
-  let text;
-  try { text = await res.text(); }
-  catch (e) {
-    if (e && e.name === 'AbortError') throw abortError();
-    throw new Error('读取响应失败：' + e.message);
   }
   let data = null;
   if (text) {

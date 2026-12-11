@@ -1024,9 +1024,11 @@ async function subBatch(path, enabled, btn, label) {
   try {
     const body = path === 'delete' ? { ids } : { ids, enabled };
     const r = await api('/api/pan/subscriptions/batch/' + path, {method: 'POST', body: JSON.stringify(body)});
+    if (r && r.ok === false) { toast('操作失败：' + (r.error || '未知错误'), 'err'); return r; }
     toast(label + ' ' + (r.updated != null ? r.updated : (r.deleted || 0)) + ' 个', 'ok');
     SUBSEL.clear(); loadSubs();
-  } catch (e) { toast('操作失败：' + e.message, 'err'); }
+    return r;
+  } catch (e) { toast('操作失败：' + e.message, 'err'); return null; }
   finally { setBusy(btn, false); }
 }
 async function batchEnable(btn) { await subBatch('enable', 1, btn, '已启用'); }
@@ -1039,8 +1041,12 @@ async function batchDelete(btn) {
   const snapsArch = SUBARCH.filter(x => SUBSEL.has(int(x.id)) && !snaps.some(s => int(s.id) === int(x.id)))
     .map(x => Object.assign({}, x));
   const _allSnaps = snaps.concat(snapsArch);
-  await subBatch('delete', 0, btn, '已删除');
-  if (_allSnaps.length) offerUndo(_allSnaps, '已删除 ' + _allSnaps.length + ' 个订阅');
+  const _r = await subBatch('delete', 0, btn, '已删除');
+  // E-4：仅在后端确认全部删除成功时提供撤销；响应只给删除计数（事务式），
+  // 若 deleted 少于选中数说明部分 id 本不存在，此时不整体撤销以避免把未删项重建为重复。
+  if (_r && _r.ok !== false && _allSnaps.length && Number(_r.deleted || 0) >= _allSnaps.length) {
+    offerUndo(_allSnaps, '已删除 ' + _allSnaps.length + ' 个订阅');
+  }
 }
 
 /* ── v2.14.0 体验增强：订阅详情 / 完整编辑 / 导入导出 / cron 预览 ── */

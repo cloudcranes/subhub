@@ -6,6 +6,9 @@ LOG_FILE="${PKGVAR}/subhub.log"
 PID_FILE="${PKGVAR}/app.pid"
 
 mkdir -p "${PKGVAR}" 2>/dev/null
+# D-1：log_msg 必须先定义——下面的 venv/requests 探测会在启动早期就调用它写日志，
+# 若定义在调用点之后，bash 会报 command not found，回退/告警信息静默丢失。
+log_msg() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"; }
 # 绝不在启动时复制包内开发 .env（可能含真实密钥）；配置只能由安装回调从 .env.example 生成。
 if [ -f "${PKGVAR}/.env" ]; then
     chmod 600 "${PKGVAR}/.env" 2>/dev/null || true
@@ -30,7 +33,6 @@ if ! "${PY}" -c 'import requests' >/dev/null 2>&1; then
 fi
 CMD="cd '${APPDEST}' && exec env SUBHUB_ENV='${PKGVAR}/.env' SUBHUB_DB='${PKGVAR}/subhub.db' SUBHUB_PREFIX='/app/subhub' PORT='${PORT}' '${PY}' '${APPDEST}/app.py'"
 
-log_msg() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"; }
 check_process() { kill -0 "$1" 2>/dev/null; }
 # D6-P2-4：校验 pid 确实是我们的 app.py 进程，避免 pid 复用误杀无关进程。
 _is_our_proc() {
@@ -98,7 +100,13 @@ stop_process() {
             kill -TERM "${pid}" >> "${LOG_FILE}" 2>&1
             local count=0
             while check_process "${pid}" && [ $count -lt 10 ]; do sleep 1; count=$((count + 1)); done
-            if check_process "${pid}"; then kill -KILL "${pid}"; fi
+            if check_process "${pid}"; then kill -KILL "${pid}" >> "${LOG_FILE}" 2>&1; sleep 1; fi
+            # D-2：不能无条件 return 0——SIGKILL 后进程仍存活或无权 kill 时必须如实报失败，
+            # 否则上层（restart/安装回调）会误以为已停止并继续，导致端口占用/双实例。
+            if check_process "${pid}"; then
+                log_msg "stop FAILED: pid ${pid} 仍在运行（SIGKILL 后未退出，可能无权 kill 或卡死 D 状态）"
+                return 1
+            fi
         fi
         rm -f "${PID_FILE}"
     fi

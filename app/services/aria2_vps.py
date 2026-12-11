@@ -106,7 +106,8 @@ def _ssh_args():
     key = _g("ARIA2_VPS_SSH_KEY", "")
     if key:
         args += ["-i", key]
-    args.append("%s@%s" % (_g("ARIA2_VPS_SSH_USER", ""), _g("ARIA2_VPS_SSH_HOST", "")))
+    # B-1：用 -- 终止选项解析，防止 user/host 以 - 开头被 ssh getopt 当作选项（ProxyCommand 注入）。
+    args += ["--", "%s@%s" % (_g("ARIA2_VPS_SSH_USER", ""), _g("ARIA2_VPS_SSH_HOST", ""))]
     return args
 
 

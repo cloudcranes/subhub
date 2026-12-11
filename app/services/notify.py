@@ -13,6 +13,30 @@ import urllib.request
 import urllib.parse
 
 from core import config
+from core import log
+
+# A-5：错误信息里可能带出 Telegram bot token（异常堆栈含 URL）或推送 URL 的 token，
+# 统一脱敏后再落日志/返回，避免 token 泄漏到 app.log 或 API 响应。
+_TG_TOKEN_RE = None
+
+
+def _redact(s):
+    try:
+        s = str(s or "")
+        tok = config.g("NOTIFY_TG_TOKEN", "") or ""
+        if tok and tok in s:
+            s = s.replace(tok, "***")
+        # 兜底：形如 bot123456:AA... 的片段
+        import re
+        s = re.sub(r"bot\d+:[A-Za-z0-9_\-]+", "bot***:***", s)
+        pu = config.g("NOTIFY_PUSH_URL", "") or ""
+        if pu:
+            m = pu.rstrip("/").rsplit("/", 1)
+            if len(m) == 2 and len(m[1]) >= 8 and m[1] in s:
+                s = s.replace(m[1], "***")
+        return s
+    except Exception:
+        return str(s or "")
 
 # D1-P2：通知发送改为后台异步，避免同步 urlopen(8s) 阻塞持锁的主流程/调度 tick。
 _NOTIFY_Q = []
@@ -28,8 +52,13 @@ def _notify_worker():
             fn = _NOTIFY_Q.pop(0)
         try:
             fn()
-        except Exception:
-            pass
+        except Exception as e:
+            # A-5：后台发送失败绝不能静默丢弃——留 warn 日志（脱敏后），否则「通知没送到」
+            # 这件事永远无从发现。
+            try:
+                log.warn("notify.worker", _redact(e))
+            except Exception:
+                pass
 
 
 def _ensure_worker():
@@ -121,7 +150,7 @@ def _send_sync(text, title=""):
             else:
                 sent += 1
         except Exception as e:
-            errors.append("feishu:" + str(e))
+            errors.append("feishu:" + _redact(e))
     pu = config.g("NOTIFY_PUSH_URL")
     if pu:
         try:
@@ -141,14 +170,24 @@ def _send_sync(text, title=""):
             else:
                 sent += 1
         except Exception as e:
-            errors.append("push:" + str(e))
+            errors.append("push:" + _redact(e))
     tok = config.g("NOTIFY_TG_TOKEN")
     chat = config.g("NOTIFY_TG_CHAT")
     if tok and chat:
         try:
-            _post_form("https://api.telegram.org/bot%s/sendMessage" % tok,
-                       {"chat_id": chat, "text": body, "disable_web_page_preview": "true"})
-            sent += 1
+            raw = _post_form("https://api.telegram.org/bot%s/sendMessage" % tok,
+                             {"chat_id": chat, "text": body, "disable_web_page_preview": "true"})
+            # A-5：Telegram API 业务失败时（如 chat 不存在、被拉黑）可能仍回 HTTP 200，
+            # 只在响应体里给 ok=false + description。解析响应体，非 ok 视为失败并脱敏。
+            try:
+                obj = json.loads(raw) if raw else {}
+            except Exception:
+                obj = {}
+            if isinstance(obj, dict) and obj.get("ok") is False:
+                errors.append("tg:code=%s %s" % (
+                    obj.get("error_code", ""), _redact(obj.get("description") or "")))
+            else:
+                sent += 1
         except Exception as e:
-            errors.append("tg:" + str(e))
+            errors.append("tg:" + _redact(e))
     return {"ok": sent > 0, "sent": sent, "errors": errors}

@@ -51,6 +51,8 @@ def _is_local(h):
     X-Forwarded-For / X-Real-IP 还原真实来源。
     """
     ca = getattr(h, "client_address", None)
+    # B-3：真正 unix socket（地址为空或 str）才在「空 host」时视为本机。
+    _is_unix = (not ca) or isinstance(ca, str)
     try:
         host = ca[0] if isinstance(ca, (tuple, list)) else ("" if not ca else str(ca))
     except Exception:
@@ -61,7 +63,7 @@ def _is_local(h):
     except Exception:
         raw = ""
     tp = {x.strip().lower() for x in raw.split(",") if x.strip()}
-    trusted = ("*" in tp) or (not host and ("unix" in tp)) or (bool(host) and host.lower() in tp)
+    trusted = ("*" in tp) or (not host and _is_unix and ("unix" in tp)) or (bool(host) and host.lower() in tp)
     if trusted:
         try:
             hdrs = getattr(h, "headers", None) or {}
@@ -70,7 +72,10 @@ def _is_local(h):
             xff = ""
         if xff:
             host = xff.split(",")[0].strip()
-    if not host or host == "localhost":
+    if not host:
+        # B-3：空地址仅当来自 unix socket 时视为本机；TCP 空 ip 不再默认可信。
+        return bool(_is_unix)
+    if host == "localhost":
         return True
     try:
         return bool(ipaddress.ip_address(host).is_loopback)
@@ -309,6 +314,23 @@ def _chk_upload_mode(key, sv):
 
 
 _ENV_CHECKS["ARIA2_VPS_UPLOAD_MODE"] = _chk_upload_mode
+
+
+def _chk_user(key, sv):
+    """B-1：SSH 用户名只允许字母/数字/下划线/点/连字符，且首字符不能是 - 或 .（防 ssh argv 注入）；
+    留空表示用默认。"""
+    if not sv:
+        return None
+    if _has_bad_char(sv) or not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]{0,31}$", sv):
+        return "字段 %s 必须为合法用户名（字母/数字/下划线开头，仅含字母数字._-，≤32 字符）" % key
+    return None
+
+
+# B-1：SSH 用户名与私钥路径此前完全不受校验。
+_ENV_CHECKS["QBT_VPS_SSH_USER"] = _chk_user
+_ENV_CHECKS["ARIA2_VPS_SSH_USER"] = _chk_user
+# SSH 私钥路径（qbt 侧此前未纳入绝对路径校验；aria2 侧已在 _ENV_ABS_PATHS）
+_ENV_CHECKS["QBT_VPS_SSH_KEY"] = _chk_abs_path_opt
 # v2.28.1：教父 Cookie 文件（允许留空，非空必须是绝对路径）
 _ENV_CHECKS["JIAOFU_COOKIE_FILE"] = _chk_abs_path_opt
 # v2.29.0：PanSou 排除源列表
@@ -446,11 +468,18 @@ def handle(h, path, method, q, body):
         h._json(200, {"ok": True, "required": _req})
         return True
     if path == "/api/settings" and method == "GET":
-        sens = ("TOKEN", "PASS", "KEY", "SECRET", "COOKIE")
+        sens = ("TOKEN", "PASS", "KEY", "SECRET", "COOKIE", "WEBHOOK")
+        # B-4：URL 型键的值里通常内嵌访问 token（如 NOTIFY_PUSH_URL 的 /api/push/<token>、
+        # 飞书 webhook 的 /hook/<uuid>），键名本身不含 TOKEN/PASS 等敏感词却在 GET 明文暴露。
+        # 这些键一律按敏感处理，返回 ***（改值走 POST 直接提交新值即可）。
+        _SENSITIVE_URL_KEYS = frozenset({"NOTIFY_PUSH_URL", "NOTIFY_FEISHU_WEBHOOK"})
         safe = {}
         for k in config.ENV:
             raw = str(config.g(k) or "")
-            safe[k] = "***" if raw and any(s in k.upper() for s in sens) else raw
+            if raw and (any(s in k.upper() for s in sens) or k in _SENSITIVE_URL_KEYS):
+                safe[k] = "***"
+            else:
+                safe[k] = raw
         safe.update({"CATEGORY_CID": CATEGORY_CID, "EMBY_CID": config.g("EMBY_CID", EMBY_CID)})
         h._json(200, safe)
         return True

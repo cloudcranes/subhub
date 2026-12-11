@@ -59,6 +59,16 @@ def test_is_local_effective_only_loopback():
     assert appmod._is_local_effective(("8.8.8.8", 1), {}) is False
 
 
+# ── B-3：空 ip 不再默认可信（仅真正 unix/None 短路；异常 TCP 空 ip 判非本机）──
+def test_b3_empty_tcp_ip_not_local():
+    assert appmod._is_local_effective(("", ""), {}) is False
+    assert appmod._is_local_addr(("", "")) is False
+    assert appmod._ip_is_loopback("") is False
+    assert appmod._ip_is_private("") is False
+    assert appmod._is_local_effective(None, {}) is True
+    assert appmod._is_local_effective("", {}) is True
+
+
 # ── A-01：handler 内兜底管理面鉴权矩阵 ──────────────────────────────────
 def test_handler_mgmt_denied_matrix(monkeypatch):
     _no_token(monkeypatch)

@@ -30,9 +30,21 @@ snapshot_and_backup(){
     log "⚠ 非独立 subvolume，跳过 btrfs"
   log "数据备份 → $BACKUP"
   mkdir -p "$BACKUP"
-  for f in .env subhub.db subhub.db-wal subhub.db-shm access_token.txt; do
+  # D-4：配置/令牌直接 cp；数据库改用 SQLite 在线备份 API（sqlite3 .backup），
+  # 避免服务仍在运行时 cp 正在写入的 subhub.db+wal+shm 得到不一致快照。
+  for f in .env access_token.txt; do
     [ -e "$PKGVAR/$f" ] && cp -a "$PKGVAR/$f" "$BACKUP/" 2>/dev/null || true
   done
+  if [ -e "$PKGVAR/subhub.db" ]; then
+    if command -v sqlite3 >/dev/null 2>&1; then
+      sqlite3 "$PKGVAR/subhub.db" ".backup '$BACKUP/subhub.db'" 2>/dev/null \
+        && log "数据库已用 sqlite3 .backup 一致性备份" \
+        || { cp -a "$PKGVAR/subhub.db" "$BACKUP/" 2>/dev/null || true; log "⚠ sqlite3 .backup 失败，回退 cp（可能不一致）"; }
+    else
+      cp -a "$PKGVAR/subhub.db" "$PKGVAR/subhub.db-wal" "$PKGVAR/subhub.db-shm" "$BACKUP/" 2>/dev/null || true
+      log "⚠ 无 sqlite3，回退 cp 数据库文件（可能不一致）"
+    fi
+  fi
   [ -d "$PKGVAR/data" ] && cp -a "$PKGVAR/data" "$BACKUP/data" 2>/dev/null || true
   log "已备份：$(ls -1 "$BACKUP" 2>/dev/null | tr '\n' ' ')"
 }
@@ -91,6 +103,22 @@ EXC=( --exclude='.env' --exclude='.env.example' --exclude='*.db' --exclude='*.db
       --exclude='data/' --exclude='data.*' --exclude='*.sock' --exclude='*.lock'
       --exclude='__pycache__' --exclude='*.pyc' --exclude='.pytest_cache' --exclude='reports/' --exclude='tests/' )
 
+# D-7：错开部署窗口与运行中的转存任务——停服前等待正在跑的 job 自然收尾（有界），
+# 避免把进行中的转存一刀切断（续传可能失败/留下半套文件）。可用 DEPLOY_DRAIN_SECONDS 调整上限。
+drain_inflight(){
+  local max="${DEPLOY_DRAIN_SECONDS:-120}" waited=0 n=0
+  [ -e "$PKGVAR/subhub.db" ] || return 0
+  command -v sqlite3 >/dev/null 2>&1 || { log "⚠ 无 sqlite3，跳过在途任务排空检查"; return 0; }
+  while [ "$waited" -lt "$max" ]; do
+    n="$(sqlite3 "$PKGVAR/subhub.db" "SELECT count(*) FROM job WHERE status='running';" 2>/dev/null || echo 0)"
+    n="${n:-0}"
+    [ "$n" -eq 0 ] && { log "在途任务已排空（等待 ${waited}s）"; return 0; }
+    log "在途任务 ${n} 个，等待收尾…（${waited}s/${max}s）"
+    sleep 5; waited=$((waited+5))
+  done
+  log "⚠ 仍有 ${n} 个任务在跑，超时 ${max}s，继续部署（这些任务会被中断）"
+}
+drain_inflight
 log "停服（应用中心）"
 appcenter-cli stop subhub 2>/dev/null || { [ -f "$PKGVAR/app.pid" ] && kill -TERM "$(cat "$PKGVAR/app.pid")" 2>/dev/null; sleep 3; }
 

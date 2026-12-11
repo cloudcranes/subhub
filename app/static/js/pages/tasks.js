@@ -358,6 +358,8 @@ async function loadTasks(silent) {
   } catch (e) {
     if (e.name === 'AbortError') return;
     if (my !== TASK_REQ) return;
+    // E-1：加载失败清空内容签名，避免下次成功返回内容与旧签名相同时 renderTasks 早退不重绘。
+    _TASK_SIG = '';
     if (!silent) {
       toast('任务加载失败：' + e.message, 'err');
       stateView('#joblist', {error: e, retry: () => loadTasks(), text: '任务加载失败：' + e.message});

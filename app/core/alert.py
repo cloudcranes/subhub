@@ -19,7 +19,8 @@ from core import config
 from core import log
 
 _LOCK = threading.Lock()
-_LAST = {}          # key -> 上次发送的 unix 秒
+_LAST = {}          # key -> 上次成功发送的 unix 秒
+_INFLIGHT = set()   # 正在发送中的 key（防并发重复触发）
 _MAX_KEYS = 500     # 动态 key（如 sid）会增长，超限按最旧淘汰
 
 
@@ -65,22 +66,44 @@ def fire(key, title, text, cooldown=None):
             last = _LAST.get(key, 0)
             if cd > 0 and (now - last) < cd:
                 return False
-            _LAST[key] = now
-            _prune(now, cd)
+            # A-6：不在检查时立刻写冷却时间——等真正入队成功后再记账，
+            # 否则一次发送失败也会消耗整个冷却窗口，真实故障被静默抑制。
+            # 用 in-flight 集合挡住同 key 并发重复触发。
+            if key in _INFLIGHT:
+                return False
+            _INFLIGHT.add(key)
         body = (str(text or "")).strip()
         try:
             from services import notify
         except Exception as e:
+            with _LOCK:
+                _INFLIGHT.discard(key)
             log.warn("alert.import", e, "key=%s" % key)
             return False
         if not notify.configured():
             # 无渠道：不能静默丢弃，否则「告警永远发不出去」无人知晓。
+            with _LOCK:
+                _INFLIGHT.discard(key)
             log.warn("alert.no_channel", None, "key=%s title=%s %s" % (key, title, body[:200]))
             return False
-        notify.send(body, title=title)
-        log.info("alert.fired", "key=%s title=%s" % (key, title))
-        return True
+        res = notify.send(body, title=title)
+        ok = bool(isinstance(res, dict) and res.get("ok"))
+        with _LOCK:
+            _INFLIGHT.discard(key)
+            if ok:
+                _LAST[key] = now
+                _prune(now, cd)
+        if ok:
+            log.info("alert.fired", "key=%s title=%s" % (key, title))
+        else:
+            log.warn("alert.send_failed", None, "key=%s title=%s res=%s" % (key, title, str(res)[:200]))
+        return ok
     except Exception as e:
+        try:
+            with _LOCK:
+                _INFLIGHT.discard(key)
+        except Exception:
+            pass
         try:
             log.warn("alert.fire", e, "key=%s" % key)
         except Exception:
