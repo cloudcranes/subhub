@@ -276,3 +276,16 @@ D3 报告 37 项（P0 0 / P1 11 / P2 26）分三阶段全部修复并推送，�
 - **其余 D1/D2/D4/D5/D6 条目经 grep 核实均在此前阶段已修复**：D1 P2-1（config.reload 加锁 + setdefault 语义）、P2-2（`export`/引号解析）、P2-4（`set_job_stage` 终态防回写）、P2-15（ttl_cleanup 移出主循环独立线程）、P2-23（`clear_done` 已 try 兜底返回明确错误）、P2-25（refresh_workers `cancel_futures` + `len(_RUNNING)` 判限）；D6 P2-2/4/5/6/7/9/10/12；D5 P2 全部；D4 P2 全部。D6 P2-8（源码文本断言）/P2-11（真实 sleep）属测试卫生非真 bug，不做。
 
 > 结论：P0 5 条、P1 全部 live 可达项、P2 中可确认为真实且高价值缺陷均已修复并推送；原 7.3 的 5 项「低价值/架构级」已在第二轮打磨中全部修掉；D3 集成专项 37 项（含此前判为潜伏、依赖已关闭开关的 `add_offline`/`S3KeyFlag`/手写 protobuf 健壮性）已在 Phase A/B/C 全部实际加固并推送（见 7.3.1），不再有「待启用再加固」的 D3 遗留。除 7.2 已列明的误报外，无「未发现的真实 bug」。
+
+#### 7.4 稳健性收尾（goal-340807eb 后续 · 2026-12-12）
+
+在 7.3.2 收口后，处理「工程改进/浏览器实跑」两类非 bug 但可提升可靠性的项：
+
+- **A-1 两处 flaky 测试稳定化（`1e18e04`）**：
+  - `tests/test_task40_reliability.py::test_a05_timeout_lease_released_by_orphan`：慢任务睡眠 0.8s→3.0s，前半段轮询窗口 0.5s→2.0s（须 > 跨连接 WAL 可见延迟、又 < 孤儿退出时间，原窗口在有负载时偶发假阴性），后半段 5.0s→8.0s。
+  - `conftest.py::fresh_db()`：删 DB 文件（含 -wal/-shm）前先关闭本线程复用的 `db._TLS.c` 并清 `_TLS.c/_TLS.fid`，删除加小退避重试；治偶发 `sqlite3.OperationalError: database is locked`。
+- **A-2 路由表拆分判定不做**：核心模块 `api/subs.py` 早在 task-10 已机械提取为 `_ROUTES` 有序路由表；其余 `settings/downloads/xunlei/reap/cloud` 的 `handle()` 均为内联分支体，抽函数风险高、收益仅可读性，保持现状。
+- **C 浏览器实跑深扫（Playwright，独立临时实例 :18788，未动 live）**：仪表盘/订阅/任务/媒体库/设置五页均正常渲染；实测「预演→取消→重开」「批量预演（batchPlan 代次守卫）」无 JS 报错；`/api/settings` 改 PORT 返回 `restart_required:true`、改 SUBHUB_AUTO 返回 `hot_reloaded:true`（P1-7 实测）；`/api/health` GET 免 token 返回 ok、POST→no route（P1-8 实测）；`/api/feiniu/libraries` 在无飞牛库环境返回 500 但 `safe_err` 已脱敏为 `<path>`，前端降级为带重试的友好错误态（环境依赖，非代码 bug）。
+- **D5 路由别名（`078b75a`）**：`static/js/boot.js` 新增 `PAGE_ALIASES`，手输/旧链接（`settings`/`sys`/`home`/`task`/`library` 等）解析到规范页 id，不再静默落到 dash。
+
+> 结论：至此「真 bug」与「可低风险提升可靠性」的项均已处理。B 类（动 live）：订阅 #9 遗留状态经查已自然变为 `uptodate`+`archived=1`，无需动作；CD2 status=16 属环境侧；上线部署受文件系统权限墙（live 目录属 subhub、Harness 无写权且无免密 sudo），需应用中心/root 侧执行。
