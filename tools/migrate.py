@@ -845,6 +845,11 @@ def cmd_strm_prune(args):
         return 1
     auth = "%s:%s" % (cfg["user"], cfg["pwd"])
     base_dir = os.path.join(STRM, spec)
+    _ok, _real, _err = _guard_under_strm(base_dir, "strm-prune 目标")
+    if not _ok:
+        print(json.dumps({"error": _err, "dir": _real}, ensure_ascii=False))
+        return 1
+    base_dir = _real
     if not os.path.isdir(base_dir):
         print(json.dumps({"error": "本地目录不存在", "dir": base_dir}, ensure_ascii=False))
         return 1
@@ -860,6 +865,11 @@ def cmd_strm_prune(args):
     removed, kept, fails = [], 0, []
     for show in shows:
         local_show = os.path.join(STRM, show)
+        _ok2, _real2, _err2 = _guard_under_strm(local_show, "strm-prune 剧目录")
+        if not _ok2:
+            fails.append(_err2)
+            continue
+        local_show = _real2
         cloud_show = "/EMBY/" + show
         try:
             _dav_sizes(cloud_show, auth)
@@ -915,6 +925,39 @@ def cmd_strm_prune(args):
     return 0
 
 
+def _guard_under_strm(path, label="路径"):
+    """R3-A2/A3：把 path 解析为 realpath 并确保落在 STRM 根之内（防 `..`/绝对路径穿越）。"""
+    real = os.path.realpath(path)
+    root = os.path.realpath(STRM)
+    if not (real == root or real.startswith(root + os.sep)):
+        return False, real, "%s 越界：只允许 STRM 目录下的路径（%s 不在 %s 内）" % (label, real, root)
+    return True, real, ""
+
+
+def _guard_deploy_path(path, label="路径", allow_roots=None):
+    """R3-A4：deploy:spool 等 root 搬运通道的路径守卫。"""
+    if not path or "\x00" in path:
+        return False, "", "%s 非法空或含 NUL" % label
+    norm = path.replace("\\", "/")
+    if ".." in norm.split("/"):
+        return False, "", "%s 含 `..` 段，拒绝" % label
+    real = os.path.realpath(path)
+    if allow_roots is None:
+        allow_roots = [
+            "/vol2/@team/Downloads/action/xunlei",
+            "/vol2/@team/Downloads",
+            "/vol3/1000/code/movies",
+            "/tmp",
+            os.path.realpath(STRM),
+        ]
+    roots = [os.path.realpath(r) for r in allow_roots]
+    for r in roots:
+        if real == r or real.startswith(r + os.sep):
+            return True, real, ""
+    return False, real, "%s 越界：%s 不在允许的根目录内" % (label, real)
+
+
+
 def cmd_rm_local(args):
     """删除本地 strm 目录（仅限 STRM 下、且目录内已无 .strm）：reap --root rm-local:<path> [--apply]"""
     raw = (args.root or "")
@@ -961,6 +1004,9 @@ def cmd_strm_fill(args):
         print(json.dumps({"error": "参数应为 <分类>/<剧名>", "got": spec}, ensure_ascii=False))
         return 1
     cat, show = spec.split("/", 1)
+    if any(seg in ("", ".", "..") for seg in spec.replace("\\", "/").split("/")):
+        print(json.dumps({"error": "分类/剧名含非法路径段", "spec": spec}, ensure_ascii=False))
+        return 1
     cfg = _ss_cfg()
     if not cfg["base"] or not cfg["user"]:
         print(json.dumps({"error": "读不到 SmartStrm 配置", "cfg_path": os.environ.get(
@@ -969,6 +1015,11 @@ def cmd_strm_fill(args):
     auth = "%s:%s" % (cfg["user"], cfg["pwd"])
     cloud_root = "/EMBY/%s/%s" % (cat, show)
     local_root = os.path.join(STRM, cat, show)
+    _ok, _real_lr, _err_lr = _guard_under_strm(local_root, "strm-fill 目标")
+    if not _ok:
+        print(json.dumps({"error": _err_lr, "dir": _real_lr}, ensure_ascii=False))
+        return 1
+    local_root = _real_lr
     media, zero, fails = [], [], []
     frontier = [cloud_root]
     depth = 0
@@ -1616,6 +1667,15 @@ def cmd_spool_copy(args):
     if not src or not dst:
         print(json.dumps({"error": "src/dst 不能为空"}, ensure_ascii=False))
         return 1
+    _ok_s, _real_src, _err_s = _guard_deploy_path(src, "spool src")
+    if not _ok_s:
+        print(json.dumps({"error": _err_s, "src": _real_src}, ensure_ascii=False))
+        return 1
+    _ok_d, _real_dst, _err_d = _guard_deploy_path(dst, "spool dst")
+    if not _ok_d:
+        print(json.dumps({"error": _err_d, "dst": _real_dst}, ensure_ascii=False))
+        return 1
+    src, dst = _real_src, _real_dst
     os.makedirs(dst, exist_ok=True)
     try:
         os.chmod(dst, 0o777)
@@ -1672,6 +1732,11 @@ def cmd_spool_copy(args):
 def cmd_spool_ls(args):
     """root 侧目录浏览：reap --root deploy:spool-ls:<path>"""
     path = (args.root or "")[len("deploy:spool-ls:"):].strip() or "/vol2/@team/Downloads/action/xunlei"
+    _ok_l, _real_l, _err_l = _guard_deploy_path(path, "spool-ls 目录")
+    if not _ok_l:
+        print(json.dumps({"error": _err_l, "path": _real_l}, ensure_ascii=False))
+        return 1
+    path = _real_l
     if not os.path.exists(path):
         print(json.dumps({"error": "不存在", "path": path}, ensure_ascii=False))
         return 1
@@ -1693,7 +1758,17 @@ def cmd_pathfix(args):
     目录 755、文件 644，便于非 root 用户浏览 strm 目录。"""
     body = (args.root or "")[len("deploy:pathfix:"):] if (args.root or "").startswith("deploy:pathfix:") else ""
     path = body.strip()
-    if not path or not os.path.exists(path):
+    if not path:
+        print(json.dumps({"error": "参数应为 <path>"}, ensure_ascii=False))
+        return 1
+    if not os.path.isabs(path):
+        path = os.path.join(STRM, path)
+    ok, real, err = _guard_under_strm(path, "pathfix 目标")
+    if not ok:
+        print(json.dumps({"error": err, "path": real}, ensure_ascii=False))
+        return 1
+    path = real
+    if not os.path.exists(path):
         print(json.dumps({"error": "不存在", "path": path}, ensure_ascii=False))
         return 1
     dirs = files = 0

@@ -29,6 +29,9 @@ def _resolve_db_path():
 
 _DB = _resolve_db_path()
 _SCHEMA_VERSION = 1  # PRAGMA user_version：init() 完成后写入，用于判断库是否已初始化
+# R3-P0-4：本进程启动时刻（wall clock）。cleanup_orphan_runs 用它跳过「本进程启动之后才创建的
+# running job」——这些 job 必然由本进程在跑，绝不该被当成上次崩溃遗留而误杀（D1-P2-6 周期化回归）。
+_BOOT_TS = time.time()
 _lock = threading.Lock()
 _TLS = threading.local()  # 线程本地连接复用 + 事务深度（见 _tls_conn / connx）
 
@@ -206,8 +209,18 @@ def cleanup_orphan_runs():
             # A-09：只中断「归属进程已不存在」的 running job，避免多进程部署下误杀
             # 其它存活进程正在跑的任务。pan_run job 有 sid → 依据该订阅当前租约 owner
             # 是否存活判定；无 sid 的后台 job（如 reap_*，其守护线程已随进程终止）按旧语义中断。
-            jrows = c.execute("SELECT id, sid, owner, remote_id FROM job WHERE status='running'").fetchall()
+            jrows = c.execute("SELECT id, sid, owner, remote_id, ts FROM job WHERE status='running'").fetchall()
             for jr in jrows:
+                # R3-P0-4：本进程启动之后才建的 job 一定由本进程自己持有（ts 用 wall clock 的
+                # "YYYY-MM-DD HH:MM:SS" 字符串，秒级精度），不可能是「上次进程遗留」→ 直接跳过，
+                # 避免 D1-P2-6 周期化清理误杀正在跑的任务。留 60s 余量：job ts 是秒级截断且可能
+                # 等于/略早于 _BOOT_TS 的小数秒，只有早于启动 60s 以上才算遗留。解析失败视为旧 job。
+                try:
+                    _jts = time.mktime(time.strptime(str(jr["ts"]), "%Y-%m-%d %H:%M:%S"))
+                except Exception:
+                    _jts = 0.0
+                if _jts >= _BOOT_TS - 60:
+                    continue
                 _jsid = jr["sid"]
                 try:
                     _jowner = jr["owner"]

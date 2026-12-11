@@ -49,7 +49,9 @@ def test_reap_root_allowed_py_gate(monkeypatch):
     assert reap._root_allowed("PY:__import__('os').system('id')") is False
     assert reap._root_allowed("") is True
     assert reap._root_allowed(None) is True
-    assert reap._root_allowed("deploy:/vol3/x") is True
+    # R3-P0-3：deploy: 现为「子命令 + 路径」双重白名单，裸 deploy:/vol3/x 无子命令 → 拒绝
+    assert reap._root_allowed("deploy:/vol3/x") is False
+    assert reap._root_allowed("deploy:strm-fill:日番/某剧") is True
     assert reap._root_allowed("cd2:abc") is True
     assert reap._root_allowed("xl:foo") is False  # A-01：仅 deploy:/cd2: 白名单，其余前缀拒绝
     # 显式开启后放行

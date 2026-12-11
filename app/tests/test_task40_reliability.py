@@ -186,6 +186,9 @@ def test_a09_cleanup_only_interrupts_dead_owner_jobs(fresh_db):
                   (time.time(), "pid:99999999:0", sid_dead))  # 死进程租约
     j_alive = db.add_job("pan_run", "alive", "running", "x", sid=sid_alive)
     j_dead = db.add_job("pan_run", "dead", "running", "x", sid=sid_dead)
+    # R3-P0-4：死租约的任务需显式标为「上次进程遗留」（ts 早于本进程启动），否则会被视为本进程 job 保留
+    with db._lock, db.connx() as c:
+        c.execute("UPDATE job SET ts=? WHERE id=?", ("2000-01-01 00:00:00", int(j_dead)))
     db.cleanup_orphan_runs()
     assert db.get_job(j_alive)["status"] == "running"        # 存活进程的任务不误杀
     assert db.get_job(j_dead)["status"] == "interrupted"     # 死进程遗留任务中断

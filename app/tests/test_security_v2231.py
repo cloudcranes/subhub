@@ -73,7 +73,11 @@ def test_handler_mgmt_denied_matrix(monkeypatch):
 def test_reap_root_whitelist(monkeypatch):
     monkeypatch.delenv("SUBHUB_ALLOW_PY", raising=False)
     monkeypatch.setitem(config.ENV, "SUBHUB_ALLOW_PY", "")
-    assert reap._root_allowed("deploy:/vol3/x") is True
+    # R3-P0-3：裸 deploy:/vol3/x 无子命令 → 拒绝；合法子命令+STRM 路径放行
+    assert reap._root_allowed("deploy:/vol3/x") is False
+    assert reap._root_allowed("deploy:spool-ls:/vol2/@team/Downloads") is True
+    assert reap._root_allowed("deploy:pathfix:/etc") is False
+    assert reap._root_allowed("deploy:spool:/etc/shadow:/tmp/x") is False
     assert reap._root_allowed("cd2:abc") is True
     assert reap._root_allowed("") is True
     assert reap._root_allowed(None) is True

@@ -588,6 +588,7 @@ def test_btnull_adds_https_scheme(monkeypatch):
     monkeypatch.setattr(config, "g",
                         lambda k, d="": "example.com" if k == "BTNULL_BASE" else real_g(k, d))
     monkeypatch.setattr(btnull, "enabled", lambda: True)
+    monkeypatch.setattr(btnull, "_is_private_host", lambda h: False)  # 桩掉 DNS 依赖（沙箱不可解析 example.com）
     seen = {}
 
     def fake_fetch(url, timeout=None):

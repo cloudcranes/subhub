@@ -110,6 +110,74 @@ def _int_param(body, q, name, default):
 
 _ALLOWED_ROOT_PREFIXES = ("deploy:", "cd2:", "strm-orphans:")
 
+# R3-P0-3/A2/A4：deploy: 子命令白名单 + 路径参数守卫。
+# deploy: 前缀可直达 root 侧 migrate 命令，若放行任意 path 参数即等于「一张令牌任意目录 chmod /
+# 任意文件复制」。这里收敛到「命令 + 允许的根目录」两级：命令必须在内置白名单内，且其后的路径
+# 参数必须落在规定根目录之下（migrate 侧还会二次 realpath 校验）。
+_DEPLOY_SUBCMDS = (
+    "pathfix:",       # deploy:pathfix:<path>         仅限 STRM
+    "strm-prune:",    # deploy:strm-prune:<cat>[/show] 仅限 STRM
+    "strm-fill:",     # deploy:strm-fill:<cat>/<show>  仅限 STRM
+    "spool:",         # deploy:spool:<src>:<dst>       仅限迅雷下载目录 / STRM / 工作区 / /tmp
+    "spool-ls:",      # deploy:spool-ls:<path>         仅限迅雷下载目录 / STRM / 工作区 / /tmp
+)
+
+
+def _deploy_path_allowed(body):
+    """R3-P0-3：校验 `deploy:` 通道的根路径参数（body 为 --root 的字符串值）。
+
+    返回 (ok, error)。命令须属 _DEPLOY_SUBCMDS；拒绝 NUL 与 `..` 段；路径参数 realpath 后须落在
+    规定根目录内。spool:<src>:<dst> 两段都校验。
+    """
+    r = str(body or "").strip()
+    sub = r[len("deploy:"):] if r.startswith("deploy:") else r
+    if not any(sub.startswith(pfx) for pfx in _DEPLOY_SUBCMDS):
+        return False, "deploy 子命令不在白名单：%s" % sub[:40]
+    payload = sub.split(":", 1)[1] if ":" in sub else ""
+    if not payload:
+        return False, "deploy 缺少路径参数"
+    try:
+        strm_root = os.path.realpath(config.g("STRM_ROOT", "") or "")
+    except Exception:
+        strm_root = ""
+    spool_roots = [
+        "/vol2/@team/Downloads/action/xunlei",
+        "/vol2/@team/Downloads",
+        "/vol3/1000/code/movies",
+        "/tmp",
+    ]
+    if strm_root:
+        spool_roots.append(strm_root)
+    spool_roots = [os.path.realpath(x) for x in spool_roots]
+
+    def _under(real, roots):
+        return any(real == rt or real.startswith(rt + os.sep) for rt in roots)
+
+    segs = payload.replace("\\", "/")
+    if "\x00" in segs or ".." in segs.split("/"):
+        return False, "deploy 路径含非法段"
+
+    if sub.startswith("spool:") and not sub.startswith("spool-ls:"):
+        if ":" not in payload:
+            return False, "deploy:spool 需要 <src>:<dst>"
+        src, _sep, dst = payload.rpartition(":")
+        for label, p in (("src", src.strip()), ("dst", dst.strip())):
+            real = os.path.realpath(p)
+            if not _under(real, spool_roots):
+                return False, "deploy:spool %s 越界：%s" % (label, real)
+        return True, ""
+
+    real = os.path.realpath(payload.strip())
+    if sub.startswith("spool-ls:"):
+        if not _under(real, spool_roots):
+            return False, "deploy:spool-ls 越界：%s" % real
+        return True, ""
+    if not strm_root:
+        return False, "未配置 STRM_ROOT，deploy:%s 拒绝" % sub.split(":", 1)[0]
+    if not _under(real, [strm_root]):
+        return False, "deploy:%s 越界：%s 不在 STRM(%s) 内" % (sub.split(":", 1)[0], real, strm_root)
+    return True, ""
+
 
 def _root_allowed(root):
     """A-01：reap --root 通道白名单。
@@ -131,6 +199,9 @@ def _root_allowed(root):
         except Exception:
             v = str(os.environ.get("SUBHUB_ALLOW_PY", "") or "").strip().lower()
         return v in ("1", "true", "yes", "on")
+    if low.startswith("deploy:"):
+        # R3-P0-3/A2/A4：deploy: 通道必须通过子命令 + 路径双重白名单
+        return _deploy_path_allowed(r)[0]
     return low.startswith(_ALLOWED_ROOT_PREFIXES)
 
 

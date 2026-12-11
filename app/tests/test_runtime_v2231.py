@@ -282,6 +282,9 @@ def test_qbt_success_cleans_staging(monkeypatch):
 def test_orphan_job_marks_orphaned_when_remote(fresh_db):
     jid = fresh_db.add_job("qbt_download", "t", "running", "跑", sid=0,
                            remote_id="hash123", owner="pid:999999:0")
+    # R3-P0-4：模拟「上次进程遗留」——ts 改到本进程启动之前
+    with fresh_db.connx() as _c:
+        _c.execute("UPDATE job SET ts=? WHERE id=?", ("2000-01-01 00:00:00", int(jid)))
     fresh_db.cleanup_orphan_runs()
     with fresh_db.connx() as c:
         row = dict(c.execute("SELECT status,message FROM job WHERE id=?", (jid,)).fetchone())
@@ -292,6 +295,9 @@ def test_orphan_job_marks_orphaned_when_remote(fresh_db):
 def test_orphan_job_interrupted_without_remote(fresh_db):
     jid = fresh_db.add_job("pan_transfer", "t", "running", "跑", sid=0,
                            remote_id="", owner="pid:999998:0")
+    # R3-P0-4：模拟「上次进程遗留」——ts 改到本进程启动之前
+    with fresh_db.connx() as _c:
+        _c.execute("UPDATE job SET ts=? WHERE id=?", ("2000-01-01 00:00:00", int(jid)))
     fresh_db.cleanup_orphan_runs()
     with fresh_db.connx() as c:
         row = dict(c.execute("SELECT status FROM job WHERE id=?", (jid,)).fetchone())

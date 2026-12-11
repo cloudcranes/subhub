@@ -38,6 +38,9 @@ def test_orphan_cleanup(fresh_db):
     _set(db, c, "running", 1000.0, db.current_owner())  # 本进程存活
 
     jid = db.add_job("pan_run", "tg", "running", "遗留任务")
+    # R3-P0-4：模拟「上次进程遗留」——把 ts 改到本进程启动之前（否则新逻辑会视为本进程 job 而保留）
+    with db.connx() as conn:
+        conn.execute("UPDATE job SET ts=? WHERE id=?", ("2000-01-01 00:00:00", int(jid)))
 
     db.cleanup_orphan_runs()
 
@@ -67,6 +70,30 @@ def test_orphan_cleanup_dead_owner(fresh_db):
     assert rd["run_started_at"] is None, rd
     assert rd["run_owner"] is None, rd
     assert rd["last_status"] == "interrupted", rd
+
+
+def test_orphan_cleanup_spares_jobs_created_by_this_process(fresh_db):
+    """R3-P0-4：本进程启动后创建的 running job（ts >= db._BOOT_TS）绝不能被周期清理误杀。
+
+    模拟 D1-P2-6 周期化清理在任务运行期间触发：本进程 add_job(owner="") 的长任务应保持 running；
+    而「上次进程遗留」（ts 早于 _BOOT_TS）的 running job 仍应被置 interrupted。
+    """
+    db = fresh_db
+    # 本进程刚创建的长任务（默认 owner=""，与真实转存/库整理调用点一致）
+    live_jid = db.add_job("pan_run", "tg", "running", "本进程正在跑")
+    # 伪造一条「上次进程遗留」的 job：把 ts 改到 _BOOT_TS 之前
+    old_jid = db.add_job("pan_run", "tg", "running", "上次进程遗留")
+    with db.connx() as conn:
+        conn.execute("UPDATE job SET ts=? WHERE id=?",
+                     ("2000-01-01 00:00:00", int(old_jid)))
+
+    db.cleanup_orphan_runs()
+
+    with db.connx() as conn:
+        live = conn.execute("SELECT status FROM job WHERE id=?", (int(live_jid),)).fetchone()
+        old = conn.execute("SELECT status FROM job WHERE id=?", (int(old_jid),)).fetchone()
+    assert live["status"] == "running", dict(live)      # 不被误杀
+    assert old["status"] == "interrupted", dict(old)    # 遗留仍清理
 
 
 if __name__ == "__main__":

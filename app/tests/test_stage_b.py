@@ -74,6 +74,7 @@ def test_search_fetch_error_degrades(env, monkeypatch):
     env["BTNULL_BASE"] = "https://example.com"
     env["BTNULL_TIMEOUT"] = "1"
     # 用会抛异常的 fetch 模拟站点不可达
+    monkeypatch.setattr(btnull, "_is_private_host", lambda h: False)  # 桩掉 DNS 依赖（沙箱不可解析 example.com）
     monkeypatch.setattr(btnull, "_fetch", lambda url, t: (_ for _ in ()).throw(RuntimeError("boom")))
     assert btnull.search_links("某剧") == []
     assert btnull._FAIL["consec"] == 1
@@ -134,6 +135,7 @@ def test_consecutive_fail_alert(env, monkeypatch):
     env["BTNULL_ALERT_THRESHOLD"] = "2"
     env["BTNULL_ALERT_COOLDOWN"] = "3600"
     calls = []
+    monkeypatch.setattr(btnull, "_is_private_host", lambda h: False)  # 桩掉 DNS 依赖（沙箱不可解析 example.com）
     monkeypatch.setattr(btnull, "_fetch", lambda url, t: (_ for _ in ()).throw(RuntimeError("boom")))
     monkeypatch.setattr(btnull, "_alert", lambda msg: calls.append(msg))
     btnull._FAIL["consec"] = 0
