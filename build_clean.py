@@ -80,6 +80,11 @@ EXCLUDE_FILE_PATTERNS = [
     "id_rsa*",
     "*.sock",
     "*.lock",
+    # D-P2-2：测试脚手架与设备文件不得入包
+    "conftest.py",
+    "pytest.ini",
+    "run_tests.sh",
+    ".pan123_device.json",
 ]
 
 # 打包产物中绝不允许出现的 basename 模式（校验用，比排除清单更严格）
@@ -103,6 +108,22 @@ FORBIDDEN_IN_ARTIFACT = [
     "*.log.lock",
     "*.pyc",
     "*.pyo",
+    # D-P2-1：补齐排除清单里已有、但禁用清单缺失的关键敏感/临时类型
+    "*.sock",
+    "*.lock",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "id_rsa*",
+    "*.bak",
+    "*login.json",
+    "*.fpk",
+    "*.fpk.*",
+    # D-P2-2：测试脚手架/设备文件
+    "conftest.py",
+    "pytest.ini",
+    "run_tests.sh",
+    ".pan123_device.json",
 ]
 
 # 打包产物中绝不允许出现的目录名（任意层级）
@@ -165,13 +186,23 @@ def _check_required_seed(root):
     return []
 
 
-def check(root):
+def check(root, check_artifact=False):
     """只做文件选择与断言，不打包。返回 (rc, report_dict)。"""
     included, excluded = select_files(root)
     problems = _check_required_seed(root)
     leaks = [p for p in included if exclusion_reason(p)]
     if leaks:
         problems.append("入选清单含禁用文件: %s" % ", ".join(leaks[:10]))
+    # D-P2-1：--check 不再只做「候选清单自证」（该断言恒为空、实为空转）。
+    # 若已存在打包产物，则解包对其真实成员做断言，这才是防泄露闸门。
+    art = os.path.join(root, FPK_NAME)
+    if check_artifact and os.path.isfile(art):
+        try:
+            n = verify_artifact(art)
+            report_art = "OK（%d 项）" % n
+        except Exception as e:
+            problems.append("产物校验失败: %s" % str(e)[:300])
+            report_art = "FAILED"
     # 关键目录/文件必须入选
     for must in ("manifest", "app/app.py", "cmd/install_callback"):
         if must not in included:
@@ -181,6 +212,7 @@ def check(root):
         "included": included,
         "excluded": excluded,
         "problems": problems,
+        "artifact": locals().get("report_art", "（无产物，跳过解包校验）"),
     }
     return (0 if not problems else 2), report
 
@@ -194,6 +226,7 @@ def _print_check(report):
         print("  - %-52s <- %s" % (rel, exclusion_reason(rel)))
     print("[build_clean] 断言：入选清单不含任何禁用项 ... %s"
           % ("OK" if not [p for p in inc if exclusion_reason(p)] else "FAIL"))
+    print("[build_clean] 产物解包校验 ... %s" % report.get("artifact", ""))
     for p in report["problems"]:
         print("[build_clean] PROBLEM: %s" % p)
     print("[build_clean] CHECK %s" % ("OK" if not report["problems"] else "FAILED"))
@@ -235,9 +268,24 @@ def _artifact_members(fp):
         return [m.name for m in inner.getmembers()]
 
 
+def _outer_members(fp):
+    """打开 subhub.fpk 外层 tar，返回除 app.tgz 外的成员名（cmd/manifest/wizard/config/i18n 等）。"""
+    out = []
+    with tarfile.open(fp, "r:*") as outer:
+        for m in outer.getmembers():
+            if m.name.rstrip("/").endswith("app.tgz"):
+                continue
+            out.append(m.name)
+    return out
+
+
 def verify_artifact(fp):
-    """校验产物不含密钥/数据库/日志/缓存/测试，且包含 .env.example。"""
+    """校验产物不含密钥/数据库/日志/缓存/测试，且包含 .env.example。
+
+    D-P2-1：同时校验 app.tgz 成员与外层成员，避免只校验内层、外层携带敏感文件漏网。
+    """
     names = _artifact_members(fp)
+    names += _outer_members(fp)
     problems = []
     for name in names:
         parts = name.rstrip("/").split("/")
@@ -261,7 +309,7 @@ def verify_artifact(fp):
 def build(root, out=None, fnpack="fnpack", verify=True):
     """staging 构建，源目录只读；成功后原子替换 out（默认 root/subhub.fpk）。"""
     out = out or os.path.join(root, FPK_NAME)
-    rc, report = check(root)
+    rc, report = check(root, check_artifact=False)  # 打包前只校验候选清单，产物校验在打包后做
     if rc != 0:
         _print_check(report)
         raise RuntimeError("文件选择检查未通过，拒绝打包")
@@ -302,7 +350,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     root = os.path.abspath(args.root)
     if args.check:
-        rc, report = check(root)
+        rc, report = check(root, check_artifact=True)
         _print_check(report)
         return rc
     try:

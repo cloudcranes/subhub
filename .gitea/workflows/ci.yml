@@ -25,3 +25,14 @@ jobs:
 
       - name: Unit tests
         run: make test
+
+      - name: Frontend syntax check (node --check)
+        run: |
+          fail=0
+          for f in $(find app/static -name '*.js'); do
+            node --check "$f" || fail=1
+          done
+          exit $fail
+
+      - name: Packaging gate (build_clean --check)
+        run: python3 fpk/build_clean.py --check
