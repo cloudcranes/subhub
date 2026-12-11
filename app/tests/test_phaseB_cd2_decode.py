@@ -193,3 +193,25 @@ def test_add_from_share_dedup_includes_error(monkeypatch, tmp_path):
     assert r["added"] == 0
     assert r["skipped"] == 1
     assert "'error'" in seen["sql"]
+
+
+# ---------------- fast123：is_123 不再吞掉任意网盘 ----------------
+
+def test_is_123_accepts_official_hosts():
+    from services import fast123
+    for u in ("https://www.123pan.com/s/abc-def",
+              "https://123684.com/s/xyz",
+              "https://www.123865.com/s/xyz",
+              "s/abc-def"):
+        assert fast123.is_123(u) is True, u
+
+
+def test_is_123_rejects_other_pans():
+    from services import fast123
+    for u in ("https://www.alipan.com/s/abcdef",
+              "https://115.com/s/sw1234",
+              "https://pan.quark.cn/s/abcdef",
+              "https://www.caiyun.com/s/abc",
+              "https://evil.example.com/?next=123pan.com/s/x",
+              ""):
+        assert fast123.is_123(u) is False, u

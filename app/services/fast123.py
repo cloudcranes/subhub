@@ -247,10 +247,29 @@ def parse_123(url, pwd=""):
     return key, pwd
 
 
+_P123_HOSTS = ("123pan.com", "123684.com", "123865.com", "123912.com",
+               "www.123pan.com", "www.123684.com", "www.123865.com", "www.123912.com")
+
+
 def is_123(url):
-    u = (url or "").lower()
-    return ("123pan" in u or "123684" in u or "123865" in u or "123912" in u
-            or u.startswith("s/") or ("/s/" in u and "quark" not in u and "pan.qu" not in u))
+    """判断一个链接是否 123 云盘分享。
+
+    D3-P2：旧实现只要 URL 里出现 "/s/" 且不含 quark 就判为 123（甚至裸 "s/xxx" 也算），
+    任何别的网盘的 /s/<id> 分享（如 alipan、115、caiyun）都会被误判成 123，
+    然后拿一个不存在的 shareKey 去打 123 接口，报出误导性的「分享解析失败」。
+    现在只认 123 的官方域名与裸 shareKey。
+    """
+    u = (url or "").strip().lower()
+    if not u:
+        return False
+    if u.startswith("s/"):
+        return bool(_re.match(r"^s/[A-Za-z0-9_-]+$", u))
+    m = _re.match(r"^(?:https?://)?([^/?#]+)", u)
+    host = (m.group(1) if m else "").split(":")[0]
+    if not host:
+        return False
+    host = host.lower()
+    return any(host == h or host.endswith("." + h) for h in _P123_HOSTS)
 
 
 def preview_123(url_or_key, pwd="", only_video=True, max_nodes=2000):
