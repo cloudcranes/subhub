@@ -45,3 +45,36 @@ def test_runtime_ignores_other_routes():
     assert rt.handle(h, "/api/runtime", "POST", {}, {}) is False
     assert rt.handle(h, "/api/metrics", "GET", {}, {}) is False
     assert h.code is None
+
+
+def test_health_ok_when_db_readable(monkeypatch):
+    class _C:
+        def execute(self, sql):
+            class _R:
+                def fetchone(self_inner):
+                    return (1,)
+            return _R()
+    monkeypatch.setattr(rt.db, "conn", lambda: _C())
+    h = _FakeH()
+    ok = rt.handle(h, "/api/health", "GET", {}, {})
+    assert ok is True
+    assert h.code == 200
+    assert h.payload["ok"] is True and h.payload["db"] == "ok"
+    assert isinstance(h.payload["uptime"], int)
+
+
+def test_health_503_when_db_unreadable(monkeypatch):
+    def _boom():
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(rt.db, "conn", _boom)
+    h = _FakeH()
+    ok = rt.handle(h, "/api/health", "GET", {}, {})
+    assert ok is True
+    assert h.code == 503
+    assert h.payload["ok"] is False and h.payload["db"].startswith("error: ")
+
+
+def test_health_ignores_other_methods():
+    h = _FakeH()
+    assert rt.handle(h, "/api/health", "POST", {}, {}) is False
+    assert h.code is None

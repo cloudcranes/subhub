@@ -169,6 +169,11 @@ _ENV_RANGES = {
 }
 
 
+# P1-7：导入期固化（core/state.py 里当模块级常量读取）的 ENV 键，改动后必须重启才能生效；
+# SUBHUB_AUTO 例外——它可通过 AUTO_STATE 热同步，故不列入。
+_RESTART_REQUIRED_KEYS = frozenset({"PORT", "SUBHUB_BIND", "MIGRATE_PY", "CD2_TOKEN", "STRM_ROOT"})
+
+
 def _num_ok(v, lo, hi):
     if v is None or v == "":
         return True
@@ -516,7 +521,18 @@ def handle(h, path, method, q, body):
             h._json(200, {"ok": False, "error": "保存设置失败并已回滚：" + str(e)[:120]})
             return True
         db.add_job("settings_save", envfile, "done", ",".join(changed.keys())[:200])
-        h._json(200, {"ok": True, "updated": list(changed.keys()), "restart_required": any(str(k) in ("PORT", "SUBHUB_BIND") for k in changed.keys()), "hot_reloaded": True})
+        # P1-7：SUBHUB_AUTO 改动需同步调度器实际读取的 AUTO_STATE["auto"]，否则接口报成功
+        # 但调度行为不变（services/scheduler.py:160 读 AUTO_STATE，非 core.state.AUTO）。
+        # 其余导入期固化键（_RESTART_REQUIRED_KEYS）本进程无法即时生效 → 据实标 restart_required。
+        if "SUBHUB_AUTO" in changed:
+            try:
+                AUTO_STATE["auto"] = str(changed["SUBHUB_AUTO"]).strip().lower() in ("1", "true", "yes", "on")
+            except Exception as e:
+                log.warn("settings.auto_sync", e)
+        _restart = any(str(k) in _RESTART_REQUIRED_KEYS for k in changed.keys())
+        h._json(200, {"ok": True, "updated": list(changed.keys()),
+                      "restart_required": _restart,
+                      "hot_reloaded": not _restart})
         return True
     if path == "/api/settings/delete" and method == "POST":
         envfile = os.environ.get("SUBHUB_ENV") or os.path.join(HERE, ".env")

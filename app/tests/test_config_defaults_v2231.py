@@ -234,3 +234,29 @@ def test_r3_bind_accepts_all_interfaces_and_requires_restart(monkeypatch, tmp_pa
     assert h.obj.get("ok") is False and "IP 或域名" in h.obj.get("error", "")
     h = _post(monkeypatch, tmp_path, "SUBHUB_BIND", "localhost")
     assert h.obj.get("ok") is True, h.obj
+
+
+# ────────────────────────── P1-7 热更新诚实性 ──────────────────────────
+def test_p17_subhub_auto_syncs_auto_state(monkeypatch, tmp_path):
+    """改 SUBHUB_AUTO 必须同步调度器实际读取的 AUTO_STATE，且 hot_reloaded 不谎报重启需求。"""
+    from api import settings as st
+    from core import state
+    _orig = state.AUTO_STATE.get("auto")
+    try:
+        h = _post(monkeypatch, tmp_path, "SUBHUB_AUTO", "1")
+        assert h.obj.get("ok") is True, h.obj
+        assert state.AUTO_STATE["auto"] is True
+        assert h.obj.get("restart_required") is False
+        assert h.obj.get("hot_reloaded") is True
+        h = _post(monkeypatch, tmp_path, "SUBHUB_AUTO", "0")
+        assert state.AUTO_STATE["auto"] is False
+    finally:
+        state.AUTO_STATE["auto"] = _orig
+
+
+def test_p17_frozen_key_reports_restart_required(monkeypatch, tmp_path):
+    """STRM_ROOT 是导入期固化常量，改动后 hot_reloaded 必须为 False、restart_required True。"""
+    h = _post(monkeypatch, tmp_path, "STRM_ROOT", "/tmp/strm-p17")
+    assert h.obj.get("ok") is True, h.obj
+    assert h.obj.get("restart_required") is True
+    assert h.obj.get("hot_reloaded") is False

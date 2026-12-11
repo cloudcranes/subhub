@@ -16,6 +16,8 @@ import hashlib
 from core import db
 from services import transfer
 
+_START_TS = time.time()
+
 _XUNLEI_KIND_PREFIX = "xunlei"
 
 
@@ -158,7 +160,27 @@ def snapshot():
     }
 
 
+def health():
+    """应用级健康快照：DB 可读即 ok。用于 cmd/main 启动就绪判定与外部监控（P1-8）。"""
+    out = {"ok": True, "db": "ok", "uptime": 0}
+    try:
+        out["uptime"] = int(time.time() - _START_TS)
+    except Exception:
+        pass
+    try:
+        import sqlite3
+        row = db.conn().execute("SELECT 1").fetchone()
+        if not row:
+            out["ok"] = False; out["db"] = "empty"
+    except Exception as e:
+        out["ok"] = False; out["db"] = "error: %s" % (str(e)[:120])
+    return out
+
+
 def handle(h, path, method, q, body):
+    if path == "/api/health" and method == "GET":
+        h._json(200 if health().get("ok") else 503, health())
+        return True
     if path == "/api/runtime" and method == "GET":
         h._json(200, snapshot())
         return True
