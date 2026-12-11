@@ -264,4 +264,12 @@ D3 报告 37 项（P0 0 / P1 11 / P2 26）分三阶段全部修复并推送，�
 - **Phase B（P2 真 bug）**：`4fa6710`（cd2 手写 protobuf 解码加固：`_read_vi` 越界/超长 varint、`dec` wire 3/4/未知/截断字段标记损坏、`_msg_fields` 过滤哨兵、`grpc_web` sqlite token 单次回退；cd2x `new_slot`/`_entries`/`stage`/`clean_root` 失败不再静默变空/超时）、`14062b8`（downloader：`check_123` vids 截断标记+`skipped_files`、同名比大小、去重含 error、416 判失败、watchdog 可见）、`813ad56`（`fast123.is_123` 严格主机匹配）、`0530a0d`（xunlei_local 任何失败都 `cancel_task`、claim 失败留痕、trash 业务码）、`7057e2f`（strm 成功判据 `after>before and _has_strm`）、`ac823a8`（notify 飞书 `code`、tmdb header 授权 + 负缓存）、`a8f0f77`（pan `SHARE_RE` 收敛官方域名、`cs_tok` 加锁）、`6e2f4a2`（jiaofu PoW 结果、`_norm_123` 严格主机、`search_links` 兜底）、`d3bcbe8`（quark 分页续传 + 截断）、`74b0df9`（aliyun env 不覆盖轮换 token、列举截断标记、batch 逐条校验）、`22ce4e9`（btnull 基址协议/内网校验）。
 - **Phase C（潜伏项加固）**：`3c5b0fc` D3-13 `pan123.save_share` 的 S3KeyFlag 主机段校验（防拼出任意子域）、D3-15 `cd2.add_offline` 仅收 http(s)/magnet 且拒绝换行注入、D3-22 `aria2_vps` 对 worker 输出里的 token/qbt-pass/rpc_secret 等脱敏；D3-20 SSH host key 已默认 `accept-new`、`*_SSH_STRICT=1` 收紧，qbt 密码走环境变量。
 
+#### 7.3.2 D1/D2/D4/D5/D6 二次扫描（goal-340807eb）
+
+在 D3 收口后，对 D1/D2/D4/D5/D6 五维剩余条目再扫一遍，确认哪些「确是真 bug 且尚未修复」，逐条修复并推送（均配回归测试）：
+
+- **D6 P2-1**（`1a93938`）：`core/db.py` `init()` 体内 16 处静默 `except Exception: pass`（列/索引迁移、stage 回填探测、dl_cols 探测等）改为 `except Exception as e: log.warn("<tag>", e)`，保留 `stage_probe` 的 `_need=True` 与 `dl_cols_probe` 的 `_dcols=set()` 兜底语义。schema 漂移/迁移失败不再无声。
+- **D2 P2-18**（`0474903`）：`services/match.py` 中文单字切分使无空格短剧名（三体/狂飙/繁花）在含画质/集数/中字噪声 token 的候选标题上 Jaccard 被稀释到 0.3 以下 → 误判无源。新增 `_title_match(title,name,keyword)`：候选标题（去空白、小写）完整包含剧名时直接 1.0，否则退回 Jaccard；剧名须 ≥2 字且非纯季/集/画质噪声词（`_TITLE_NOISE_RE`）才启用包含捷径，防「第二季」类通用名误配。
+- **其余 D1/D2/D4/D5/D6 条目经 grep 核实均在此前阶段已修复**：D1 P2-1（config.reload 加锁 + setdefault 语义）、P2-2（`export`/引号解析）、P2-4（`set_job_stage` 终态防回写）、P2-15（ttl_cleanup 移出主循环独立线程）、P2-23（`clear_done` 已 try 兜底返回明确错误）、P2-25（refresh_workers `cancel_futures` + `len(_RUNNING)` 判限）；D6 P2-2/4/5/6/7/9/10/12；D5 P2 全部；D4 P2 全部。D6 P2-8（源码文本断言）/P2-11（真实 sleep）属测试卫生非真 bug，不做。
+
 > 结论：P0 5 条、P1 全部 live 可达项、P2 中可确认为真实且高价值缺陷均已修复并推送；原 7.3 的 5 项「低价值/架构级」已在第二轮打磨中全部修掉；D3 集成专项 37 项（含此前判为潜伏、依赖已关闭开关的 `add_offline`/`S3KeyFlag`/手写 protobuf 健壮性）已在 Phase A/B/C 全部实际加固并推送（见 7.3.1），不再有「待启用再加固」的 D3 遗留。除 7.2 已列明的误报外，无「未发现的真实 bug」。
