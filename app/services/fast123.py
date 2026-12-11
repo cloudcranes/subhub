@@ -292,6 +292,16 @@ def save_123_share(url_or_key, pwd="", target_path="", only_video=True,
         return pv
     key = pv["share_key"]
     files = pv["files"]
+    # D3-09：分享预览被截断（翻页上限或 max_nodes）时，files 只是子集。
+    # 旧实现拿这份子集直接转存，调用方以为「分享就这么大」，缺的集永远补不上，
+    # 还会因为 ok 判定看 truncated 而被当成普通部分成功继续跑。这里直接中止。
+    if pv.get("truncated"):
+        return {"ok": False, "status": "truncated", "truncated": True, "partial": True,
+                "share_key": key, "total": len(files), "total_count": len(files),
+                "processed_count": 0, "saved_count": 0, "fail_count": 0,
+                "saved": [], "failed": [],
+                "error": "123 分享预览被截断（目录过大或翻页达上限），已中止而不是漏转；"
+                         "请缩小范围或分批转存"}
     if episodes:
         want = set(int(x) for x in episodes)
         keep = []

@@ -162,7 +162,10 @@ def test_clean_root_only_expired_inactive(monkeypatch):
     monkeypatch.setattr(cd2x.cd2, "list_dir", lambda path, force=True: {
         "files": [{"name": n, "isDirectory": True, "fullPath": cd2x.XL_ROOT + "/" + n}
                   for n in names]})
+    # D3-02：clean_root 现在按 totalCount 翻页读全上传队列；这里显式给 totalCount=1，
+    # 表示「队列只有这一条、已经取全」，否则会被判为截断而整轮跳过。
     monkeypatch.setattr(cd2x.cd2, "get_upload_list", lambda **k: {
+        "status": "0", "totalCount": 1,
         "uploadFiles": [{"status": "Uploading", "transfered": 1, "size": 100,
                          "destPath": cd2x.XL_ROOT + "/900000000001_oldlive"}]})
     deleted = []
@@ -178,6 +181,9 @@ def test_log_levels_no_raise_and_write(monkeypatch, tmp_path):
     from core import log
     p = str(tmp_path / "app.log")
     monkeypatch.setenv("SUBHUB_LOG", p)
+    # P0-3 起默认级别由 debug 收紧为 info（生产不再往盘上刷 debug）。模块级 _LEVEL
+    # 在 import 期固化，只改环境变量不生效，这里直接 setup_logging 调级别。
+    log.setup_logging(level="debug")
     log.info("t.info", "hello")
     log.warn("t.warn", ValueError("bad"), "x=1")
     log.debug("t.debug", "dbg")

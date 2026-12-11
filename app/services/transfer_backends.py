@@ -74,6 +74,14 @@ def _xl_stage_trees(sub, target_name, needed=None):
                 tr = _T.cd2x.tree(st.get("path") or "")
             except Exception:
                 tr = []
+            # D3-P2：tree 触到节点/深度上限时返回的是残缺清单，不能拿去规划转存。
+            try:
+                if _T.cd2x.last_tree_truncated():
+                    print("[xunlei] 迅雷分享目录过大（tree 触达上限），跳过该候选：%s"
+                          % (st.get("path") or ""), flush=True)
+                    tr = []
+            except Exception:
+                pass
         if not tr:
             try:
                 _T.cd2x.cleanup(slot)

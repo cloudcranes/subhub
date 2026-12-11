@@ -34,9 +34,16 @@ def _default_name(picks, fallback=""):
 
 
 def _offline_paths(slot):
-    """返回槽内全部文件（递归），并附带相对路径/大小。"""
+    """返回槽内全部文件（递归），并附带相对路径/大小。
+
+    D3-P2：tree 触达节点/深度上限时拿到的是残缺清单，这里返回 None 让调用方
+    中止（否则会把「只看到一半文件」当成离线下载完成，漏转剩下的集）。
+    """
     out = []
-    for x in cd2x.tree(slot):
+    nodes = cd2x.tree(slot)
+    if cd2x.last_tree_truncated():
+        return None
+    for x in nodes:
         if x.get("isDir"):
             continue
         out.append({"rel": x.get("rel") or x.get("name"), "name": x.get("name") or "",
@@ -93,12 +100,18 @@ def run_job(job_id, url, name, category, dry_run=False, cancel=None):
                 got = _offline_paths(slot)
                 if got:
                     break
+                if got is None:
+                    # 列举触达上限：继续等也不会变准，直接中止（下面 media 分支会给明确报错）。
+                    break
                 _update(job_id, "等待迅雷云盘离线任务…", {"phase": "offline", "files": 0})
             time.sleep(3)
         else:
             return _fail(job_id, "CD2 离线下载超时", {"phase": "offline", "slot": slot, "last": last})
 
         media = _offline_paths(slot)
+        if media is None:
+            return _fail(job_id, "CD2 离线目录过大（列举触达上限），无法确定完整文件清单，已中止",
+                         {"phase": "copy", "slot": slot, "truncated": True})
         if not media:
             return _fail(job_id, "CD2 离线完成但槽内没有文件", {"phase": "copy", "slot": slot})
         picks = [x["rel"] for x in media]
