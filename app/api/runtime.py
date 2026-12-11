@@ -168,8 +168,8 @@ def health():
     except Exception:
         pass
     try:
-        import sqlite3
-        row = db.conn().execute("SELECT 1").fetchone()
+        with db.connx() as _c:  # C-P2-24：用上下文管理及时归还连接，不依赖 GC
+            row = _c.execute("SELECT 1").fetchone()
         if not row:
             out["ok"] = False; out["db"] = "empty"
     except Exception as e:

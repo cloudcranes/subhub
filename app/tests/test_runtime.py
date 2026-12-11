@@ -66,6 +66,8 @@ def test_health_ok_when_db_readable(monkeypatch):
 def test_health_503_when_db_unreadable(monkeypatch):
     def _boom():
         raise RuntimeError("database is locked")
+    # health 现走 db.connx()（复用线程本地连接）；先清 TLS 缓存让 connx 重建连接从而命中 mock 的 conn。
+    monkeypatch.setattr(rt.db, "_TLS", type("T", (), {"c": None, "fid": None, "depth": 0})())
     monkeypatch.setattr(rt.db, "conn", _boom)
     h = _FakeH()
     ok = rt.handle(h, "/api/health", "GET", {}, {})

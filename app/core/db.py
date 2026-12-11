@@ -1368,7 +1368,10 @@ def resolve_review(job_id, season=None, episode=None, name=None, path=None):
                     "code": "no_ledger_item",
                     "error": "未找到可写回的台账行，修正未保存；复核保持开启，可重试"}
         # 复核处置完成即终态：同时把 job.status 置 done（stage/review 一并收口）
-        c.execute("UPDATE job SET review=0, stage='done', status='done' WHERE id=?", (int(job_id),))
+        # C-P2-20：仅在复核来源状态内收口，防与并发状态（如已被重新跑成 running/done）交错覆盖。
+        c.execute("UPDATE job SET review=0, stage='done', status='done' "
+                  "WHERE id=? AND status IN ('manual_review','failed','error','skip','interrupted','partial')",
+                  (int(job_id),))
         return {"ok": True, "job_id": int(job_id), "updated": updated}
 
 
