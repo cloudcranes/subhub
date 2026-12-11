@@ -1301,9 +1301,15 @@ def _wait_copy_cancelable(dest, names, total_timeout, stage="cd2_wait"):
     - 用户请求停止 → 返回 {"ok": False, "stopped": True, ...}；
     - 超过 total_timeout → 返回最后一次 {"ok": False, "msg": "CD2 复制超时", "last": ...}。
     """
+    # D3-P2：超时来自调用方配置（PAN_XL_TIMEOUT/PAN_ALI_TIMEOUT）；None/非法才用默认，
+    # 显式传 0 不再被悄悄放大成 5400s（原先 `or 5400` 会把 0 变成 5400）。
+    if total_timeout is None:
+        total_timeout = 5400
     try:
-        total_timeout = int(total_timeout or 5400)
+        total_timeout = int(total_timeout)
     except Exception:
+        total_timeout = 5400
+    if total_timeout <= 0:
         total_timeout = 5400
     # （M-23/fix5）默认分段 15s → 5s，env `COPY_POLL_SEG` 可覆盖，clamp 2..60s。
     try:
