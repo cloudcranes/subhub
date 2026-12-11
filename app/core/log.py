@@ -213,8 +213,15 @@ def _write_locked(line):
                 except Exception:
                     pass
                 try:
+                    _existed = os.path.exists(path)
                     with open(path, "a", encoding="utf-8") as f:
                         f.write(line)
+                    # B-P2-4：日志含告警正文（可能含 str(e)/路径），收紧为仅属主可读写。
+                    if not _existed:
+                        try:
+                            os.chmod(path, 0o600)
+                        except Exception:
+                            pass
                 except Exception:
                     pass
     except Exception:

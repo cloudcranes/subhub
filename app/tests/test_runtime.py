@@ -71,7 +71,7 @@ def test_health_503_when_db_unreadable(monkeypatch):
     ok = rt.handle(h, "/api/health", "GET", {}, {})
     assert ok is True
     assert h.code == 503
-    assert h.payload["ok"] is False and h.payload["db"].startswith("error: ")
+    assert h.payload["ok"] is False and h.payload["db"] == "error"
 
 
 def test_health_ignores_other_methods():

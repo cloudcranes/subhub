@@ -334,3 +334,12 @@ def test_settings_local_guard_only_loopback(fresh_db):
     h3 = H(("8.8.8.8", 80))
     settings.handle(h3, "/api/settings/categories", "GET", {}, None)
     assert h3.response[0] == 403
+
+
+# ── B-P2-11：SUBHUB_TRUSTED_PROXIES="*" 不再信任任意来源的 XFF（防回环伪造绕过）──
+def test_bp211_wildcard_proxy_no_xff_trust(monkeypatch):
+    import app as appmod
+    from core import config
+    monkeypatch.setitem(config.ENV, "SUBHUB_TRUSTED_PROXIES", "*")
+    # 任意来源伪造 XFF: 127.0.0.1 不再被判本机
+    assert appmod._is_local_effective(("8.8.8.8", 1), {"X-Forwarded-For": "127.0.0.1"}) is False

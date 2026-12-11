@@ -97,7 +97,8 @@ def _detail(c, guid):
                      number_of_seasons,number_of_episodes,vote_average,path FROM item WHERE guid=?""", (guid,)).fetchone()
     if not r:
         return None
-    d = dict(r); d["poster"] = _poster_url(d); d["kind"] = "剧集" if d["type"] == "TV" else "电影"
+    d = dict(r); d.pop("path", None)  # B-P2-3：不对外回显本机绝对路径
+    d["poster"] = _poster_url(d); d["kind"] = "剧集" if d["type"] == "TV" else "电影"
     d["year"] = (d.get("release_date") or d.get("first_air_date") or "")[:4]
     d["seasons"] = []; d["files"] = []
     if d["type"] == "TV":

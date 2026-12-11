@@ -128,7 +128,7 @@ def ensure_spool():
     p = _spool()
     os.makedirs(p, exist_ok=True)
     try:
-        os.chmod(p, 0o777)
+        os.chmod(p, 0o1777)  # B-P2-10：sticky 位，跨用户可写但不可删除/替换他人文件
     except Exception:
         pass
     # 迅雷容器已把 /downloads 映射到 action/xunlei；不要再改 device/config，
@@ -379,6 +379,7 @@ def _claims_dir(spool=None):
     d = os.path.join(spool or _spool(), "_claims")
     try:
         os.makedirs(d, exist_ok=True)
+        os.chmod(d, 0o700)  # B-P2-10：认领目录仅属主可访问
     except Exception:
         pass
     return d
@@ -412,7 +413,7 @@ def _claim_files(paths, jid, spool=None):
             cp = _claim_path(spool, rp)
             ok = False
             try:
-                fd = os.open(cp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+                fd = os.open(cp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)  # B-P2-10：claim 文件仅属主可读写
                 try:
                     os.write(fd, str(me).encode("utf-8"))
                 finally:
@@ -823,7 +824,7 @@ def run_job(job_id, url, name, category, sid=0, dry_run=False, cancel=None,
     spool = _spool()
     try:
         os.makedirs(spool, exist_ok=True)
-        os.chmod(spool, 0o777)
+        os.chmod(spool, 0o1777)  # B-P2-10：sticky 位
     except Exception:
         pass
     started = time.time()

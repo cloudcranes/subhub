@@ -660,3 +660,10 @@ def test_aria2_redact_hides_secrets():
     assert "SECRET" not in out and "CD2" not in out.split("\"job_id\"")[0]
     out2 = aria2_vps._redact("--qbt-pass hunter2 --magnet abc")
     assert "hunter2" not in out2
+
+
+def test_bp28_strm_dir_for_rejects_category_traversal():
+    # B-P2-8：异常分类（含 ..）不得把 strm 写出 STRM_ROOT 之外
+    from services import strm
+    assert strm._strm_dir_for("../../etc", "剧名") is None
+    assert strm._strm_dir_for("a/../../b", "剧名") is None

@@ -60,6 +60,9 @@ def _strm_dir_for(category, name):
     # D3-P2：拒绝路径穿越，避免异常剧名把 strm 写入 STRM_ROOT 之外。
     if not name or name in (".", "..") or ".." in name.replace("\\", "/").split("/"):
         return None
+    # B-P2-8：分类派生路径（cat）同样拒 ..，防订阅/审计导入的异常分类把 strm 写到 STRM_ROOT 之外。
+    if ".." in cat.replace("\\", "/").split("/"):
+        return None
     d = os.path.join(root, cat, name)
     if os.path.isdir(d):
         return d

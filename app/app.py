@@ -230,7 +230,10 @@ def _trusted_proxies():
 def _effective_client_ip(client_address, headers):
     peer = _peer_ip(client_address)
     tp = _trusted_proxies()
-    trusted = ("*" in tp) or (not peer and ("unix" in tp or "" in tp)) or (bool(peer) and peer.lower() in tp)
+    # B-P2-11：不再支持 "*"（否则任意来源可伪造 X-Forwarded-For: 127.0.0.1 绕过管理面鉴权）；
+    # 仅当发起方 peer 显式在 SUBHUB_TRUSTED_PROXIES 列表中，或无 peer 且显式登记 unix 时，
+    # 才采信其 XFF。删除死的 `"" in tp` 条件（集合永远不含空串）。
+    trusted = (not peer and ("unix" in tp)) or (bool(peer) and peer.lower() in tp)
     if trusted:
         xff = ""
         try:
@@ -671,7 +674,7 @@ class H(BaseHTTPRequestHandler):
             for grp in _API_GROUPS:
                 if grp.handle(self, path, method, q, body):
                     return
-            return self._json(404, {"error": "no route", "path": path})
+            return self._json(404, {"error": "no route"})  # B-P2-13：不回显请求 path
         except _BodyError as e:
             try:
                 log.warn("http.body", e, "reqid=%s %s %s code=%s" % (reqid, method, path, e.code))

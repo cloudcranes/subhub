@@ -173,7 +173,7 @@ def health():
         if not row:
             out["ok"] = False; out["db"] = "empty"
     except Exception as e:
-        out["ok"] = False; out["db"] = "error: %s" % (str(e)[:120])
+        out["ok"] = False; out["db"] = "error"  # B-P2-13：不回显异常细节
     return out
 
 
