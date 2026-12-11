@@ -461,3 +461,47 @@ def test_get_raw_propagates_pow_failure(monkeypatch):
     r = jiaofu._get_raw(s, "/search?q=a")
     assert "浏览器安全验证" in r.text
     assert s.gets == 1  # 求解失败不再重复 GET
+
+
+# ---------------- D3-P2：quark 分页 ----------------
+
+def test_quark_detail_pages_through_all(monkeypatch):
+    from integrations import quark
+    pages = {
+        1: ([{"fid": i} for i in range(100)], 250),
+        2: ([{"fid": i} for i in range(100, 200)], 250),
+        3: ([{"fid": i} for i in range(200, 250)], 250),
+    }
+    calls = []
+
+    def fake_raw(share_id, stoken, pdir_fid="0", page=1, size=None):
+        calls.append(page)
+        return pages[page]
+
+    monkeypatch.setattr(quark, "_detail_raw", fake_raw)
+    out = quark._detail("s", "t", "0")
+    assert len(out) == 250
+    assert calls == [1, 2, 3]
+    assert quark.last_list_truncated() is False
+
+
+def test_quark_detail_marks_truncation_at_page_cap(monkeypatch):
+    from integrations import quark
+
+    def fake_raw(share_id, stoken, pdir_fid="0", page=1, size=None):
+        # 每页都满 100，total 声明 999999
+        return ([{"fid": (page - 1) * 100 + i} for i in range(100)], 999999)
+
+    monkeypatch.setattr(quark, "_detail_raw", fake_raw)
+    out = quark._detail("s", "t", "0")
+    assert len(out) == quark._MAX_PAGES * 100
+    assert quark.last_list_truncated() is True
+
+
+def test_quark_detail_single_page_clean(monkeypatch):
+    from integrations import quark
+    monkeypatch.setattr(quark, "_detail_raw",
+                        lambda *a, **kw: ([{"fid": i} for i in range(30)], 30))
+    out = quark._detail("s", "t", "0")
+    assert len(out) == 30
+    assert quark.last_list_truncated() is False

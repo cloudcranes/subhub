@@ -9,6 +9,7 @@ import base64
 import json
 import os
 import re
+import threading
 import time
 import urllib.parse
 
@@ -110,7 +111,13 @@ def share_token(share_id, pwd=""):
     return d.get("stoken") or ""
 
 
-def _detail(share_id, stoken, pdir_fid="0", page=1, size=100):
+_PAGE_SIZE = 100
+_MAX_PAGES = 60
+
+
+def _detail_raw(share_id, stoken, pdir_fid="0", page=1, size=None):
+    """单页查询，返回 (list, total)。"""
+    size = size or _PAGE_SIZE
     q = {"pr": "ucpro", "fr": "pc", "uc_param_str": "", "pwd_id": share_id,
          "stoken": stoken, "pdir_fid": str(pdir_fid), "force": "0",
          "_page": str(page), "_size": str(size), "_fetch_banner": "0",
@@ -119,7 +126,55 @@ def _detail(share_id, stoken, pdir_fid="0", page=1, size=100):
     r = _get("/share/sharepage/detail", q)
     if r.get("code") != 0:
         raise RuntimeError("夸克分享列表失败：%s" % (r.get("message") or r.get("code")))
-    return ((r.get("data") or {}).get("list") or [])
+    data = r.get("data") or {}
+    lst = data.get("list") or []
+    meta = data.get("metadata") or {}
+    try:
+        total = int(meta.get("_total") or data.get("total") or 0)
+    except Exception:
+        total = 0
+    return lst, total
+
+
+def _detail(share_id, stoken, pdir_fid="0", page=1, size=_PAGE_SIZE):
+    """取单目录全部条目（自动翻页）。
+
+    D3-P2：旧实现只取 _page=1 的 100 条，超过 100 个文件的目录被静默截断，
+    多余的集永远拿不到。现在按 _total 翻页取全；触达 _MAX_PAGES 仍未取全时
+    由 last_list_truncated() 标记，交给上层中止而不是拿子集去转存。
+    """
+    _LIST_TRUNC.v = False
+    out = []
+    page = max(1, int(page or 1))
+    first = True
+    total = 0
+    while page <= _MAX_PAGES:
+        lst, tot = _detail_raw(share_id, stoken, pdir_fid, page, size)
+        if first:
+            total = tot
+            first = False
+        if not lst:
+            break
+        out.extend(lst)
+        if total and len(out) >= total:
+            break
+        if len(lst) < (size or _PAGE_SIZE):
+            break
+        page += 1
+    if total and len(out) < total:
+        # 页数上限截断（或服务端 total 与实际不一致）
+        _LIST_TRUNC.v = True
+    elif not total and page > _MAX_PAGES:
+        _LIST_TRUNC.v = True
+    return out
+
+
+_LIST_TRUNC = threading.local()
+
+
+def last_list_truncated():
+    """最近一次 _detail（当前线程）是否因翻页上限而截断。"""
+    return bool(getattr(_LIST_TRUNC, "v", False))
 
 
 def preview_share(share_id, pwd="", depth=4, max_nodes=500):
@@ -147,12 +202,16 @@ def preview_share(share_id, pwd="", depth=4, max_nodes=500):
             if isdir and d + 1 < depth:
                 try:
                     sub = _detail(share_id, st, str(it.get("fid") or "0"))
+                    if last_list_truncated():
+                        state["trunc"] = True
                 except Exception:
                     sub = []
                 walk(sub, d + 1, rel)
 
     try:
         root = _detail(share_id, st, "0")
+        if last_list_truncated():
+            state["trunc"] = True
         walk(root, 0, "")
     except Exception as e:
         return {"success": False, "error": str(e), "tree": []}
