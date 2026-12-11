@@ -59,12 +59,30 @@ def migrate_legacy_data():
             s = os.path.join(root, fn)
             d = os.path.join(target_root, fn)
             if os.path.exists(d):
-                continue
+                # C-P2-12：目标已存在时，若其不像有效 JSON（上次迁移中途被杀留下半截），
+                # 重新迁移覆盖，避免「半截文件存在→永久跳过」。
+                if fn.endswith(".json"):
+                    try:
+                        import json as _json
+                        with open(d, "r", encoding="utf-8") as _f:
+                            _json.load(_f)
+                        continue  # 有效 JSON，跳过
+                    except Exception:
+                        pass  # 无效/半截，继续重新写
+                else:
+                    continue
             try:
-                shutil.copy2(s, d)
+                # C-P2-12：先写 tmp 再 os.replace 原子落盘，中途被杀不留半截目标文件。
+                tmp = d + ".tmp"
+                shutil.copy2(s, tmp)
+                os.replace(tmp, d)
                 copied += 1
             except Exception:
-                pass
+                try:
+                    if os.path.exists(d + ".tmp"):
+                        os.remove(d + ".tmp")
+                except Exception:
+                    pass
     if copied:
         print("[state] migrated %d legacy data file(s) %s -> %s" % (copied, src, dst), flush=True)
     return True

@@ -113,3 +113,20 @@ def test_db_requires_explicit_path(monkeypatch):
         assert "SUBHUB_DB" in str(e)
     else:
         raise AssertionError("应抛 RuntimeError 而非静默回退")
+
+
+def test_cp212_migrate_legacy_reruns_on_corrupt_target(monkeypatch, tmp_path):
+    """C-P2-12：目标已存在但为半截（非法 JSON）时应重新原子迁移覆盖，而非永久跳过。"""
+    src = tmp_path / "appdest" / "data"
+    dst = tmp_path / "persist" / "data"
+    src.mkdir(parents=True)
+    dst.mkdir(parents=True)
+    (src / "library_overrides.json").write_text('{"good": true}', encoding="utf-8")
+    # 目标已存在但是半截 JSON（模拟上次迁移中途被杀）
+    (dst / "library_overrides.json").write_text('{"bad": ', encoding="utf-8")
+    monkeypatch.setattr(state, "HERE", str(tmp_path / "appdest"))
+    monkeypatch.setattr(state, "DATA_DIR", str(dst))
+    state.migrate_legacy_data()
+    # 被重新覆盖为完整内容，且不残留 .tmp
+    assert (dst / "library_overrides.json").read_text(encoding="utf-8") == '{"good": true}'
+    assert not (dst / "library_overrides.json.tmp").exists()

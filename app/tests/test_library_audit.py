@@ -345,3 +345,28 @@ def test_audit_single_flight(fresh_db, monkeypatch):
     assert library_audit.audit_running()[0] is False
     j3 = library_audit.start_audit_job()
     assert j3 != j1
+
+
+def test_cp214_rollback_rejects_running_manifest(tmp_path, monkeypatch):
+    """C-P2-14：manifest 仍处 running 时 rollback 必须拒绝（防与 in-flight apply 交错）。"""
+    from services import library_apply
+    monkeypatch.setattr(library_apply, "MANIFEST_DIR", str(tmp_path))
+    mid = "m-running-1"
+    (tmp_path / (mid + ".json")).write_text(
+        '{"id": "%s", "status": "running", "ops": [{"op": "rename", "file_id": "f1", "old": "a"}]}' % mid)
+    rb = library_apply.rollback(mid, confirm=True, pan=object())
+    assert rb["ok"] is False and "running" in rb.get("error", "")
+
+
+def test_cp214_rollback_and_apply_share_lock(tmp_path, monkeypatch):
+    """C-P2-14：apply 持锁期间 rollback 因同一 _APPLY_LOCK 被拒。"""
+    from services import library_apply
+    monkeypatch.setattr(library_apply, "MANIFEST_DIR", str(tmp_path))
+    mid = "m-lock-1"
+    (tmp_path / (mid + ".json")).write_text('{"id": "%s", "status": "done", "ops": []}' % mid)
+    library_apply._APPLY_LOCK.acquire()
+    try:
+        rb = library_apply.rollback(mid, confirm=True, pan=object())
+    finally:
+        library_apply._APPLY_LOCK.release()
+    assert rb["ok"] is False and "执行" in rb.get("error", "")

@@ -502,6 +502,19 @@ def rollback(manifest_id, confirm=False, pan=None):
     man = _read_json(path, {})
     if not man:
         return {"ok": False, "error": "manifest 不存在"}
+    # C-P2-14：rollback 必须与 apply 串行——若正有 apply 在跑（持 _APPLY_LOCK）或该 manifest
+    # 仍处 running，回滚会与 in-flight apply 交错改同一批 file_id，必须拒绝。
+    if not _APPLY_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "已有库整理任务在执行，暂不能回滚"}
+    try:
+        if str(man.get("status") or "") == "running":
+            return {"ok": False, "error": "该 manifest 仍处 running（apply 进行中或崩溃未收尾），暂不能回滚"}
+        return _rollback_locked(path, man, pan)
+    finally:
+        _APPLY_LOCK.release()
+
+
+def _rollback_locked(path, man, pan=None):
     p = pan or pan123
     restored, skipped, errors = 0, [], []
     for op in reversed(man.get("ops") or []):
@@ -543,12 +556,13 @@ def rollback(manifest_id, confirm=False, pan=None):
             errors.append("%s: %s" % (op.get("op"), ex))
     man["status"] = "rolled_back" if (not errors and not skipped) else "rollback_partial"
     man["rolled_back_at"] = _now()
+    _mid = os.path.splitext(os.path.basename(path))[0]
     try:
         _atomic_json(path, man)
     except Exception as e:
-        log.err("library.apply.rollback", e, manifest_id)
+        log.err("library.apply.rollback", e, _mid)
     return {"ok": not errors, "restored": restored, "skipped": skipped,
-            "errors": errors, "manifest_id": manifest_id}
+            "errors": errors, "manifest_id": man.get("id") or _mid}
 
 
 def start_apply_job(item_ids, action_ids=None, dry_run=True, confirm=False):

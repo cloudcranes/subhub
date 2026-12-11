@@ -146,3 +146,17 @@ def test_local_and_qbt_off_reports_readable_error_when_cd2_disabled(monkeypatch)
     r = magnet_download.run_job(22, "magnet:?xt=urn:btih:u", "u", "电影")
     assert r["ok"] is False
     assert "QBT_VPS_ENABLED=0" in r["error"] and "已停用" in r["error"]
+
+
+def test_cp227_dispatch_rolls_back_active_on_thread_start_failure(monkeypatch):
+    """C-P2-27：Thread.start() 抛异常时回滚 _ACTIVE 槽位，避免 id 永久泄漏不再调度。"""
+    import services.downloader as dl
+    monkeypatch.setattr(dl, "_cfg", lambda k, d=None: "2")
+    monkeypatch.setattr(dl, "_q", lambda sql, args=(): [{"id": 123, "status": "queued"}])
+    dl._ACTIVE.clear()
+    class _BadThread:
+        def __init__(self, *a, **k): pass
+        def start(self): raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(dl.threading, "Thread", _BadThread)
+    dl._dispatch()
+    assert 123 not in dl._ACTIVE

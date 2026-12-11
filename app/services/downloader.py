@@ -606,7 +606,17 @@ def _dispatch():
             if r["id"] in _ACTIVE:
                 continue
             _ACTIVE.add(r["id"])
-        threading.Thread(target=_run_one, args=(r["id"],), daemon=True).start()
+        try:
+            threading.Thread(target=_run_one, args=(r["id"],), daemon=True).start()
+        except Exception as e:
+            # C-P2-27：Thread.start() 失败（如资源耗尽）必须回滚 _ACTIVE 占位，
+            # 否则该 id 永远占着槽位、此后再也不被调度（泄漏且不重试）。
+            with _LK:
+                _ACTIVE.discard(r["id"])
+            try:
+                log.warn("downloader.dispatch", e, "id=%s" % r["id"])
+            except Exception:
+                pass
 
 
 def _loop():
