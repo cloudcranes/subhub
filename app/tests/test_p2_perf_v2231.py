@@ -280,7 +280,19 @@ def test_backfill_route_returns_counts(monkeypatch):
     monkeypatch.setattr(ov, "_backfill_titles", lambda: ([{"id": 1}], [{"id": 2}, {"id": 3}]))
     monkeypatch.setattr(ov.db, "add_job", lambda *a, **k: None)
     h = _FakeH()
-    ok = ov.handle(h, "/api/sub/backfill", "GET", {}, {})
+    # D4-P2-12：回填写库，语义改为只接受 POST。
+    ok = ov.handle(h, "/api/sub/backfill", "POST", {}, {})
     assert ok is True
     assert h.payload["ok"] is True
     assert h.payload["counts"] == {"resolved": 1, "unresolved": 2}
+
+
+def test_backfill_get_rejected_no_side_effect(monkeypatch):
+    # D4-P2-12：GET 不得触发写库回填，应返回 405。
+    called = []
+    monkeypatch.setattr(ov, "_backfill_titles", lambda: called.append(1) or ([], []))
+    h = _FakeH()
+    ok = ov.handle(h, "/api/sub/backfill", "GET", {}, {})
+    assert ok is True
+    assert called == []
+    assert h.payload.get("ok") is False

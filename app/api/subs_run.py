@@ -113,18 +113,58 @@ def _precreate_transfer_job(target_name):
         return 0
 
 
+_TRANSFER_NAME_MAX = 200
+_TRANSFER_CODE_MAX = 512
+_TRANSFER_PICKS_MAX = 3000
+
+
 def _h_transfer(h, path, method, q, body, mg):
     import api.subs as _T
     sc = body.get("shareCode") or body.get("shareCode".lower())
     rc = body.get("receiveCode", "")
     cat = body.get("category") or "未分类"
     nm = body.get("name") or ""
+    # D4-P2-9：shareCode/receiveCode/name 做类型与长度校验，category 走白名单归一，
+    # picks 逐项校验（此前无校验：可在 EMBY 下建任意命名分类目录、超长 name 污染 DB/日志）。
+    if not isinstance(sc, str):
+        h._json(400, {"error": "shareCode 类型非法"})
+        return True
+    sc = sc.strip()
     if not sc:
         h._json(400, {"error": "shareCode 必填"})
         return True
+    if len(sc) > _TRANSFER_CODE_MAX:
+        h._json(400, {"error": "shareCode 过长"})
+        return True
+    if rc is not None and not isinstance(rc, str):
+        h._json(400, {"error": "receiveCode 类型非法"})
+        return True
+    if isinstance(rc, str) and len(rc) > _TRANSFER_CODE_MAX:
+        h._json(400, {"error": "receiveCode 过长"})
+        return True
+    if nm is not None and not isinstance(nm, str):
+        h._json(400, {"error": "name 类型非法"})
+        return True
+    if isinstance(nm, str) and len(nm) > _TRANSFER_NAME_MAX:
+        h._json(400, {"error": "name 过长（上限 %d）" % _TRANSFER_NAME_MAX})
+        return True
+    _cat_key, _cat_err = _T._category_field({"category": cat})
+    if _cat_err:
+        h._json(400, {"error": _cat_err})
+        return True
+    cat = _cat_key
     ap = bool(body.get("apply")) or ((q.get("apply") or ["0"])[0] in ("1", "true", "yes"))
     picks = body.get("picks")
     if isinstance(picks, list):
+        # picks 契约是「相对路径字符串列表」（见 services/transfer.py _selective_transfer
+        # `picks = [str(p).strip("/") for p in picks]`）；此处校验每项为非空字符串路径。
+        _bad = [p for p in picks if not isinstance(p, str) or not p.strip("/")]
+        if _bad:
+            h._json(400, {"error": "picks 元素非法：需为非空字符串（相对路径）"})
+            return True
+        if len(picks) > _TRANSFER_PICKS_MAX:
+            h._json(400, {"error": "picks 过多（上限 %d）" % _TRANSFER_PICKS_MAX})
+            return True
         if not picks:
             h._json(400, {"error": "picks 为空：请至少勾选一项"})
             return True

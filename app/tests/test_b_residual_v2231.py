@@ -184,3 +184,45 @@ def test_d29_single_meta_warm_scheduler():
     assert "def _warm_meta_loop" not in src
     assert "target=_warm_meta_loop" not in src
     assert "subs._start_meta_warm()" in src
+
+
+# ───────────────────────── D4-P2-9：_h_transfer 参数校验 ─────────────────────────
+def _transfer_h():
+    h = _H()
+    return h
+
+
+def test_d4p29_transfer_rejects_bad_category(monkeypatch):
+    from api import subs_run
+    h = _transfer_h()
+    ok = subs_run._h_transfer(h, "/api/pan/transfer", "POST", {},
+                              {"shareCode": "abc", "category": "../../evil"}, None)
+    assert ok is True
+    assert h.code == 400 and "分类" in (h.obj or {}).get("error", "")
+
+
+def test_d4p29_transfer_rejects_overlong_name(monkeypatch):
+    from api import subs_run
+    h = _transfer_h()
+    ok = subs_run._h_transfer(h, "/api/pan/transfer", "POST", {},
+                              {"shareCode": "abc", "name": "x" * 300}, None)
+    assert ok is True
+    assert h.code == 400 and "name" in (h.obj or {}).get("error", "")
+
+
+def test_d4p29_transfer_rejects_bad_picks(monkeypatch):
+    from api import subs_run
+    h = _transfer_h()
+    ok = subs_run._h_transfer(h, "/api/pan/transfer", "POST", {},
+                              {"shareCode": "abc", "picks": [""]}, None)
+    assert ok is True
+    assert h.code == 400 and "picks" in (h.obj or {}).get("error", "")
+
+
+def test_d4p29_transfer_rejects_nonstring_sharecode(monkeypatch):
+    from api import subs_run
+    h = _transfer_h()
+    ok = subs_run._h_transfer(h, "/api/pan/transfer", "POST", {},
+                              {"shareCode": 12345}, None)
+    assert ok is True
+    assert h.code == 400 and "shareCode" in (h.obj or {}).get("error", "")

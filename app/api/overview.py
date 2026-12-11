@@ -74,7 +74,9 @@ def handle(h, path, method, q, body):
     if path == "/api/subscriptions" and method == "GET":
         h._json(200, {"mp": [], "pan": db.list_pan_subs()})
         return True
-    if path == "/api/sub/backfill" and method in ("GET", "POST"):
+    if path == "/api/sub/backfill" and method == "POST":
+        # D4-P2-12：回填会写库（update_pan_sub + add_job），属状态变更，只接受 POST。
+        # 原 GET 有副作用，会被浏览器预取/爬虫/URL 预览意外触发，改为 GET 返回 405。
         resolved, unresolved = _backfill_titles()
         try:
             db.add_job("backfill_titles", "", "done",
@@ -84,5 +86,9 @@ def handle(h, path, method, q, body):
             log.err("overview.backfill.add_job", e)
         h._json(200, {"ok": True, "resolved": resolved, "unresolved": unresolved,
                       "counts": {"resolved": len(resolved), "unresolved": len(unresolved)}})
+        return True
+    if path == "/api/sub/backfill" and method == "GET":
+        # D4-P2-12：GET 不再触发写库回填（副作用），明确 405 并提示改用 POST。
+        h._json(405, {"ok": False, "error": "回填会写库，请使用 POST /api/sub/backfill"})
         return True
     return False
