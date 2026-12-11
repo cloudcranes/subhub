@@ -197,19 +197,3 @@ def next_runs(expr, count=5, now_ts=None, max_days=1500):
     return out
 
 
-def next_run_desc(sub, now_ts=None):
-    """给 UI 显示的下次运行描述（近似，cron 走 next_runs 精确推算）。"""
-    now_ts = time.time() if now_ts is None else now_ts
-    cron = (sub.get("cron") or "").strip()
-    if cron and cron_valid(cron):
-        r = next_runs(cron, 1, now_ts)
-        if r:
-            return r[0][5:] + " (cron)"
-        return "cron: " + cron
-    try:
-        interval = int(sub.get("interval_hours", 3) or 3)
-    except Exception:
-        interval = 3
-    last = _last_run_ts(sub)
-    base = last if last else now_ts
-    return time.strftime("%m-%d %H:%M", time.localtime(base + interval * 3600)) + (" (首次)" if not last else "")
