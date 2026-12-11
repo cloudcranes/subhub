@@ -94,8 +94,20 @@ def _send_sync(text, title=""):
     fw = config.g("NOTIFY_FEISHU_WEBHOOK")
     if fw:
         try:
-            _post_json(fw, {"msg_type": "text", "content": {"text": body}})
-            sent += 1
+            raw = _post_json(fw, {"msg_type": "text", "content": {"text": body}})
+            # D3-P2：飞书自定义机器人失败时仍返回 HTTP 200，只在响应体里给 code != 0
+            # （如 19024 关键词不匹配、9499 签名错误）。旧实现只看 HTTP 成功就计 sent+1，
+            # 通知实际没送到却记成功。这里解析响应体，非 0 视为失败并带上 msg。
+            try:
+                obj = json.loads(raw) if raw else {}
+            except Exception:
+                obj = {}
+            _code = obj.get("code", obj.get("StatusCode", 0))
+            if _code not in (0, "0", None, ""):
+                errors.append("feishu:code=%s %s" % (
+                    _code, obj.get("msg") or obj.get("StatusMessage") or ""))
+            else:
+                sent += 1
         except Exception as e:
             errors.append("feishu:" + str(e))
     tok = config.g("NOTIFY_TG_TOKEN")

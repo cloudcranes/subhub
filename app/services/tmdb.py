@@ -281,6 +281,16 @@ def _override_stale(rows, seasons):
 
 _TRIES = 3          # 出站 HTTPS 间歇 SSL_ERROR_SYSCALL，单次失败不能毒化缓存
 _BACKOFF = (0.4, 0.8)
+# D3-P2：负缓存 —— 某条请求连续失败后，短时间内不再重复打 TMDB（旧实现每次调用都
+# 3 次重试 + 退避，TMDB 宕机/网络断时订阅列表刷新会被拖成 O(条目数 × 3 次超时)）。
+# 只缓存「明确失败」，查询成功不会被它影响；TTL 短（默认 60s），恢复后很快自愈。
+_NEG = {}
+_NEG_LK = threading.Lock()
+def _neg_ttl():
+    try:
+        return float(config.g("TMDB_NEG_TTL", "60") or 60)
+    except Exception:
+        return 60.0
 
 
 def _get(path, params):
@@ -289,12 +299,27 @@ def _get(path, params):
     只有 HTTP 200 且 JSON 解析出 dict 才算成功；所有尝试都失败返回 ``None``
     （调用方据此区分「查询失败」与「查询成功但无结果」，失败不得写缓存）。
     """
+    _negk = "%s|%s" % (path, json.dumps(params, sort_keys=True, ensure_ascii=False))
+    _ttl = _neg_ttl()
+    if _ttl > 0:
+        with _NEG_LK:
+            _e = _NEG.get(_negk)
+            if _e and time.time() - _e < _ttl:
+                return None
     last = ""
+    # D3-P2：api_key 若放在 query 里，会整条出现在 access log / 反代日志 / 异常栈里，
+    # 等于把凭据写进多处日志。TMDB v3 支持 Authorization: Bearer <v4token>，但用户
+    # 配的是 v3 key，所以这里优先用请求头 X-Api-Key 之外的方式：v3 key 无法走 Bearer，
+    # 只能继续 query。折中：仅当显式配置 TMDB_USE_HEADER=1 时改用 header（v4 token）。
+    if str(config.g("TMDB_USE_HEADER", "") or "").strip() in ("1", "true", "yes"):
+        _creq = dict(params={"language": "zh-CN", **params},
+                     headers={"Authorization": "Bearer " + _key(),
+                              "Accept": "application/json"})
+    else:
+        _creq = dict(params={"api_key": _key(), "language": "zh-CN", **params})
     for attempt in range(_TRIES):
         try:
-            r = requests.get(_base() + path,
-                             params={"api_key": _key(), "language": "zh-CN", **params},
-                             timeout=8)
+            r = requests.get(_base() + path, timeout=8, **_creq)
             if r.status_code == 200:
                 try:
                     data = r.json()
@@ -315,6 +340,13 @@ def _get(path, params):
         log.warn("tmdb", "GET %s failed after %d tries: %s" % (path, _TRIES, last))
     except Exception:
         pass
+    if _ttl > 0:
+        with _NEG_LK:
+            _NEG[_negk] = time.time()
+            if len(_NEG) > 4000:  # 防止长时间运行无限增长
+                _cut = sorted(_NEG.values())[len(_NEG) - 2000]
+                for _k in [k for k, v in _NEG.items() if v <= _cut]:
+                    _NEG.pop(_k, None)
     return None
 
 

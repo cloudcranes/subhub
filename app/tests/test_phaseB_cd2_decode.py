@@ -275,3 +275,96 @@ def test_strm_dir_growth_is_success(monkeypatch, tmp_path):
     r = strm.trigger_and_wait("x", "剧A", timeout=10)
     assert r["ok"] is True
     assert r["delta"] == 3
+
+
+# ---------------- D3-P2：notify 飞书业务码 ----------------
+
+def test_notify_feishu_business_error_is_not_success(monkeypatch):
+    from services import notify
+    from core import config
+    monkeypatch.setattr(config, "g", lambda k, d="": {
+        "NOTIFY_FEISHU_WEBHOOK": "https://open.feishu.cn/open-apis/bot/v2/hook/x",
+    }.get(k, d))
+    monkeypatch.setattr(notify, "_post_json",
+                        lambda url, payload, timeout=8: '{"code":19024,"msg":"Key Words Not Found"}')
+    r = notify._send_sync("hi")
+    assert r["ok"] is False
+    assert any("feishu:code=19024" in e for e in r["errors"])
+
+
+def test_notify_feishu_zero_code_is_success(monkeypatch):
+    from services import notify
+    from core import config
+    monkeypatch.setattr(config, "g", lambda k, d="": {
+        "NOTIFY_FEISHU_WEBHOOK": "https://open.feishu.cn/open-apis/bot/v2/hook/x",
+    }.get(k, d))
+    monkeypatch.setattr(notify, "_post_json",
+                        lambda url, payload, timeout=8: '{"code":0,"msg":"success"}')
+    r = notify._send_sync("hi")
+    assert r["ok"] is True
+    assert r["sent"] == 1
+
+
+# ---------------- D3-P2：tmdb 负缓存 ----------------
+
+def test_tmdb_negative_cache_short_circuits(monkeypatch):
+    from services import tmdb
+    tmdb._NEG.clear()
+    calls = []
+
+    def boom(*a, **kw):
+        calls.append(1)
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(tmdb.requests, "get", boom)
+    monkeypatch.setattr(tmdb.time, "sleep", lambda s: None)
+    assert tmdb._get("/tv/1", {}) is None
+    n_after_first = len(calls)
+    assert n_after_first == tmdb._TRIES
+    # 第二次应立即返回 None，不再打网络
+    assert tmdb._get("/tv/1", {}) is None
+    assert len(calls) == n_after_first
+
+
+def test_tmdb_negative_cache_disabled(monkeypatch):
+    from services import tmdb
+    from core import config
+    tmdb._NEG.clear()
+    calls = []
+    real_g = config.g
+    monkeypatch.setattr(config, "g", lambda k, d="": "0" if k == "TMDB_NEG_TTL" else real_g(k, d))
+
+    def boom(*a, **kw):
+        calls.append(1)
+        raise RuntimeError("down again")
+
+    monkeypatch.setattr(tmdb.requests, "get", boom)
+    monkeypatch.setattr(tmdb.time, "sleep", lambda s: None)
+    tmdb._get("/tv/2", {})
+    tmdb._get("/tv/2", {})
+    assert len(calls) == 2 * tmdb._TRIES
+
+
+def test_tmdb_header_auth_used_when_enabled(monkeypatch):
+    from services import tmdb
+    from core import config
+    real_g = config.g
+    monkeypatch.setattr(config, "g", lambda k, d="": {
+        "TMDB_USE_HEADER": "1", "TMDB_API_KEY": "v4token",
+    }.get(k, real_g(k, d)))
+    seen = {}
+
+    class _R(object):
+        status_code = 200
+
+        def json(self):
+            return {"ok": 1}
+
+    def fake_get(url, timeout=None, **kw):
+        seen.update(kw)
+        return _R()
+
+    monkeypatch.setattr(tmdb.requests, "get", fake_get)
+    assert tmdb._get("/movie/1", {}) == {"ok": 1}
+    assert "api_key" not in seen.get("params", {})
+    assert seen.get("headers", {}).get("Authorization") == "Bearer v4token"
