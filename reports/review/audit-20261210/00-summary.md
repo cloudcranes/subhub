@@ -299,3 +299,19 @@ D3 报告 37 项（P0 0 / P1 11 / P2 26）分三阶段全部修复并推送，�
 - **前置备份**（非 btrfs subvolume，无法快照）：`/vol1/@appdata/subhub-backup/predeploy-20261212-001057/` 含 `.env`/`subhub.db`/`-wal`/`-shm`/`code.tgz`(5.7M)/`data.tgz`。
 - **部署后验证**：`GET /api/health` → `{"ok":true,"db":"ok"}`（新路由，仅新代码具备）；`POST /api/health` → no route（P1-8 正确）；268 条订阅数据完好；`boot.js` 含 `PAGE_ALIASES`（D5 路由别名生效）；index 200；无新增 traceback。live pid 更新为 4045014，8788 正常监听。
 - **脚本**：`/vol3/1000/code/movies/deploy_subhub.sh`（首选 install-fpk / `--manual` 精确铺代码两路径，含备份+回滚+健康校验）。
+
+#### 7.6 可运维性补强（2026-12-12 · 上线后盘点）
+
+上线后按「风险排序」盘点，落地三项（脚本入库 / 告警闭环 / 版本号策略）：
+
+- **① 外挂运维脚本入库（`tools/`）**：此前 `migrate.py`(82KB)、`ingest.py`、`strm_relink.py`、`uparlib.py`、`watch2.py`、`watch_job383.py`、`strm_selfheal.py`（root cron `40 0 * * *` 每天跑）、`ui_dev_server.py`、`ui_strip_dead_css.py` 全部只存在于 `/vol3/1000/code/movies/`，仓库无备份、其中 `tools/` 目录权限为 `d--------- root`（属主外不可读）。现已全部入 git `tools/` 并附 `tools/README.md`（逐脚本用途/依赖/运行方式/恢复方式）。
+  - **入库前密钥扫描**：`migrate.py` 从 SmartStrm `config.yaml` 读口令、`strm_selfheal.py` 从本机配置读 token，均无字面量凭据；`watch2.py` 的 `JY`/`WG` 是 CD2 任务 ID 非凭据；**`ingest.py` 原硬编码 CloudSaver `CS_USER="admin"` / `CS_PASS="…"` → 已改为 `os.environ.get` + `_need_creds()`（缺凭据给可操作报错并 `SystemExit(2)`）**，源目录 `/vol3/1000/code/movies/ingest.py` 同步加固（原文件备份在 `/tmp/ingest.py.bak-*`），仓库与工作区均已无明文口令。
+  - `build_clean.py` 的 `EXCLUDE_DIRS` 新增 `tools`：运维脚本含本机绝对路径与 root-only 依赖，只入 git 备份、绝不进 fpk 产物。
+- **② 告警层 `core/alert.py`（新增）+ 四个钩子**：
+  - `fire(key, title, text, cooldown=None)`：同 key 冷却去重（`ALERT_COOLDOWN_SEC` 默认 3600）、总开关 `ALERT_ENABLED`（默认 1）、key 表上限 500（超限淘汰最旧一半）、**未配置通知渠道时降级 `log.warn("alert.no_channel")` 而非静默丢弃**、异常全吞不外抛；另有 `reset(key=None)`、`sub_fail_threshold()`（`ALERT_SUB_FAILS` 默认 3，非法值回 3）。
+  - 钩子：`_db_backup_loop()` 备份失败 → `db.backup`、循环异常 → `db.backup.loop`；`guards.check_space()` 空间不足 → `space.123`；`cd2x._entries()` 列举异常/坏 status → `cd2.outage`（此前只返回 `None`，全链路静默降级）；`transfer._alert_sub_fail()` 三处失败路径达阈值 → `sub.fail.<订阅id>`（单次失败已有 notify，但「同一订阅反复失败」是系统性信号，需单独升级）。
+  - 渠道键入 `_DEFAULTS`：`NOTIFY_FEISHU_WEBHOOK`/`NOTIFY_TG_TOKEN`/`NOTIFY_TG_CHAT`（留空=不启用）；`.env.example` 追加告警段（只写注释形式键名，不含任何 `TOKEN=`/`PASSWORD=`/`SECRET`/`COOKIE=`/`API_KEY=` 子串，以满足 `test_packaging_v2231.py::test_env_example_has_only_safe_defaults`）。
+  - 测试：新增 `tests/test_alert.py`（19 项，覆盖冷却/无渠道/总开关/key 独立/reset/上限/阈值 + 四个钩子的触发与不触发）。
+- **③ 版本号策略**：`manifest` `version` 2.32.1 → **2.32.2**，`static/index.html` 的 `var V` 同步（V 既是静态资源 cache-buster，也是 `cache.js` 的 localStorage 前缀，bump 后浏览器强制重取新 JS 并自动清理旧版缓存键）。原因：`appcenter-cli install-fpk` 对同版本已装应用只校验不替换，版本号不变就得每次走 manual rsync。
+
+> 结论：全量 `pytest` **1103 passed**、`node --check` 全绿、`build_clean.py --check` CHECK OK。live 仍跑 7.5 部署的代码；本节改动（告警层/脚本入库/版本号）**未部署**，需按 `deploy_subhub.sh --manual` 流程再次上线后告警才生效。

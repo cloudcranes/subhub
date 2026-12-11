@@ -1134,6 +1134,23 @@ def _backoff_next(fail_count):
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + mins * 60))
 
 
+def _alert_sub_fail(sub, fc, msg):
+    """连续失败升级告警：单次失败已有 notify，但「同一订阅反复失败」是系统性故障信号，
+    混在每次失败通知里容易被淹掉。达到 ALERT_SUB_FAILS 阈值后按订阅维度单独升级（带冷却）。"""
+    try:
+        from core import alert as _alert
+        if int(fc or 0) < _alert.sub_fail_threshold():
+            return
+        _alert.fire("sub.fail.%s" % (sub.get("id") or sub.get("name") or "?"),
+                    "SubHub 订阅连续失败 %d 次 · %s" % (int(fc or 0), sub.get("name") or ""),
+                    "%s\n最近错误：%s" % (
+                        "该订阅已连续失败 %d 次（阈值 %d），可能是源/凭据/空间问题而非偶发。" % (
+                            int(fc or 0), _alert.sub_fail_threshold()),
+                        str(msg or "")[:200]))
+    except Exception:
+        pass
+
+
 def _auto_archive(sid):
     """完成后自动归档：该季已播集齐全且无未播集时，停用并归档（记录保留）。"""
     try:
@@ -1553,6 +1570,7 @@ def _run_pan(sid, apply, job_id=None):
                 except Exception:
                     fc = int(sub.get("fail_count") or 0) + 1
                 nr = _backoff_next(fc)
+                _alert_sub_fail(sub, fc, res.get("msg", ""))
                 try:
                     db.update_job(jid, "timeout", res["msg"], res)
                 except Exception:
@@ -1682,6 +1700,7 @@ def _run_pan(sid, apply, job_id=None):
                 except Exception:
                     fc = int(sub.get("fail_count") or 0) + 1
                 nr = _backoff_next(fc)
+                _alert_sub_fail(sub, fc, res.get("msg", ""))
                 db.set_pan_sched(sid, last_run=db.now(), last_status="fail", fail_count=fc, next_retry=nr)
                 set_progress(sid, running=False, phase="fail", moved=0, msg=res.get("msg", ""))
                 notify.send(res.get("msg", ""), title="SubHub 转存失败 · %s（第 %d 次，%s 后重试）" % (sub.get("name"), fc, nr))
@@ -1697,6 +1716,7 @@ def _run_pan(sid, apply, job_id=None):
             except Exception:
                 fc = int(sub.get("fail_count") or 0) + 1
             nr = _backoff_next(fc)
+            _alert_sub_fail(sub, fc, str(e)[:200])
             # P3：异常收口的状态写每一步独立 try。此前 update_job / set_pan_sched 若因
             # DB 锁(如 SQLITE_BUSY)抛错，会让 except 分支本身再抛，异常从 except 逃逸到
             # finally，job 永久停在 running、订阅无 fail/退避——最坏情况永久卡死不再重试。

@@ -29,11 +29,22 @@ def _entries(path):
     """
     try:
         r = cd2.list_dir(path, force=True) or {}
-    except Exception:
+    except Exception as e:
+        _alert_outage(path, "列举异常：%s" % e)
         return None
     if str(r.get("status") or "") not in ("", "0"):
+        _alert_outage(path, "status=%s %s" % (r.get("status"), r.get("errmsg") or ""))
         return None
     return list(r.get("files") or [])
+
+
+def _alert_outage(path, why):
+    """CD2 不可用是全链路故障（秒存/清理/等待都依赖列举），必须告警而不是只返回 None。"""
+    try:
+        from core import alert as _alert
+        _alert.fire("cd2.outage", "SubHub CD2 列举失败", "path=%s\n%s" % (path, str(why)[:200]))
+    except Exception:
+        pass
 
 
 def ensure_root():

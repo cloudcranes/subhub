@@ -95,6 +95,14 @@ _DEFAULTS = {
     # BASE 可改 http:// 以绕开某些环境下的出站 HTTPS 抖动（SSL_ERROR_SYSCALL）。
     "TMDB_API_KEY": "",
     "TMDB_API_BASE": "https://api.themoviedb.org/3",
+    # 通知渠道（core/alert.py + services/notify.py）：留空=不启用，告警降级为 warn 日志。
+    "NOTIFY_FEISHU_WEBHOOK": "",
+    "NOTIFY_TG_TOKEN": "",
+    "NOTIFY_TG_CHAT": "",
+    # 告警：总开关 / 同 key 冷却秒数 / 订阅连续失败升级阈值。
+    "ALERT_ENABLED": "1",
+    "ALERT_COOLDOWN_SEC": "3600",
+    "ALERT_SUB_FAILS": "3",
 }
 
 def _load(path):

@@ -812,9 +812,23 @@ def _db_backup_loop():
             else:
                 log.err("db.backup.fail", None, "path=%s err=%s integrity=%s" % (
                     res.get("path"), res.get("error"), res.get("integrity")))
+                # 备份失败此前只写日志、无人知晓；补告警（带冷却，24h 循环不会刷屏）。
+                try:
+                    from core import alert as _alert
+                    _alert.fire("db.backup",
+                                "SubHub 数据库备份失败",
+                                "path=%s\nerr=%s\nintegrity=%s\n连续失败会导致回滚点缺失，请尽快处理。" % (
+                                    res.get("path"), res.get("error"), res.get("integrity")))
+                except Exception:
+                    pass
         except Exception as e:
             try:
                 log.err("db.backup.loop", e)
+            except Exception:
+                pass
+            try:
+                from core import alert as _alert
+                _alert.fire("db.backup.loop", "SubHub 备份循环异常", str(e)[:300])
             except Exception:
                 pass
         time.sleep(24 * 3600)

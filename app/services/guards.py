@@ -50,8 +50,15 @@ def check_space(need_bytes):
     except Exception:
         margin = 10 * (1024 ** 3)
     if free and free - need < margin:
-        return False, "123 空间不足：需 %.1fGB，剩余 %.1fGB（保留 %.0fGB）" % (
+        msg = "123 空间不足：需 %.1fGB，剩余 %.1fGB（保留 %.0fGB）" % (
             need / 1024 ** 3, free / 1024 ** 3, margin / 1024 ** 3)
+        # 空间不足此前只在返回值里带一句、调用方中止转存，无人知晓；补告警（带冷却）。
+        try:
+            from core import alert as _alert
+            _alert.fire("space.123", "SubHub 123 云盘空间不足", msg)
+        except Exception:
+            pass
+        return False, msg
     return True, ""
 
 

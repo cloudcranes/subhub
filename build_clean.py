@@ -42,6 +42,9 @@ EXCLUDE_DIRS = {
     "tests",
     "data",
     "node_modules",
+    # 运维脚本（migrate/ingest/strm_selfheal 等）只入 git 备份，绝不进 fpk 产物：
+    # 它们含本机绝对路径与 root-only 依赖，装到别的机器上既无用又可能误导。
+    "tools",
 }
 
 # 按 basename 匹配排除（大小写敏感）；注意只排除 ".env" 本身，
