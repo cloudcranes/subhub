@@ -1166,9 +1166,12 @@ function importSubs(btn) { const f = $('#subImportFile'); if (f) f.click(); }
 async function importSubsFile(inp) {
   const file = inp.files && inp.files[0]; if (!file) return;
   try {
+    // P2-16：超大文件直接读入内存会卡死页面，导入属批量写操作，需二次确认。
+    if (file.size > 5 * 1024 * 1024) { toast('文件过大（>' + (5) + 'MB），请拆分后导入', 'err'); return; }
     const txt = await file.text();
     let items = []; try { const j = JSON.parse(txt); items = Array.isArray(j) ? j : (j.items || []); } catch (e) { toast('JSON 解析失败', 'err'); return; }
     if (!items.length) { toast('文件内无订阅项', 'err'); return; }
+    if (!(await confirmDialog('导入 ' + items.length + ' 条订阅？将写入订阅列表。', {confirmText: '导入'}))) return;
     const r = await api('/api/pan/subscriptions/import', {method: 'POST', body: JSON.stringify({items})});
     toast(`已导入 ${r.created || 0} 条${(r.errors && r.errors.length) ? '，' + r.errors.length + ' 条失败' : ''}`, (r.errors && r.errors.length) ? 'warn' : 'ok');
     loadSubs();

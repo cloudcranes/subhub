@@ -86,19 +86,23 @@ function renderTmdb() {
 async function doSearch(btn) {
   const kw = ($('#q').value || '').trim();
   if (!kw) { toast('请输入名称', 'err'); return; }
+  // P2-23：TMDB 查询加代次，快速连续搜索时旧响应不得覆盖新结果（原仅靠 setBusy 单按钮防重）
+  const _gen = (window._TMDB_GEN = (window._TMDB_GEN || 0) + 1);
   TMCAND = []; TMPICK = -1; renderTmdb();
   const b = btn || $('#searchBtn');
   setBusy(b, true, '查询 TMDB…');
   try {
     const r = await api('/api/tmdb/search?q=' + encodeURIComponent(kw), {timeout: 20000});
+    if (_gen !== window._TMDB_GEN) return;
     TMCAND = r.candidates || [];
     renderTmdb();
     if (!TMCAND.length) { toast('TMDB 无匹配，直接搜 123 分享', ''); await search123(kw); }
     else toast(`TMDB 匹配 ${TMCAND.length} 个，请选择`, 'ok');
   } catch (e) {
+    if (_gen !== window._TMDB_GEN) return;
     toast('TMDB 查询失败，改为直接搜 123', 'err');
     await search123(kw);
-  } finally { setBusy(b, false); }
+  } finally { if (_gen === window._TMDB_GEN) setBusy(b, false); }
 }
 async function searchDirect(btn) {
   const kw = ($('#q').value || '').trim();
@@ -399,13 +403,14 @@ function rankResults(links, kw) {
   return arr;
 }
 function hlTitle(t, kw) {
-  const e = esc(t || '');
-  if (!kw) return e;
+  const raw = String(t == null ? '' : t);
+  if (!kw) return esc(raw);
   try {
-    const kwe = esc(String(kw));
-    const re = new RegExp('(' + kwe.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig');
-    return e.replace(re, '<mark class="hl">$1</mark>');
-  } catch (x) { return e; }
+    // P2-23：必须先对原始文本做高亮切分，再逐段 esc，否则在已转义实体内（如 &amp;）匹配会错位。
+    const re = new RegExp('(' + String(kw).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig');
+    const segs = raw.split(re);   // 奇数下标为匹配段
+    return segs.map((seg, i) => i % 2 ? '<mark class="hl">' + esc(seg) + '</mark>' : esc(seg)).join('');
+  } catch (x) { return esc(raw); }
 }
 async function subFromResult(i) {
   const l = SEARCH[i]; if (!l) return;

@@ -43,10 +43,17 @@ async function reapRun(fn, loading) {
   catch (e) { reapOut('出错：' + e.message); if (box) box.innerHTML = ''; }
 }
 async function reapScan() {
-  await reapRun(() => api('/api/reap/scan', {method: 'POST', body: '{}'}), '扫描中…（本地库较小，通常数秒）');
+  // P2-08: in-flight 守卫，避免连点并发两次 /api/reap/scan 交替写 #reapout
+  if (window._reapScanBusy) { toast('扫描进行中，请稍候', 'warn'); return; }
+  window._reapScanBusy = true;
+  try { await reapRun(() => api('/api/reap/scan', {method: 'POST', body: '{}'}), '扫描中…（本地库较小，通常数秒）'); }
+  finally { window._reapScanBusy = false; }
 }
 async function reapPreview() {
-  await reapRun(() => api('/api/reap/preview', {method: 'POST', body: JSON.stringify(_reapParams())}), '预演中…');
+  if (window._reapScanBusy) { toast('预演进行中，请稍候', 'warn'); return; }
+  window._reapScanBusy = true;
+  try { await reapRun(() => api('/api/reap/preview', {method: 'POST', body: JSON.stringify(_reapParams())}), '预演中…'); }
+  finally { window._reapScanBusy = false; }
 }
 /* M08：清理/回收入口异步化 —— POST 拿 r.job 后轮询 GET /api/jobs/<id>，直到终态再展示结果 */
 function _pollReapJob(jid, onTick) {
