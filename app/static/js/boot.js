@@ -251,15 +251,21 @@ routeFromHash();
   try{
     var KEY='subhub.fan', now=Date.now(), c=null;
     try{ c=JSON.parse(localStorage.getItem(KEY)||'null'); }catch(e){}
-    function setFan(u){ if(u) document.documentElement.style.setProperty('--fan','url("'+u+'")'); }
+    function setFan(u){ if(u) document.documentElement.style.setProperty('--fan','url("'+String(u).replace(/["\\)\n\r]/g,'')+'")'); }
     if(c && c.url && (now-c.ts) < 6*3600*1000){ setFan(c.url); return; }
-    fetch(BASE + '/api/discover?kind=trending&page=1').then(function(r){return r.json();}).then(function(d){
+    // P2-02：裸 fetch 无超时会占用连接；backdrop 直接拼进 CSS url() 未转义可注入额外声明。
+    // 这里加 AbortController 8s 超时，setFan 里剥掉引号/括号/换行防止逃出属性边界。
+    var _ac=(typeof AbortController!=='undefined')?new AbortController():null;
+    var _to=setTimeout(function(){ if(_ac) try{_ac.abort();}catch(e){} },8000);
+    fetch(BASE + '/api/discover?kind=trending&page=1', _ac?{signal:_ac.signal}:{})
+    .then(function(r){return r.json();}).then(function(d){
+      clearTimeout(_to);
       var arr=((d&&(d.results||d.items))||[]).filter(function(x){return x && x.backdrop;});
       if(!arr.length) return;
       var pick=arr[Math.floor(Math.random()*arr.length)].backdrop;
       setFan(pick);
       try{ localStorage.setItem(KEY, JSON.stringify({url:pick,ts:Date.now()})); }catch(e){}
-    }).catch(function(){});
+    }).catch(function(){ clearTimeout(_to); });
   }catch(e){}
 })();
 
@@ -312,13 +318,20 @@ function _applyRuntime(snap) {
   if (pill) pill.classList.toggle('hidden', n <= 0);
   try { document.dispatchEvent(new CustomEvent('subhub:runtime', {detail: snap || {}})); } catch (e) {}
 }
+let _RT_INFLIGHT = false;
 async function setRuntimePoll() {
   if (document.hidden) return;
+  // P2-01：请求超时 4000ms > 轮询间隔 1500ms，若无守卫会叠加最多 ~3 个并发 /api/runtime，
+  // 每个快照都 dispatchEvent('subhub:runtime') → 额外触发 loadTasks，造成任务列表抖动。
+  if (_RT_INFLIGHT) return;
+  _RT_INFLIGHT = true;
   try {
     const snap = await api('/api/runtime', {timeout: 4000});
     _applyRuntime(snap);
   } catch (e) {
     /* 静默：单次网络抖动下次轮询自会纠正，不清空浮层 */
+  } finally {
+    _RT_INFLIGHT = false;
   }
 }
 setRuntimePoll();

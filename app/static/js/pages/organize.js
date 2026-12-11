@@ -1,5 +1,5 @@
 /* organize.js — 123 /EMBY 库级 TMDB 审计与整理 */
-const ORG = { audit: null, cat: '', q: '', onlyIssues: true, sel: new Set(), job: 0, timer: 0 };
+const ORG = { audit: null, cat: '', q: '', onlyIssues: true, sel: new Set(), job: 0, timer: 0, pollGen: 0, loadGen: 0 };
 
 function orgExport(e) {
   if (e) e.preventDefault();
@@ -98,9 +98,11 @@ function orgRender() {
 
 async function loadOrganize(refresh) {
   if (ORG.audit && !refresh) { orgRender(); return; }
+  const _gen = (ORG.loadGen = (ORG.loadGen || 0) + 1);   // P2-26：代次守卫，旧响应不得覆盖新结果
   stateView('#orglist', { loading: true, text: '读取审计结果…' });
   try {
     const r = await api('/api/library/audit' + (refresh ? '?refresh=1' : ''), { timeout: 30000 });
+    if (_gen !== ORG.loadGen) return;
     if (r && r.running) {
       ORG.job = Number(r.job || 0);
       if (r.audit) { ORG.audit = r.audit; orgRender(); }
@@ -112,6 +114,7 @@ async function loadOrganize(refresh) {
     orgRender();
     loadOrgManifests();
   } catch (e) {
+    if (_gen !== ORG.loadGen) return;
     stateView('#orglist', { error: e, retry: () => loadOrganize(refresh), text: '审计加载失败：' + e.message });
   }
 }
@@ -119,11 +122,15 @@ async function loadOrganize(refresh) {
 function orgPoll(jid) {
   if (ORG.timer) clearInterval(ORG.timer);
   if (!jid) return;
+  // P2-26：每轮建新 timer 即作废旧轮次。旧 tick 在 await 返回后若发现代次已变，
+  // 不得 clearInterval(ORG.timer)（会误停新一轮轮询）也不得用旧响应驱动渲染。
+  const _gen = ++ORG.pollGen;
   const box = $('#orgJob');
   if (box) box.innerHTML = `<span class="small">审计任务 #${jid} 运行中…</span>`;
   ORG.timer = setInterval(async () => {
     try {
       const r = await api('/api/jobs/' + jid, { timeout: 12000 });
+      if (_gen !== ORG.pollGen) return;   // 已被新一轮取代
       if (!r || !r.ok) return;
       if (r.status === 'running' || r.status === 'queued') return;
       clearInterval(ORG.timer); ORG.timer = 0;

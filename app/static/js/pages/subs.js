@@ -824,6 +824,9 @@ async function panDel(id, name) {
   catch (e) { toast('删除失败：' + e.message, 'err'); }
 }
 let _bpTimer = null;
+let _BP_GEN = 0;   // P2-13：轮次代次。openDrawer 复用 #drawerMask，旧 tick await 返回后会
+                   // 用 $('#bpBody') 重新查询命中「新抽屉」的同 ID 元素并串写。tick 每次 await
+                   // 后校验代次，过期即退出（不写、不挂定时器）。
 function _bpStop() { if (_bpTimer) { clearTimeout(_bpTimer); _bpTimer = null; } }
 function _bpRow(x) {
   if (x.state === 'pending') return `<tr><td><b>${esc(x.name || x.id)}</b></td><td><span class="status warn">排队中</span></td><td class="small">${esc('等待后台计算…')}</td><td></td></tr>`;
@@ -842,6 +845,7 @@ async function batchPlan(btn) {
     if (!job) { toast('没有订阅', 'warn'); return; }
     const total = int(r.total) || 0;
     _bpStop();
+    const _gen = ++_BP_GEN;   // P2-13：新一轮预演，作废旧轮次的在途 tick
     openDrawer('批量预演 · 后台任务', `
       <div class="row" style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
         <span id="bpProg" class="small">后台计算中 0/${total}…</span>
@@ -852,11 +856,15 @@ async function batchPlan(btn) {
     let fails = 0;
     const tick = async () => {
       _bpTimer = null;
+      // P2-13：轮次已切换（新的 batchPlan 打开了新抽屉）→ 旧 tick 直接退出，
+      // 不写新抽屉、不重挂定时器。
+      if (_gen !== _BP_GEN) return;
       // 抽屉已关闭（节点被移除）→ 停止轮询
       const bodyEl = $('#bpBody'), progEl = $('#bpProg');
       if (!bodyEl || !progEl) { _bpStop(); return; }
       try {
         const s = await api('/api/pan/subscriptions/batch/plan/status?job=' + encodeURIComponent(job), {timeout: 15000});
+        if (_gen !== _BP_GEN) return;   // await 期间轮次可能已切换，避免串写新抽屉
         fails = 0;
         const res = s.results || [];
         bodyEl.innerHTML = res.map(_bpRow).join('') || '<tr><td colspan="4" class="small">没有订阅</td></tr>';

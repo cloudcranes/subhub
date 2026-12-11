@@ -211,7 +211,16 @@ function renderTasks() {
   });
   if (!$('#joblist')) return;
   if (!list.length) { _TASK_SIG = ''; stateView('#joblist', {empty: TASKFILTER === 'all' ? '暂无任务' : '没有匹配的任务'}); return; }
-  const sig = TASKFILTER + '#' + TASKS.length + '#' + TASK_CURSOR + '#' + (TASK_HAS_MORE ? 1 : 0) + '#' + TASKS.map(j => j.id + ':' + j.status + ':' + ((j.message || '').length)).join('|');
+  // P2-19：签名需包含 detail/review/ts，否则 jobStartPoll 只更新 detail（行内指标/条形/
+  // 命名待修复/待复核标记）时上面 sig 相同会早退，行内信息永不刷新。
+  const sig = TASKFILTER + '#' + TASKS.length + '#' + TASK_CURSOR + '#' + (TASK_HAS_MORE ? 1 : 0) + '#' + TASKS.map(j => {
+    const _d = taskVisual(j).det || {};
+    const _fp = (j.review ? 'r' : '') + '|' + (j.ts || '') + '|'
+      + (Array.isArray(_d.rename_failed) ? _d.rename_failed.length : (_d.rename_failed ? 1 : 0)) + '|'
+      + (Array.isArray(_d.channels) ? _d.channels.length : 0) + '|'
+      + ((Number(_d.moved) || 0) + '/' + (Number(_d.total) || 0));
+    return j.id + ':' + j.status + ':' + ((j.message || '').length) + ':' + _fp;
+  }).join('|');
   if (sig === _TASK_SIG) return;   // F5-2：内容无变化则跳过重绘
   _TASK_SIG = sig;
   const shown = list;                       // M10：TASKS 已是按页加载的集合，直接展示
@@ -596,7 +605,10 @@ function _paintJobRow(j) {
   const el = document.querySelector('.jobrow[data-job-id="' + Number(j.id) + '"]');
   if (!el) return;
   const right = el.querySelector('.jright');
-  if (right) right.innerHTML = badge(j.status) + '<div class="jtime">' + esc(ago(j.ts)) + '</div>';
+  // P2-20：原实现只重写 badge + jtime，丢掉渲染时的 .jdur（时长列），
+  // 轮询就地刷新后时长列消失。这里保留 .jdur。
+  if (right) right.innerHTML = badge(j.status) + '<div class="jtime">' + esc(ago(j.ts)) + '</div>'
+    + '<div class="jdur">' + esc(jobDuration(j)) + '</div>';
 }
 function _markJobStopping(id, finalStatus) {
   const j = TASKS.find(x => Number(x.id) === Number(id));
