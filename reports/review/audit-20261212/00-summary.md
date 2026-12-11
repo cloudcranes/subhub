@@ -247,3 +247,11 @@ P0-3 是 P0-1/P0-2 的放大器：拿到令牌（0.0.0.0 免鉴权即可）→ �
 | 前端(E) | E 维度剩余若干 P2 | 视同已知取舍 | 前两轮已修 E-1/E-4/E-5 等主要项；余项多为视觉/交互细节（报告标注低价值） |
 
 > 结论：P0（4）全部修复/已 live 收口；P1（36）全部修复；P2（92）中低风险明确项已修 **约 45 条**（commit 见 §7.2.x），其余为上述「暂缓/不修/have live 待办」——均有读码依据与理由，非遗漏。live 侧 P0-1（凭据物理收敛+令牌轮换）/P0-2（鉴权收敛）已执行，仅剩「账号持有人到各网盘后台轮换凭据值」一项外部动作（清单见 §7.1）。
+
+### 7.5 上线记录（2026-12-12 04:11）
+
+- 版本 2.32.2 → **2.32.3**（`fpk/manifest` + `app/static/index.html` V），`build_clean.py` 重新打包 `subhub.fpk`（543905 bytes，产物 143 项校验 OK，无 .env/token/db/log/tests）。
+- 走 `deploy_subhub.sh --manual`（应用中心对同 App 升级只校验不替换，必须 manual rsync）：备份 → `/vol1/@appdata/subhub-backup/deploy-20261212-041128`（access_token.txt/data/subhub.db* + app.old）；停服 → rsync 铺 app/config → chown root:root + chmod → 起服 → 健康校验通过。
+- 部署后验证：`/api/health` `{"ok":true,"db":"ok"}`；`POST /api/health`→`no route`（P1-8 生效）；`index.html` V=2.32.3；`app.py` 40338B 与源码一致；订阅 **268** 条完好；抽查 `PAGE_ALIASES`(boot.js ×2)、`safe_err`(errtext ×1)、`_ip_unsafe`(btnull ×3, B-P2-9)、`_rollback_locked`(library_apply ×2, C-P2-14)、`_allowed_roots`(api/library ×2, B-P2-7) 均就位；近 200 行日志无新增 traceback（仅历史「验证页/未登录/PoW」warn 已过滤）。
+- 回滚预案：代码 `rsync -a --delete deploy-20261212-041128/app.old/ /vol1/@appcenter/subhub/`；数据 `cp -a deploy-20261212-041128/subhub.db* /vol1/@appdata/subhub/`。
+- 提交 `fe57981 chore(release): bump 2.32.3`。
