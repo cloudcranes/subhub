@@ -217,3 +217,33 @@ P0-3 是 P0-1/P0-2 的放大器：拿到令牌（0.0.0.0 免鉴权即可）→ �
 **第四梯队后续批次（commit `2bf4fb3`）**：B-P2-7 `api/library.py:_write_ai_csv` 的 `AI_SUGGEST_CSV`（.env 可设任意路径）加白名单——解析后只允许落在 `library_apply._DATA_DIR` 或默认 reports 路径下、且不含 `..` 段，越界回退默认并 `log.warn`（堵 post-auth 借 `open(p,"w")+makedirs` 任意落盘）；B-P2-9 `integrations/btnull.py` 抽出 `_ip_unsafe(ip)` 统一判定（补 `is_reserved`/`is_multicast`/`is_unspecified`，并拆 `ipv4_mapped` 以堵 `::ffff:127.0.0.1` 绕过），`_is_private_host` 改用它。测试 `test_magnet_search.py::test_bp29_is_private_host_covers_reserved_and_mapped`、`test_library_api.py::test_bp27_ai_suggest_csv_rejects_path_outside_data_dir`。全量 **1155 passed**；node/build CHECK OK。
 
 **第四梯队后续批次（commit `bb67cd9`）**：C-P2-12 `core/state.py:migrate_legacy_data` 改 `tmp + os.replace` 原子迁移（原先 `shutil.copy2` 中途被杀留半截文件且 `exists` 永久跳过）——目标已存在时若非法 JSON 则重迁覆盖；C-P2-27 `services/downloader.py:_dispatch` 的 `Thread.start()` 异常回滚 `_ACTIVE` 槽位（原先异常后该 id 永久占槽、不再调度）；C-P2-14 `services/library_apply.py:rollback` 拆分出新 `_rollback_locked`，外层取 `_APPLY_LOCK`（blocking=False）+ manifest `status=="running"` 即拒绝（防与 in-flight apply 交错改同一批 file_id）。测试 `test_p0_security_data.py::test_cp212_...`、`test_magnet_download.py::test_cp227_...`、`test_library_audit.py::test_cp214_...`（2 项）。全量 **1159 passed**；node/build CHECK OK。
+
+### 7.4 剩余 P2 取舍清单（triage）
+
+第三轮 P2 共 92 条，凡「低风险且明确正确」的已逐条修复（见 §7.2.x 各批 commit）；以下为**判定暂缓/不修**的条目及理由（均已逐条读码评估，非遗漏）：
+
+| 维度 | 条目 | 处置 | 理由 |
+|---|---|---|---|
+| 安全(B) | B-P2-2 推送/网盘基址无 scheme+主机校验（SSRF/CD2 令牌外泄） | 暂缓 | 涉及 `notify._get`/`cd2.py`/`aria2`/`qbt` 多端 URL 行为统一，改动面大、易误伤正常内网端点（用户自建推送 `192.168.1.170:8181` 正是内网），需产品确认可信基址白名单后专门一轮 |
+| 安全(B) | B-P2-5 审计导入 apply 前未校验 folder_id 属 EMBY 子树 | 暂缓 | 需对每个 file_id 逐项 `pan._list_dir` 网络校验，性能与 QUOTA 开销大；当前依赖 `_clean()` 前缀 + confirm 兜底，风险中低 |
+| 安全(B) | B-P2-6 令牌比较无失败计数（`X-SubHub-Token`/Bearer） | 不修 | 令牌为 128bit `secrets.token_hex(16)`，在线爆破不可行；`/__auth` 已有独立限速 |
+| 安全(B) | B-P2-12 `/api/search` 无 IP 级限速 | 暂缓 | live 已 `SUBHUB_REQUIRE_AUTH=1`（P0-2 已收口），无鉴权远程面已关闭；IP 级限速属加固增强，非缺陷 |
+| 并发(C) | C-P2-10 `_CANCEL` 未运行取消位残留 / 无 TTL | 暂缓 | 语义敏感：事前「停止」请求本就是设计（下次启动应尊重），改「入口消费」会改变用户预期；字典增长量级极小 |
+| 并发(C) | C-P2-11 `LRUDict` 可能淘汰持有中的锁对象 | 暂缓(未实测) | 报告自身标注「未实测」，改引用计数属架构级重构，风险>收益 |
+| 并发(C) | C-P2-13 `refresh_workers` 取消 future 不回滚 `_RUNNING` | 暂缓 | 需精确复现调度器取消路径，改动涉及 worker 生命周期，回归面大 |
+| 并发(C) | C-P2-15 manifest 崩溃后停 running 无 stale reaper | 暂缓 | 与 C-P2-14 已加「running 拒回滚」互补，stale 回收需结合启动时序设计，单列一轮 |
+| 并发(C) | C-P2-16 取消时删仍上传的迅雷槽 / clean_root TTL 不看引用 | 暂缓 | 涉及 `cd2x.cleanup`/`keep_slots`/`clean_root` 多处协同，误删在传槽会致数据丢失，需专门验证 |
+| 并发(C) | C-P2-17 qbt watchdog `_wd["fired"]` 无人读 → 重复下载 | 暂缓 | 需复现 watchdog+fallback 双后端路径，涉及迅雷/QBT 协同，验证成本高 |
+| 并发(C) | C-P2-18 aria2 远端取消尽力而为无重试告警 | 暂缓 | 需接通知+下轮重试，涉及 aria2_vps 状态机 |
+| 并发(C) | C-P2-19 `update_job(detail=None)` 清空 detail → COALESCE | 暂缓 | 全局 `update_job` 语义改动（清空 vs 保留），调用点众多，广泛回归风险；需先审计所有显式传 None 的意图 |
+| 并发(C) | C-P2-22 `connx()` 深度0 延迟 BEGIN → BEGIN IMMEDIATE | 暂缓(未实测) | 报告标注「未实测」SQLITE_BUSY_SNAPSHOT；改 IMMEDIATE 会改变锁持有时间，需压测 |
+| 并发(C) | C-P2-23 `backup()` 整库复制持锁阻塞写 | 暂缓 | 已用 `sqlite3 .backup` 在线 API（见部署脚本）；库内 backup 缩短持锁属优化 |
+| 并发(C) | C-P2-25 `pmap` 每次新建线程池无超时 | 暂缓 | 底层 pan123 请求已各自带超时；改全局池属性能优化非缺陷 |
+| 数据(F) | F-P2-2 apply 严格列举（apply 用非严格 scan） | 暂缓 | 与 F-2（已修 `_scan_eps_strict`）部分重叠；apply 走严格会拒绝「无 SxxExx」剧集致误判 |
+| 数据(F) | F-P2-3 sidecar 同 stem 多容器只留首个 | 暂缓 | 改语义模糊、可能把 sidecar 改名到错误版本，风险>收益 |
+| 数据(F) | F-P2-12 精确名不命中回退 results[0] | 暂缓 | 回退语义需产品确认（宁可漏配也不错配），当前宁可标 no_source |
+| 运维(D) | D-P2-3/4/6 部署层 ACL/权限/工具属主 | live 待办 | 涉及 live 文件系统权限（需 root，已有 backup/回滚预案），非纯代码；D-P2-5 见上 B-P2-5 |
+| 运维(D) | D-P2-7 README 补部署/回滚说明 | 不修 | 文档类，已在 `deploy_subhub.sh` 内联注释 + 报告 §7.5 覆盖 |
+| 前端(E) | E 维度剩余若干 P2 | 视同已知取舍 | 前两轮已修 E-1/E-4/E-5 等主要项；余项多为视觉/交互细节（报告标注低价值） |
+
+> 结论：P0（4）全部修复/已 live 收口；P1（36）全部修复；P2（92）中低风险明确项已修 **约 45 条**（commit 见 §7.2.x），其余为上述「暂缓/不修/have live 待办」——均有读码依据与理由，非遗漏。live 侧 P0-1（凭据物理收敛+令牌轮换）/P0-2（鉴权收敛）已执行，仅剩「账号持有人到各网盘后台轮换凭据值」一项外部动作（清单见 §7.1）。
