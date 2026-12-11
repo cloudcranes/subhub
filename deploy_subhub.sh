@@ -16,7 +16,7 @@ PKGVAR="/vol1/@appdata/subhub"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 SNAP_TAG="deploy-$STAMP"
 BACKUP="/vol1/@appdata/subhub-backup/deploy-$STAMP"
-PORT="$(grep -E '^PORT=' "$PKGVAR/.env" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '[:space:]')"; PORT="${PORT:-8788}"
+PORT="$(grep -E '^[[:space:]]*(export[[:space:]]+)?PORT[[:space:]]*=' "$PKGVAR/.env" 2>/dev/null | tail -1 | sed -E 's/^[^=]*=//' | tr -d '[:space:]\"')"; PORT="${PORT:-8788}"
 HEALTH="http://127.0.0.1:${PORT}/api/health"
 
 log(){ echo "[deploy] $*"; }
@@ -93,6 +93,15 @@ log "== 手动铺代码模式 =="
 [ -d "$FPK_DIR/app" ] || die "源码目录不存在：$FPK_DIR/app"
 snapshot_and_backup
 
+
+# A-17：只保留最近 3 份备份（deploy-<stamp>），避免多次部署吃满磁盘。
+_prune_backups(){
+  local dir; dir="$(dirname "$BACKUP")"
+  ls -1dt "$dir"/deploy-* 2>/dev/null | tail -n +4 | while read -r old; do
+    log "清理旧备份 ${old}"; rm -rf "$old" 2>/dev/null || true
+  done
+}
+_prune_backups
 log "备份当前代码 → $BACKUP/app.old"
 mkdir -p "$BACKUP/app.old"; rsync -a "$APPDEST/" "$BACKUP/app.old/"
 
@@ -123,8 +132,19 @@ log "停服（应用中心）"
 appcenter-cli stop subhub 2>/dev/null || { [ -f "$PKGVAR/app.pid" ] && kill -TERM "$(cat "$PKGVAR/app.pid")" 2>/dev/null; sleep 3; }
 
 log "同步新代码 $FPK_DIR/app → $APPDEST"
-rsync -a "${EXC[@]}" "$FPK_DIR/app/" "$APPDEST/"
-[ -d "$FPK_DIR/config" ] && { mkdir -p "$APPDEST/config"; rsync -a "${EXC[@]}" "$FPK_DIR/config/" "$APPDEST/config/"; }
+# A-8：rsync 失败必须中止（此前不查退出码，半同步部署会被健康门误判「上线成功」）。
+if ! rsync -a "${EXC[@]}" "$FPK_DIR/app/" "$APPDEST/"; then
+  log "❌ rsync 同步 app 失败（退出码非 0），中止部署并回滚"
+  appcenter-cli start subhub 2>/dev/null || true
+  exit 1
+fi
+if [ -d "$FPK_DIR/config" ]; then
+  mkdir -p "$APPDEST/config"
+  if ! rsync -a "${EXC[@]}" "$FPK_DIR/config/" "$APPDEST/config/"; then
+    log "❌ rsync 同步 config 失败，中止部署"
+    exit 1
+  fi
+fi
 
 # rsync -a 保留源码属主（Harness），必须归一到 root:root + 常规权限，否则应用中心拉起可能读不到。
 log "修正属主与权限"
