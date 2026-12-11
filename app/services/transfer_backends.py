@@ -318,6 +318,10 @@ def _copy_xl_group(t, picks, category, target_name):
                         "moved": moved, "skipped": skipped, "done": False}
             for _final, (_rel, _base, _want) in zip(_T._copy_rename_part(tgt, part, "rename_xl"), part):
                 moved.append(_final); ex.add(_base); ex.add(_final)
+                # F-4：同步更新 ex_keys，防同批同集多画质重复转存（对齐 123 原生路径）
+                _kf = _eps._leaf_key(items.get(_rel) or {})
+                if _kf is not None:
+                    ex_keys.add(_kf)
         if _T.is_cancelled():
             return {"ok": True, "stopped": True,
                     "msg": "已按请求停止（已复制 %d 项，未触发 strm）" % len(moved),
@@ -637,6 +641,10 @@ def _copy_ali_group(t, picks, category, target_name):
         for rel, base, want in part:
             final = _T._copy_rename_one(tgt, base, want, "rename_ali")
             moved.append(final)
+            # F-4：同步更新 ex_keys，防同批同集多画质重复转存（对齐 123 原生路径）
+            _kf = _eps._leaf_key(items.get(rel) or {})
+            if _kf is not None:
+                ex_keys.add(_kf)
             try:
                 fid = (own.get(base) or {}).get("file_id")
                 if fid:

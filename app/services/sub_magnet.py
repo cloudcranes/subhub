@@ -165,6 +165,16 @@ def _pack_files(it, quality_cap=0):
             continue
         eps = episodes.eps_from_filename(nm)
         if not eps:
+            # F-1：内层文件名无 SxxExx（如「第01集」「01」「E01」）时，兜底用 normalize._parse_episode
+            # 解析集号，season 记为 0（未知季，调用方按 season_no 过滤时 0 表示匹配任意季）。
+            try:
+                from services import normalize as _nmz
+                _ep = _nmz._parse_episode(nm)
+            except Exception:
+                _ep = None
+            if _ep:
+                eps = [(0, int(_ep))]
+        if not eps:
             continue
         out.append({"name": nm, "size_bytes": int(f.get("size_bytes") or 0),
                     "ext": ext, "eps": eps})

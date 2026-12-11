@@ -140,9 +140,21 @@ def cross_dir_dupes(category, target_name, basenames):
 
     def _scan(p):
         try:
+            # F-3：normalize 已把文件整理进 Season N/ 子目录，仅扫顶层会漏；递归一层子目录收集
+            # 同名文件（顶层文件也计入）。最多下探 2 层，避免误入更深的杂项目录。
             rr = cd2.list_dir(p, force=True)
-            return {f.get("name") for f in rr.get("files", [])
+            hits = {f.get("name") for f in rr.get("files", [])
                     if not f.get("isDirectory") and f.get("name") in wanted}
+            for sub in rr.get("files", []):
+                if not sub.get("isDirectory"):
+                    continue
+                try:
+                    sr = cd2.list_dir((sub.get("fullPath") or (p.rstrip("/") + "/" + (sub.get("name") or ""))), force=True)
+                    hits |= {f.get("name") for f in sr.get("files", [])
+                             if not f.get("isDirectory") and f.get("name") in wanted}
+                except Exception:
+                    pass
+            return hits
         except Exception:
             return set()
 

@@ -17,7 +17,13 @@ import pytest
 # ── 载入 tools/migrate.py 作为模块（它是独立脚本，无包路径）─────────────
 def _load_migrate():
     here = os.path.dirname(__file__)
-    mig_path = os.path.normpath(os.path.join(here, "..", "..", "tools", "migrate.py"))
+    # 源码树里 migrate.py 位于 movies/ 根（app/tests → ../../../migrate.py）；
+    # 打包/staging 仓库里它是 tools/migrate.py（app/tests → ../../tools/migrate.py）。
+    candidates = [
+        os.path.normpath(os.path.join(here, "..", "..", "tools", "migrate.py")),
+        os.path.normpath(os.path.join(here, "..", "..", "..", "migrate.py")),
+    ]
+    mig_path = next((p for p in candidates if os.path.isfile(p)), candidates[0])
     spec = importlib.util.spec_from_file_location("migrate_mod_under_test", mig_path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

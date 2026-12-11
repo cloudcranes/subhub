@@ -154,8 +154,19 @@ def _deploy_path_allowed(body):
         return any(real == rt or real.startswith(rt + os.sep) for rt in roots)
 
     segs = payload.replace("\\", "/")
+    # 拒绝 NUL 与 `..` 段（绝对路径 split 后首段为空属正常，不能据此判非法）
     if "\x00" in segs or ".." in segs.split("/"):
         return False, "deploy 路径含非法段"
+
+    # strm-prune:<分类>[/<剧名>] 与 strm-fill:<分类>/<剧名> 的载荷是**相对**剧集规格，
+    # 不是绝对路径：migrate.py 内部再 os.path.join(STRM, spec) 并 _guard_under_strm 二次校验。
+    # 这里只做路径段消毒（已在上方拒绝 .. / 空段 / NUL），不做 realpath-under-STRM 检查
+    # （相对名 realpath 会落到进程 CWD 下，与 STRM 无关，误判为越界）。
+    if sub.startswith("strm-prune:") or sub.startswith("strm-fill:"):
+        _parts = [x for x in segs.split("/") if x]
+        if not _parts:
+            return False, "deploy 缺少路径参数"
+        return True, ""
 
     if sub.startswith("spool:") and not sub.startswith("spool-ls:"):
         if ":" not in payload:

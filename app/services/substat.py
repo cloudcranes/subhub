@@ -89,7 +89,11 @@ def _strm_existing(sub, detail):
     """
     root = config.g("STRM_ROOT", STRM_ROOT)
     cat = str(sub.get("category") or "").strip("/")
-    cdir = os.path.join(root, cat)
+    from core import categories
+    _rel = categories.rel(cat)
+    if _rel.startswith("EMBY/"):
+        _rel = _rel[5:]
+    cdir = os.path.join(root, _rel.strip("/")) if _rel else os.path.join(root, cat)
     try:
         entries = os.listdir(cdir)
     except Exception:
@@ -158,7 +162,11 @@ def _movie_present(sub, detail):
     """电影是否已在库：只认「电影式」文件（无 SxxExx），避免把同名剧集目录当电影。"""
     root = config.g("STRM_ROOT", STRM_ROOT)
     cat = str(sub.get("category") or "").strip("/")
-    cdir = os.path.join(root, cat)
+    from core import categories
+    _rel = categories.rel(cat)
+    if _rel.startswith("EMBY/"):
+        _rel = _rel[5:]
+    cdir = os.path.join(root, _rel.strip("/")) if _rel else os.path.join(root, cat)
     try:
         entries = os.listdir(cdir)
     except Exception:

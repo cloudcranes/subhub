@@ -1922,19 +1922,54 @@ def _transfer_share(share_code, receive_code, category, target_name, apply=False
     t = {"shareCode": share_code, "receiveCode": receive_code, "tree": tree, "items": items, "via": "123"}
     return _clouds.dest().save_group(t, picks, category, target_name or picks[0])
 
-def _run_with_timeout(fn, args, limit, msg_tpl, on_timeout=None):
+def _final_job_status(jid, status, message, detail=None):
+    """C-2：写终态前先读当前 status，若已被主线程标记为 timeout（或用户 stopped），
+    不覆盖——否则超时后仍在后台收尾的 daemon 线程会把 job 改回 done/fail，掩盖真实超时，
+    让前端误以为转存成功。"""
+    try:
+        cur = db.get_job(jid)
+        _cs = str((cur or {}).get("status") or "")
+    except Exception:
+        _cs = ""
+    if _cs in ("timeout", "stopped") and status not in ("timeout", "stopped"):
+        try:
+            _tflog("[job] 保留终态 %s，忽略后台线程的 %s（job=%s）" % (_cs, status, jid))
+        except Exception:
+            pass
+        return
+    try:
+        db.update_job(jid, status, message, detail)
+    except Exception as e:
+        try:
+            _tflog("[job] update_job 失败 job=%s status=%s: %s" % (jid, status, e))
+        except Exception:
+            pass
+
+
+def _run_with_timeout(fn, args, limit, msg_tpl, on_timeout=None, on_finish=None):
     """P3：在子线程里跑 fn(*args) 并最多等 limit 秒。
 
     超时后：调用 on_timeout(消息) 记录超时结果，主线程立即返回超时字典并释放并发槽，
     fn 所在 daemon 线程继续收尾（不阻塞调度/接口）。非超时场景原样返回 fn 的返回值或抛出
     其异常。limit<=0 视为不限时，直接同步调用。
+
+    C-1：on_finish 在 fn *真正结束时*（无论主线程是否已超时返回）回调一次。调用方据此把
+    「目标互斥锁的释放」绑定到 fn 的实际生命周期，而不是主线程的返回时刻——否则超时后主线程
+    立即释放 _dir_lock，还在子线程写目标目录的任务就失去了并发保护。
     """
     try:
         limit = int(limit)
     except Exception:
         limit = 0
     if limit <= 0:
-        return fn(*args)
+        try:
+            return fn(*args)
+        finally:
+            if on_finish:
+                try:
+                    on_finish()
+                except Exception:
+                    pass
     box = {}
 
     def _w():
@@ -1942,6 +1977,12 @@ def _run_with_timeout(fn, args, limit, msg_tpl, on_timeout=None):
             box["res"] = fn(*args)
         except Exception as e:
             box["err"] = e
+        finally:
+            if on_finish:
+                try:
+                    on_finish()
+                except Exception:
+                    pass
 
     t = threading.Thread(target=_w, daemon=True)
     t.start()
@@ -1969,23 +2010,39 @@ def _run_share_transfer(share_code, receive_code, category, target_name, apply, 
         if job_id:
             db.update_job(int(job_id), "skip", "同一目标正在转存中，跳过重复提交")
         return
+    # C-1：锁的释放交给 _run_with_timeout 的 on_finish（fn 真正结束时回调），而非主线程返回即释放。
+    # 否则整包转存墙钟超时后主线程先 release，daemon 子线程仍在写目标目录 → 并发保护失效。
+    _rel_once = {"done": False}
+
+    def _release():
+        if not _rel_once["done"]:
+            _rel_once["done"] = True
+            try:
+                _lk.release()
+            except Exception:
+                pass
+
     try:
-        return _run_share_transfer_locked(share_code, receive_code, category, target_name, apply, job_id)
-    finally:
-        _lk.release()
+        return _run_share_transfer_locked(share_code, receive_code, category, target_name, apply, job_id,
+                                          on_finish=_release)
+    except Exception:
+        _release()
+        raise
 
 
-def _run_share_transfer_locked(share_code, receive_code, category, target_name, apply, job_id=None):
+def _run_share_transfer_locked(share_code, receive_code, category, target_name, apply, job_id=None, on_finish=None):
     """P3：整包转存加墙钟上限，避免卡死（网络挂起/大包）永久占用 runpool 并发槽
     （槽位耗尽后所有请求 429）。超时后在子线程继续跑（daemon），主线程先返回超时结果
-    并释放并发槽；真正的写操作仍由子线程收尾，重复提交由 _dir_lock 挡住。"""
+    并释放并发槽；真正的写操作仍由子线程收尾，重复提交由 _dir_lock 挡住（C-1：锁由 on_finish
+    在实际结束时释放）。"""
     return _run_with_timeout(
         _run_share_transfer_impl,
         (share_code, receive_code, category, target_name, apply, job_id),
         run_max_seconds(),
         "整包转存超时（%ds）",
         lambda _msg: db.update_job(int(job_id), "timeout", _msg, {"ok": False, "timeout": True})
-        if job_id else None)
+        if job_id else None,
+        on_finish=on_finish)
 
 
 def _run_share_transfer_impl(share_code, receive_code, category, target_name, apply, job_id=None):
@@ -2009,11 +2066,11 @@ def _run_share_transfer_impl(share_code, receive_code, category, target_name, ap
                 metrics.inc("cancel_hits")
             except Exception:
                 pass
-            db.update_job(jid, "stopped", res.get("msg") or "已按请求停止")
+            _final_job_status(jid, "stopped", res.get("msg") or "已按请求停止")
             return
-        db.update_job(jid, "done" if res.get("ok") else "fail", res.get("msg", ""), res)
+        _final_job_status(jid, "done" if res.get("ok") else "fail", res.get("msg", ""), res)
     except Exception as e:
-        db.update_job(jid, "error", str(e))
+        _final_job_status(jid, "error", str(e))
     finally:
         clear_cancel_job(int(jid))
 
@@ -2455,9 +2512,12 @@ def _save_pan123_group(t, picks, category, target_name):
                     path=catpath + "/" + picked_name + "/" + _nm, file_id=_fid, source="123")
     # Post-transfer coverage is measured from the target folder after moves;
     # a job can no longer report "done" while quietly missing episodes.
+    # F-2：用严格扫描度量转存后覆盖度——宽松版会把 123 限流/网络异常吞成空目录，
+    # 导致 coverage 误判缺集（反复重试）或掩盖真实结果。严格版失败时保守回退到入参目标集并留痕。
     try:
-        actual_after = episodes._scan_eps(tgt_id)
-    except Exception:
+        actual_after = episodes._scan_eps_strict(tgt_id)
+    except Exception as _e:
+        _tflog("[coverage] 严格扫描目标目录失败，回退已知集：%s" % (_e,))
         actual_after = set(target_eps)
     coverage_after = [episodes._label(k) for k in sorted(actual_after)]
     coverage_missing = [episodes._label(k) for k in sorted(pick_keys - actual_after)]
@@ -2877,13 +2937,26 @@ def _run_selective_transfer(share_code, receive_code, category, target_name, pic
         if job_id:
             db.update_job(int(job_id), "skip", "同一目标正在转存中，跳过重复提交")
         return
+    # C-1：锁释放交给 on_finish（fn 真正结束时回调），理由同 _run_share_transfer。
+    _rel_once = {"done": False}
+
+    def _release():
+        if not _rel_once["done"]:
+            _rel_once["done"] = True
+            try:
+                _lk.release()
+            except Exception:
+                pass
+
     try:
-        return _run_selective_transfer_locked(share_code, receive_code, category, target_name, picks, apply, job_id)
-    finally:
-        _lk.release()
+        return _run_selective_transfer_locked(share_code, receive_code, category, target_name, picks, apply,
+                                              job_id, on_finish=_release)
+    except Exception:
+        _release()
+        raise
 
 
-def _run_selective_transfer_locked(share_code, receive_code, category, target_name, picks, apply, job_id=None):
+def _run_selective_transfer_locked(share_code, receive_code, category, target_name, picks, apply, job_id=None, on_finish=None):
     """P3：选择性转存同样加墙钟上限，理由同整包转存。"""
     return _run_with_timeout(
         _run_selective_transfer_impl,
@@ -2891,7 +2964,8 @@ def _run_selective_transfer_locked(share_code, receive_code, category, target_na
         run_max_seconds(),
         "选择性转存超时（%ds）",
         lambda _msg: db.update_job(int(job_id), "timeout", _msg, {"ok": False, "timeout": True})
-        if job_id else None)
+        if job_id else None,
+        on_finish=on_finish)
 
 
 def _run_selective_transfer_impl(share_code, receive_code, category, target_name, picks, apply, job_id=None):
@@ -2918,10 +2992,10 @@ def _run_selective_transfer_impl(share_code, receive_code, category, target_name
                 metrics.inc("cancel_hits")
             except Exception:
                 pass
-            db.update_job(jid, "stopped", res.get("msg") or "已按请求停止")
+            _final_job_status(jid, "stopped", res.get("msg") or "已按请求停止")
             return
-        db.update_job(jid, "done" if res.get("ok") else "fail", res.get("msg", ""), res)
+        _final_job_status(jid, "done" if res.get("ok") else "fail", res.get("msg", ""), res)
     except Exception as e:
-        db.update_job(jid, "error", str(e))
+        _final_job_status(jid, "error", str(e))
     finally:
         clear_cancel_job(int(jid))
