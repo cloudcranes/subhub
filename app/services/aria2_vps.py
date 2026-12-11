@@ -189,6 +189,32 @@ def _progress_message(p):
     return p.get("msg") or "VPS aria2 处理中"
 
 
+# D3-22：worker 的 stdout/错误里可能回带 payload（含 123 access token、CD2 token、
+# rpc secret 等敏感值）——例如 argparse 报错会把 argv 里 "--qbt-pass ..." 回显，
+# 或异常栈把 cfg 打出来。落日志/回显前统一把这些敏感键的值替换成 ***。
+_SECRET_KEYS = ("token", "cd2_token", "rpc_secret", "qbt-pass", "qbt_pass",
+                "password", "passwd", "cookie", "secret", "authorization")
+
+
+def _redact(text):
+    try:
+        t = str(text)
+    except Exception:
+        return ""
+    # 形如 "key": "value" 的 JSON 片段
+    def _json_sub(m):
+        return '%s***' % m.group(1)
+    try:
+        t = re.sub(r'("(?:%s)[^"]*"\s*:\s*)"(?:[^"\\]|\\.)*"' % "|".join(_SECRET_KEYS),
+                   _json_sub, t)
+    except Exception:
+        pass
+    # --key value 形式
+    for k in _SECRET_KEYS:
+        t = re.sub(r"(--%s)\s+\S+" % re.escape(k), r"\1 ***", t, flags=re.I)
+    return t
+
+
 def _build_payload(job_id, source, kind, category, show, year, season, episode,
                    quality, ext, target_name, token, token_exp,
                    name_map=None, pack=False):
@@ -392,7 +418,7 @@ def run_job(job_id, source, kind, category, show, year, season, episode,
         try:
             msg = json.loads(line)
         except Exception:
-            tail.append(line[:300])
+            tail.append(_redact(line[:300]))
             if len(tail) > 12:
                 tail.pop(0)
             continue

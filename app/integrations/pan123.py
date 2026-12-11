@@ -506,10 +506,22 @@ def trash_item(item):
     return r.get("code") == 0 and bool((r.get("data") or {}).get("InfoList"))
 
 
+# D3-13：S3KeyFlag 形如 "<host>-<...>"，host 段会被拼进请求域名
+# （https://<host>.mshare.123pan.cn）。若该值被污染（来自分享元数据，属于不可信输入），
+# 可能拼出任意子域甚至带点的注入值，把请求引到非 123 主机。这里只放行纯字母数字/短横
+# 且不含点的主机段，否则回退官方默认域名。
+_S3_HOST_SAFE = re.compile(r"^[A-Za-z0-9]{1,32}$")
+
+
+def _safe_s3_host(s3):
+    raw = (str(s3 or "").split("-")[0] if "-" in str(s3 or "") else "")
+    return raw if _S3_HOST_SAFE.match(raw) else ""
+
+
 def save_share(share_key, pwd, item, parent_id, timeout=90):
     """把分享里的一个文件转存到 parent_id。返回 (ok, new_file_id, msg)。"""
     s3 = item.get("s3") or item.get("S3KeyFlag") or ""
-    host = (s3.split("-")[0] if "-" in s3 else "") or ""
+    host = _safe_s3_host(s3)
     base = ("https://%s.mshare.123pan.cn" % host) if host else "https://www.123865.com"
     fl = {
         "fileID": item.get("fileId") or item.get("FileId"),

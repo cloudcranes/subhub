@@ -609,3 +609,53 @@ def test_is_private_host_basic():
     # 公网域名（不做 DNS 也可能返回，允许 True（解析失败保守拒绝）或 False；
     # 用 IP 字面量做稳定断言）
     assert btnull._is_private_host("8.8.8.8") is False
+
+
+# ---------------- Phase C 潜伏项加固 ----------------
+
+def test_save_share_rejects_unsafe_s3_host():
+    from integrations import pan123
+    assert pan123._safe_s3_host("abc123-xyz") == "abc123"
+    assert pan123._safe_s3_host("../evil-1") == ""
+    assert pan123._safe_s3_host("evil.com-x") == ""
+    assert pan123._safe_s3_host("") == ""
+    assert pan123._safe_s3_host("a b-1") == ""
+
+
+def test_add_offline_rejects_local_and_injected_urls(monkeypatch):
+    from integrations import cd2
+    sent = {}
+
+    def fake_grpc(method, msg, token=None, **kw):
+        sent["method"] = method
+        sent["msg"] = msg
+        return {"status": "0", "data": [], "raw_frames": 0, "errmsg": None}
+
+    monkeypatch.setattr(cd2, "grpc_web", fake_grpc)
+    # file:// 与换行注入 + 一条合法 magnet
+    r = cd2.add_offline(["file:///etc/passwd", "magnet:?xt=urn:btih:abc\nhttps://evil"],
+                        "/slot")
+    # 合法项是 "magnet:?xt=urn:btih:abc\nhttps://evil" 含换行 → 整条被拒 → 无合法项
+    assert r.get("ok") is False
+    assert "method" not in sent
+
+
+def test_add_offline_accepts_http_and_magnet(monkeypatch):
+    from integrations import cd2
+    sent = {}
+
+    def fake_grpc(method, msg, token=None, **kw):
+        sent["method"] = method
+        return {"status": "0", "data": [], "raw_frames": 0, "errmsg": None}
+
+    monkeypatch.setattr(cd2, "grpc_web", fake_grpc)
+    cd2.add_offline(["https://example.com/a.torrent", "magnet:?xt=urn:btih:deadbeef"], "/slot")
+    assert sent["method"] == "AddOfflineFiles"
+
+
+def test_aria2_redact_hides_secrets():
+    from services import aria2_vps
+    out = aria2_vps._redact('{"token": "SECRET", "cd2_token": "CD2", "job_id": 5}')
+    assert "SECRET" not in out and "CD2" not in out.split("\"job_id\"")[0]
+    out2 = aria2_vps._redact("--qbt-pass hunter2 --magnet abc")
+    assert "hunter2" not in out2

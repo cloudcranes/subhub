@@ -457,10 +457,41 @@ def get_download_url(path, preview=False, token=None):
     return {"status": r["status"], "url": _s(d, 1), "expiresIn": _i(d, 2)}
 
 # ---- 离线下载 ----
+_OFFLINE_SCHEMES = ("http://", "https://", "magnet:?")
+_OFFLINE_MAX = 200
+
+
+def _valid_offline_url(u):
+    """D3-15：离线下载 URL 校验 —— 只接受 http(s)/magnet，且不含换行/空白注入。
+
+    旧实现直接把调用方传入的 urls 原样拼进 AddOfflineFiles 消息：既可能被塞入
+    file:/// 等本地协议让 CD2 去拉本机文件，也可能用换行伪造成多条任务。
+    这里逐条白名单校验，异常项直接剔除而不是整批透传。
+    """
+    s = str(u or "").strip()
+    if not s or any(c in s for c in "\r\n\t "):
+        return None
+    low = s.lower()
+    if not low.startswith(_OFFLINE_SCHEMES):
+        return None
+    return s
+
+
 def add_offline(urls, to_folder, token=None):
     if isinstance(urls, (list, tuple)):
-        urls = "\n".join(urls)
-    return _result(grpc_web("AddOfflineFiles", enc_str(1, urls) + enc_str(2, to_folder), token))
+        seq = list(urls)
+    else:
+        seq = [x for x in str(urls or "").splitlines() if x.strip()]
+    clean = []
+    for u in seq:
+        v = _valid_offline_url(u)
+        if v:
+            clean.append(v)
+    if not clean:
+        return {"status": "invalid", "ok": False, "error": "没有合法的离线下载地址（仅支持 http/https/magnet）"}
+    clean = clean[:_OFFLINE_MAX]
+    payload = "\n".join(clean)
+    return _result(grpc_web("AddOfflineFiles", enc_str(1, payload) + enc_str(2, to_folder), token))
 
 def _offline_file(m):
     return {"name": _s(m, 1), "size": _i(m, 2), "url": _s(m, 3), "status": _i(m, 4),
