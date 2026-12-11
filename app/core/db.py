@@ -32,15 +32,27 @@ _SCHEMA_VERSION = 1  # PRAGMA user_version：init() 完成后写入，用于判�
 _lock = threading.Lock()
 _TLS = threading.local()  # 线程本地连接复用 + 事务深度（见 _tls_conn / connx）
 
+def _apply_conn_pragmas(c):
+    """D6-P2-3：所有连接（含 downloader 自建）统一同一套 PRAGMA，避免两套连接策略。"""
+    for _sql in (
+        "PRAGMA busy_timeout=30000",
+        # WAL 下 synchronous=NORMAL 是官方推荐：崩溃最多丢最后一个事务，不会损坏库，
+        # 写入快很多；此前自建连接未设，默认 FULL 每次提交都 fsync。
+        "PRAGMA synchronous=NORMAL",
+        "PRAGMA foreign_keys=ON",
+    ):
+        try:
+            c.execute(_sql)
+        except Exception:
+            pass
+    return c
+
+
 def conn():
     # timeout/busy_timeout：并发写时排队等锁，而不是立刻抛 "database is locked"
     c = sqlite3.connect(_DB, timeout=30, check_same_thread=False)
     c.row_factory = sqlite3.Row
-    try:
-        c.execute("PRAGMA busy_timeout=30000")
-    except Exception:
-        pass
-    return c
+    return _apply_conn_pragmas(c)
 
 
 def _db_file_id():

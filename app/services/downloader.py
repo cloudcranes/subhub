@@ -130,22 +130,17 @@ def _now():
 
 
 def _q(sql, args=()):
-    c = db.conn()
-    try:
-        c.row_factory = __import__("sqlite3").Row
-        return [dict(r) for r in c.execute(sql, args).fetchall()]
-    finally:
-        c.close()
+    # D6-P2-3：复用 db 的线程本地连接（统一 PRAGMA/WAL 语义），不再每次新建连接。
+    c = db._tls_conn()
+    return [dict(r) for r in c.execute(sql, args).fetchall()]
 
 
 def _exec(sql, args=()):
-    c = db.conn()
-    try:
-        cur = c.execute(sql, args)
-        c.commit()
-        return cur.lastrowid
-    finally:
-        c.close()
+    # D6-P2-3：复用线程本地连接；显式提交（该函数语义为「立即落盘」）。
+    c = db._tls_conn()
+    cur = c.execute(sql, args)
+    c.commit()
+    return cur.lastrowid
 
 
 def _one(tid):
@@ -166,7 +161,7 @@ def _claim_dl(tid):
     run_owner/run_started_at。多进程同时调度同一任务时只有抢到者返回 True，其余放弃，
     避免多进程重复下载同一文件。"""
     owner = db.current_owner()
-    c = db.conn()
+    c = db._tls_conn()
     try:
         cur = c.execute(
             "UPDATE download_task SET status='downloading', run_owner=?, run_started_at=?, "
@@ -175,9 +170,11 @@ def _claim_dl(tid):
         c.commit()
         return cur.rowcount > 0
     except Exception:
+        try:
+            c.rollback()
+        except Exception:
+            pass
         return False
-    finally:
-        c.close()
 
 
 def _release_dl(tid, owner=None):
