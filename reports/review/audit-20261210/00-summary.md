@@ -326,3 +326,16 @@ D3 报告 37 项（P0 0 / P1 11 / P2 26）分三阶段全部修复并推送，�
 - **验证**：`/api/health` → `{"ok":true,"db":"ok","uptime":20}`（新进程 4104489）；**268 条订阅完好**（其中 68 条 enabled）；live venv 内 `core.alert` 可用（`enabled=True cooldown=3600 sub_fails=3`）；`notify.configured=False`（**尚无通知渠道 → 告警暂只写 `alert.no_channel` warn 日志**）；日志无新增 traceback（仅外部站点 `jiaofu.magnet` TLS warn）。
 - **自动调度已开启**：live `.env` `SUBHUB_AUTO=0 → 1`（用户确认），重启后 `core.state.AUTO_STATE == {'auto': True}` 且 `services.scheduler` 同值，调度器 `meta.warm cycle scheduled 68 subs` 正常轮转。
 - **待办**：飞书机器人 webhook 未提供，渠道配置后告警才会真正外发（改 `.env` 的 `NOTIFY_FEISHU_WEBHOOK` 后需重启，或在设置页「服务连接」热改）。
+
+#### 7.8 通知渠道接通（通用推送）+ 三次上线（2026-12-12 01:15）
+
+用户提供的不是飞书地址，而是自建通用推送端点（GET `?title=&content=&type=markdown`，转发到 QQ 机器人渠道）。据此新增通用推送通道并上线：
+
+- **代码（`e46329b`）**：`app/services/notify.py` 新增 `_get(url, params)`（保留 URL 自带 query、urlencode 拼接）与 `NOTIFY_PUSH_URL` 通道；`configured()` 纳入该键；`_send_sync` 的 push 分支**解析响应体**判业务失败（`success=false` 或 `code` 非 200/0 → `errors.append("push:code=… message")`），与飞书同类问题一致——不能只看 HTTP 200。`core/config.py` `_DEFAULTS` 增 `NOTIFY_PUSH_URL: ""`；`.env.example` 只加注释行（**token 不入库**）。
+- **测试**：新增 `app/tests/test_notify_push.py`（11 项：configured 真假、query 拼接与中文编码、成功计数、默认标题、`success=false`/`code=401` 业务失败、非 JSON 响应容错、传输异常、异步入队）。三道门：**1114 passed**、`node --check` NODE_FAIL=0、`build_clean.py --check` CHECK OK。
+- **部署脚本加固**（`/vol3/1000/code/movies/deploy_subhub.sh`，已入库 `deploy_subhub.sh`）：
+  - manual 路径在 rsync 后补 `chown -R root:root` + `*.py 644` / 目录 `755`（`rsync -a` 会保留源码属主 Harness，不归一会导致应用中心拉起读不到；venv 目录被 prune 排除）。
+  - install-fpk 路径改为捕获输出：命中 `is installed` 时明确告警「很可能并未升级」，健康校验失败时的 die 文案直接指向 `--manual`。
+- **上线**：`.env` 写入 `NOTIFY_PUSH_URL`（备份 `.env.bak-notify-*`），`deploy_subhub.sh --manual` 完成（备份 `/vol1/@appdata/subhub-backup/deploy-20261212-011500/` 含 `app.old/` 代码备份）。
+- **验证（真实外发）**：`/api/health` ok（新 pid 4163566）；`notify.configured()=True`；**同步实发 `notify._send_sync(...)` → `{'ok': True, 'sent': 1, 'errors': []}`**（消息已到 QQ 渠道）；`alert.fire("deploy.verify", …)` → `True` 且日志 `alert.fired`，**同 key 二次触发返回 `False`（冷却去重生效）**；`alert.enabled()=True`、`sub_fail_threshold()=3`；**268 条订阅完好**；日志无新增 traceback。
+- 至此告警链路全通：备份失败 / 123 空间不足 / CD2 连续不可用 / 订阅连续失败（≥3 次）都会主动推到 QQ。
