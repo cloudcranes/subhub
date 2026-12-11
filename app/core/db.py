@@ -338,43 +338,43 @@ def init():
         if "job_id" not in _tcols:
             try:
                 c.execute("ALTER TABLE transferred_item ADD COLUMN job_id INTEGER DEFAULT 0")
-            except Exception:
-                pass
+            except Exception as e:
+                log.warn("db.init.ti_job_id", e)
         try:
             c.execute("CREATE INDEX IF NOT EXISTS idx_ti_job ON transferred_item(job_id)")
-        except Exception:
-            pass
+        except Exception as e:
+            log.warn("db.init.idx_ti_job", e)
         # 兼容旧库：job 增加 sid 列，便于按订阅精确查运行历史（U3-06）
         jcols = {r[1] for r in c.execute("PRAGMA table_info(job)")}
         if "sid" not in jcols:
             try:
                 c.execute("ALTER TABLE job ADD COLUMN sid INTEGER DEFAULT 0")
-            except Exception:
-                pass
+            except Exception as e:
+                log.warn("db.init.job_sid", e)
         # 阶段 A：job 增加 stage（4 态编排）与 review（人工复核标记）
         # stage: queued → running → organizing → done；失败分支 failed / manual_review
         if "stage" not in jcols:
             try:
                 c.execute("ALTER TABLE job ADD COLUMN stage TEXT DEFAULT ''")
-            except Exception:
-                pass
+            except Exception as e:
+                log.warn("db.init.job_stage", e)
         if "review" not in jcols:
             try:
                 c.execute("ALTER TABLE job ADD COLUMN review INTEGER DEFAULT 0")
-            except Exception:
-                pass
+            except Exception as e:
+                log.warn("db.init.job_review", e)
         # D-07：job 增加 remote_id（qbt hash / cd2 slot / 123 task id）与 owner（进程租约），
         # 供重启时对 sid=0 的后台下载任务 reattach / 标记 orphaned，避免"显示中断但远端仍在跑"。
         if "remote_id" not in jcols:
             try:
                 c.execute("ALTER TABLE job ADD COLUMN remote_id TEXT DEFAULT ''")
-            except Exception:
-                pass
+            except Exception as e:
+                log.warn("db.init.job_remote_id", e)
         if "owner" not in jcols:
             try:
                 c.execute("ALTER TABLE job ADD COLUMN owner TEXT DEFAULT ''")
-            except Exception:
-                pass
+            except Exception as e:
+                log.warn("db.init.job_owner", e)
         # A-23：补齐高频过滤/排序索引（幂等）。list_jobs(按 sid/status/kind)、
         # list_notifs(按 ts)、download_task(按 status) 均受益，避免全表扫描。
         for _ddl in (
@@ -386,8 +386,8 @@ def init():
         ):
             try:
                 c.execute(_ddl)
-            except Exception:
-                pass
+            except Exception as e:
+                log.warn("db.init.index", e, _ddl)
         # 阶段 A 存量迁移：按 status 幂等回填 stage。
         # 关键修复（FIX-P1-1）：旧实现只补 stage 为空的行，导致历史上 status=skip/interrupted
         # 等未映射状态、却被 add_job 置为 'queued' 的行永远卡在 queued（实测 40 条脏数据）。
@@ -403,7 +403,8 @@ def init():
                 "(status='pending' AND stage IS NOT 'queued') OR "
                 "(status='manual_review' AND stage IS NOT 'manual_review') "
                 "LIMIT 1").fetchone()
-        except Exception:
+        except Exception as e:
+            log.warn("db.init.stage_probe", e)
             _need = True  # 探测失败保守起见照常回填
         if _need:
             try:
@@ -420,13 +421,13 @@ def init():
                     "ELSE stage END "
                     "WHERE status IN (%s)" % ",".join("?" * len(_term)),
                     _term)
-            except Exception:
-                pass
+            except Exception as e:
+                log.warn("db.init.stage_backfill", e)
         # D-14：running 的 stage 跟随 status 归 'running'（含历史被写成 queued 的行就地修正，零迁移）。
         try:
             c.execute("UPDATE job SET stage='running' WHERE status='running' AND (stage IS NULL OR stage='' OR stage='queued')")
-        except Exception:
-            pass
+        except Exception as e:
+            log.warn("db.init.running_stage", e)
         # 兼容旧库：补充「重命名正则 / 替换模板」列（用户可自定义改名规则）
         cols = {r[1] for r in c.execute("PRAGMA table_info(pan_sub)")}
 
@@ -457,32 +458,33 @@ def init():
         try:
             with connx() as c:
                 c.execute("ALTER TABLE pan_sub ADD COLUMN season INTEGER DEFAULT 0")
-        except Exception:
-            pass
+        except Exception as e:
+            log.warn("db.init.pan_season", e)
     if "archived" not in cols:
         try:
             with connx() as c:
                 c.execute("ALTER TABLE pan_sub ADD COLUMN archived INTEGER DEFAULT 0")
-        except Exception:
-            pass
+        except Exception as e:
+            log.warn("db.init.pan_archived", e)
     if "tmdb_id" not in cols:
         try:
             with connx() as c:
                 c.execute("ALTER TABLE pan_sub ADD COLUMN tmdb_id INTEGER DEFAULT 0")
-        except Exception:
-            pass
+        except Exception as e:
+            log.warn("db.init.pan_tmdb_id", e)
     # P0-2：按订阅的规则集布尔过滤表达式（影子模式接入；默认空 = 不过滤）
     if "filter_expr" not in cols:
         try:
             with connx() as c:
                 c.execute("ALTER TABLE pan_sub ADD COLUMN filter_expr TEXT DEFAULT ''")
-        except Exception:
-            pass
+        except Exception as e:
+            log.warn("db.init.pan_filter_expr", e)
     # A-04：download_task 增加跨进程抢占 / 租约列（owner + 心跳时间戳），供下载调度 CAS 抢占。
     try:
         with connx() as _c:
             _dcols = {r[1] for r in _c.execute("PRAGMA table_info(download_task)").fetchall()}
-    except Exception:
+    except Exception as e:
+        log.warn("db.init.dl_cols_probe", e)
         _dcols = set()
     for _dn, _dd in (("run_owner", "TEXT"), ("run_started_at", "REAL")):
         if _dn not in _dcols:
