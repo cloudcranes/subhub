@@ -117,6 +117,9 @@ def cross_dir_dupes(category, target_name, basenames):
     if not base or not wanted:
         return found
     cur = str(category).strip("/")
+    # D1-P2：并行列举各分类下的同名剧目录（原为串行 list_dir(force=True)，分类×剧目录
+    # 全串行会把转存主流程拖到分钟级）。只在命中后立即收敛结果，其余线程尽快返回。
+    _targets = []
     for cat in _dirs(EMBY_ROOT):
         cname = (cat.get("name") or "")
         if cat.get("fullPath", "").rstrip("/").endswith("/" + cur) or cname == cur:
@@ -124,13 +127,24 @@ def cross_dir_dupes(category, target_name, basenames):
         for show in _dirs(cat.get("fullPath") or (EMBY_ROOT + "/" + cname)):
             sn = show.get("name") or ""
             if sn == base or sn.startswith(base + " ") or sn.startswith(base + "(") or sn.startswith(base + "（"):
-                try:
-                    rr = cd2.list_dir(show.get("fullPath") or "", force=True)
-                    for f in rr.get("files", []):
-                        if not f.get("isDirectory") and f.get("name") in wanted:
-                            found.add(f.get("name"))
-                except Exception:
-                    pass
-                if found:
-                    return found
+                _targets.append(show.get("fullPath") or "")
+    if not _targets:
+        return found
+
+    def _scan(p):
+        try:
+            rr = cd2.list_dir(p, force=True)
+            return {f.get("name") for f in rr.get("files", [])
+                    if not f.get("isDirectory") and f.get("name") in wanted}
+        except Exception:
+            return set()
+
+    try:
+        from core import parallel
+        _hits = parallel.pmap(_scan, _targets, workers=min(4, len(_targets)))
+    except Exception:
+        _hits = [_scan(p) for p in _targets]
+    for h in _hits:
+        if h:
+            found |= h
     return found
