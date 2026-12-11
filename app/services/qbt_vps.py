@@ -241,10 +241,21 @@ def _cancel_remote(job_id):
                shlex.quote(str(job_id)))
             + "python3 -c " + shlex.quote(code) + "\n"
         )
-        subprocess.run(_ssh_args(), input=script, text=True,
-                       capture_output=True, timeout=90)
-    except Exception:
-        pass
+        r = subprocess.run(_ssh_args(), input=script, text=True,
+                           capture_output=True, timeout=90)
+        if r.returncode != 0:
+            # D3-P2：旧实现整体 except: pass，远端取消失败（SSH 不通、qB 拒绝删除）
+            # 完全无声，本地已经放弃但远端还在下载并上传，磁盘和 123 目录都会重复。
+            try:
+                log.warn("qbt.cancel_remote.rc", None, "job=%s rc=%s err=%s" % (
+                    job_id, r.returncode, (r.stderr or "")[:300]))
+            except Exception:
+                pass
+    except Exception as e:
+        try:
+            log.warn("qbt.cancel_remote", e, "job=%s" % job_id)
+        except Exception:
+            pass
 
 
 def _progress_message(p):
@@ -516,8 +527,21 @@ def cleanup_staging_ttl(max_age_hours=None):
         return 0
     try:
         items = pan123._list_dir(fid)
-    except Exception:
+    except Exception as e:
+        # D3-P2：旧实现静默 return 0，暂存目录会一直堆在 123 上却看不到任何信号。
+        try:
+            log.warn("qbt.staging_cleanup.list", e, root)
+        except Exception:
+            pass
         return 0
+    # D3-02 同口径：列举被截断时只能看到部分目录，按「清理了 0 个」返回会让人以为
+    # 没有孤儿；明确记一条告警。
+    try:
+        if pan123.last_list_truncated():
+            log.warn("qbt.staging_cleanup.truncated", None,
+                     "root=%s 列举触达页数上限，本轮只处理已看到的部分" % root)
+    except Exception:
+        pass
     # job id -> (status, ts)
     jobs = {}
     try:
@@ -526,6 +550,7 @@ def cleanup_staging_ttl(max_age_hours=None):
     except Exception:
         pass
     removed = 0
+    failed = 0
     for it in items or []:
         try:
             if int(it.get("Type") or 0) != 1:
@@ -541,6 +566,18 @@ def cleanup_staging_ttl(max_age_hours=None):
             # 无对应 job（真孤儿）也清理
             if _trash_staging(it.get("FileId") or 0):
                 removed += 1
+            else:
+                failed += 1
+        except Exception as e:
+            failed += 1
+            try:
+                log.warn("qbt.staging_cleanup.item", e, str(it.get("FileName") or ""))
+            except Exception:
+                pass
+    if failed:
+        try:
+            log.warn("qbt.staging_cleanup.partial", None,
+                     "root=%s 清理 %d 个，失败 %d 个" % (root, removed, failed))
         except Exception:
             pass
     return removed

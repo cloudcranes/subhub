@@ -513,10 +513,21 @@ def _cancel_remote(detail):
         parts.append("rm -rf %s" % shlex.quote(job_dir))
     script = "\n".join(parts) + "\n"
     try:
-        subprocess.run(_ssh_args() + ["bash", "-s"], input=script, text=True,
-                       capture_output=True, timeout=60)
-    except Exception:
-        pass
+        r = subprocess.run(_ssh_args() + ["bash", "-s"], input=script, text=True,
+                           capture_output=True, timeout=60)
+        if r.returncode != 0:
+            # D3-P2：旧实现整体 except: pass。远端清理失败时本地已经放弃任务，
+            # 远端 aria2c 会继续下载并上传（重复入库 + VPS 磁盘堆积），必须留痕。
+            try:
+                log.warn("aria2.cancel_remote.rc", None, "job=%s rc=%s err=%s" % (
+                    safe_jid, r.returncode, (r.stderr or "")[:300]))
+            except Exception:
+                pass
+    except Exception as e:
+        try:
+            log.warn("aria2.cancel_remote", e, "job=%s" % safe_jid)
+        except Exception:
+            pass
 
 def test_ssh(timeout=None):
     """SSH 连通性自检（配置缺失时返回可读错误，不抛）。"""

@@ -100,7 +100,7 @@ def _read_secret(path):
         raise RuntimeError("读取 aria2 RPC secret 失败（%s）：%s" % (path, e))
 
 
-def _pick_file(files):
+def _pick_file(files, need_files=0):
     """多文件时取体积最大的视频文件；无视频则取最大的普通文件。
 
     磁力链在 `follow-torrent=mem` 下会先生成一个 `[METADATA]...` 元数据文件，
@@ -115,7 +115,19 @@ def _pick_file(files):
         raise RuntimeError("aria2 仅返回磁力元数据，未生成实际文件")
     vids = [f for f in items if os.path.splitext(f["path"])[1].lower() in VIDEO_EXTS]
     pool = vids or items
-    return max(pool, key=lambda f: int(f.get("length") or 0))
+    best = max(pool, key=lambda f: int(f.get("length") or 0))
+    # D3-P2：非 pack 模式（name_map 为空）时，如果种子里有多个视频文件，只取最大的
+    # 那一个会静默丢掉其余集，但调用方会当成本次下载「成功」继续入库。这种形状说明
+    # 候选其实是整季包却没走 pack 分支，必须显式失败让上层改走 pack/换源。
+    try:
+        need = int(need_files or 0)
+    except Exception:
+        need = 0
+    if need and len(vids) > need:
+        raise RuntimeError("种子含 %d 个视频文件，超过本次需要的 %d 个；"
+                           "拒绝只上传其中最大的一个（应走整季包模式或换源）"
+                           % (len(vids), need))
+    return best
 
 
 def _select_pack_files(url, secret, gid, nmap):
@@ -192,7 +204,10 @@ def _host_path(path, root, job_dir=None):
             return hits[0]
         if hits:
             return max(hits, key=lambda f: os.path.getsize(f))
-    if root and os.path.isdir(root):
+    # D3-P2：全局兜底只在「不知道本任务目录」时才允许。已知 job_dir 却在本目录里
+    # 找不到，说明这次下载没有真正落盘；此时跨 job 找同名文件只会把上一轮残留
+    # （或另一个任务的同名集）当成结果上传，造成错文件入库 + 重复入库。
+    if not jd and root and os.path.isdir(root):
         hits = []
         for dirpath, dirnames, filenames in os.walk(root):
             depth = dirpath[len(root):].count(os.sep)
@@ -559,7 +574,9 @@ def run(cfg):
                 "dest": first.get("dest") or _folder_path(cfg)}
 
     # ---------- 单文件（原逻辑） ----------
-    picked = _pick_file(files)
+    # D3-P2：单文件分支期望种子里只有「本集」这一个视频。传 need_files=1 让
+    # _pick_file 在遇到多视频（其实是整季包却走了单文件分支）时显式失败。
+    picked = _pick_file(files, need_files=1)
     path = _host_path(picked["path"], root, _job_dir_of(cfg))
     size = int(picked.get("length") or 0) or (os.path.getsize(path) if os.path.exists(path) else 0)
     emit({"stage": "renaming", "file": os.path.basename(path)})

@@ -304,13 +304,31 @@ def add_from_share(url, pwd="", subdir="", name="", rename=False, season=0, titl
                     leaf = "%s E%02d%s" % (title, ep, ext)
                 parts = parts[:-1] + [leaf] if parts else [leaf]
         save_path = os.path.join(base, *[_safe_rel(x) for x in parts]) if parts else os.path.join(base, _safe_rel(leaf))
-        # 已存在同名完整文件则跳过
+        # 已存在同名文件：只有大小一致才算「已完成」，否则视为半成品/旧版本重下。
+        # D3-P2：旧实现只要 os.path.isfile 就跳过，同名但大小不同（不同画质/上次中断留下的
+        # 残缺文件）会永久占位，任务永远不入库而队列显示 skipped。
         if os.path.isfile(save_path):
-            skipped += 1
-            continue
-        # 已在队列中（同 share+fid 且未失败）则跳过
+            try:
+                _local_sz = os.path.getsize(save_path)
+            except Exception:
+                _local_sz = -1
+            _want_sz = int(f.get("size") or 0)
+            if not _want_sz or _local_sz == _want_sz:
+                skipped += 1
+                continue
+            try:
+                os.remove(save_path)
+            except Exception as e:
+                try:
+                    log.warn("downloader.stale_remove", e, save_path)
+                except Exception:
+                    pass
+                skipped += 1
+                continue
+        # 已在队列中则跳过（含 error：失败过的同一文件不能重复插入，
+        # 否则每轮补集都会多一条 error 记录，队列与统计一起膨胀）。
         dup = _q("SELECT id FROM download_task WHERE share_id=? AND fid=? AND status IN "
-                 "('queued','downloading','paused','done')", (sid, f.get("fid") or ""))
+                 "('queued','downloading','paused','done','error')", (sid, f.get("fid") or ""))
         if dup:
             skipped += 1
             continue
@@ -434,7 +452,17 @@ def check_123(url, pwd="", names=None):
         vids = [n for n in vids if (n.get("name") or "") in _ns]
     if not vids:
         return {"ok": False, "error": "没有可检测的视频文件"}
+    # D3-P2：旧实现静默截断到 300 条，调用方会以为「只有这些文件」→ 超出的集永远不预检、
+    # 也永远不进入秒传路径。现在把截断事实透出，让上层显式告警而不是假装完整。
+    _all_n = len(vids)
     vids = vids[:300]
+    truncated = _all_n > len(vids)
+    if truncated:
+        try:
+            print("[downloader] check_123 预检截断：共 %d 个视频，只检测前 %d 个"
+                  % (_all_n, len(vids)), flush=True)
+        except Exception:
+            pass
     try:
         links = quark.get_file_links(sid, st, vids)
     except Exception as e:
@@ -485,7 +513,8 @@ def check_123(url, pwd="", names=None):
     except Exception:
         pass
     return {"ok": True, "total": len(out), "reuse": reuse_n,
-            "need_download": len(out) - reuse_n, "files": out, "probe_folder": ""}
+            "need_download": len(out) - reuse_n, "files": out, "probe_folder": "",
+            "truncated": truncated, "skipped_files": (_all_n - len(vids)) if truncated else 0}
 
 
 def list_tasks(limit=300):
@@ -599,8 +628,9 @@ def _loop():
         if _wd_tick % 60 == 1:
             try:
                 _reap_stalled_downloads()
-            except Exception:
-                pass
+            except Exception as e:
+                # D1-P2：watchdog 自身失败必须留痕，否则「任务永久 downloading」将无从排查。
+                log.err("downloader.watchdog", e)
         time.sleep(1.0)
 
 
@@ -811,7 +841,11 @@ def _download_file(tid, url, path, total):
             sess = _get_session()
             with sess.get(url, headers=headers, stream=True, timeout=(20, 60)) as resp:
                 if resp.status_code == 416:
-                    return
+                    # D3-P2：416 只说明「这个 Range 起点越界」，不代表分片已完整。
+                    # 旧实现直接 return，让该分片静默记为 0 字节完成 → 最终 tot != total
+                    # 报 size-mismatch，或（当 total 未知时）把残缺文件当成功入库。
+                    # 现在把该分片判为失败并终止整次下载，交给上层重试。
+                    raise IOError("HTTP 416 Range 越界（start=%d）" % start)
                 if resp.status_code not in (200, 206):
                     raise IOError("HTTP %s" % resp.status_code)
                 if resp.status_code == 200 and conn > 1:

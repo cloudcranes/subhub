@@ -129,3 +129,67 @@ def test_grpc_web_no_fallback_when_token_explicit(monkeypatch):
     r = cd2.grpc_web("GetSystemInfo", token="caller-token")
     assert r["status"] == "16"
     assert calls == ["Bearer caller-token"]
+
+
+# ---------------- downloader：截断/同名/去重/416 ----------------
+
+def test_check_123_marks_truncation(monkeypatch):
+    from services import downloader
+    tree = [{"name": "E%03d.mkv" % i, "size": 10, "fid": "f%d" % i, "rel": "E%03d.mkv" % i}
+            for i in range(305)]
+    monkeypatch.setattr(downloader.quark, "parse_share",
+                        lambda u, p="": {"shareId": "sid", "pwd": ""})
+    monkeypatch.setattr(downloader.quark, "preview_share",
+                        lambda sid, pwd="": {"success": True, "stoken": "st", "tree": tree})
+    monkeypatch.setattr(downloader.quark, "get_file_links",
+                        lambda sid, st, vids: {str(v["fid"]): {"md5": "", "size": 10} for v in vids})
+    from integrations import pan123 as _p123
+    monkeypatch.setattr(_p123, "ensure_folder", lambda *a, **kw: 1)
+    monkeypatch.setattr(_p123, "upload_request",
+                        lambda *a, **kw: {"Reuse": False, "Info": {"FileId": "0"}})
+    monkeypatch.setattr(downloader, "_trash_probe_folder", lambda *a, **kw: True)
+    r = downloader.check_123("https://pan.quark.cn/s/x")
+    assert r["ok"] is True
+    assert r["total"] == 300
+    assert r["truncated"] is True
+    assert r["skipped_files"] == 5
+
+
+def test_add_from_share_redownloads_when_size_differs(monkeypatch, tmp_path):
+    from services import downloader
+    f = tmp_path / "E01.mkv"
+    f.write_bytes(b"x" * 5)
+    monkeypatch.setattr(downloader, "root_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(downloader.quark, "parse_share",
+                        lambda u, p="": {"shareId": "sid", "pwd": ""})
+    monkeypatch.setattr(downloader.quark, "preview_share", lambda sid, pwd="": {
+        "success": True, "stoken": "st",
+        "tree": [{"name": "E01.mkv", "size": 99, "fid": "f1", "rel": "E01.mkv", "isDir": False}]})
+    inserted = []
+    monkeypatch.setattr(downloader, "_q", lambda sql, args=(): [])
+    monkeypatch.setattr(downloader, "_exec", lambda sql, args=(): inserted.append(args) or 1)
+    r = downloader.add_from_share("https://pan.quark.cn/s/x")
+    assert r["added"] == 1
+    assert len(inserted) == 1
+
+
+def test_add_from_share_dedup_includes_error(monkeypatch, tmp_path):
+    from services import downloader
+    monkeypatch.setattr(downloader, "root_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(downloader.quark, "parse_share",
+                        lambda u, p="": {"shareId": "sid", "pwd": ""})
+    monkeypatch.setattr(downloader.quark, "preview_share", lambda sid, pwd="": {
+        "success": True, "stoken": "st",
+        "tree": [{"name": "E01.mkv", "size": 99, "fid": "f1", "rel": "E01.mkv", "isDir": False}]})
+    seen = {}
+
+    def fake_q(sql, args=()):
+        seen["sql"] = sql
+        return [{"id": 1}]
+
+    monkeypatch.setattr(downloader, "_q", fake_q)
+    monkeypatch.setattr(downloader, "_exec", lambda sql, args=(): 1)
+    r = downloader.add_from_share("https://pan.quark.cn/s/x")
+    assert r["added"] == 0
+    assert r["skipped"] == 1
+    assert "'error'" in seen["sql"]
