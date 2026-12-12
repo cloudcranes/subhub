@@ -3,7 +3,7 @@
 仅保留：HTTP handler(H)、__main__、unix socket 服务器、SUBHUB_PREFIX 前缀剥离；
 _dispatch 只按顺序调用各 api 组的 handle()。
 """
-import ipaddress, json, os, re, secrets, sys, threading, time, urllib.parse, uuid
+import hmac, ipaddress, json, os, re, secrets, sys, threading, time, urllib.parse, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import socketserver
 
@@ -163,6 +163,23 @@ def _auth_required():
     return str(config.g("SUBHUB_REQUIRE_AUTH", "1")).strip().lower() in ("1", "true", "yes", "on")
 
 
+def _unix_requires_token():
+    """B4-P0-1：unix 网关路径是否也要求访问令牌（SUBHUB_UNIX_REQUIRE_TOKEN，默认 1=要求）。
+
+    trim_http_cgi 网关无法证明真实来源：任何已登录 fnOS 的账号（含非管理员）都能经
+    APPDEST/app.sock 进来，因此默认不再把 unix 连接当「本机可信」——原先
+    `_is_local_addr` 对空/str 地址一律放行，使 SUBHUB_REQUIRE_AUTH=1 对网关路径完全失效
+    （无需令牌即可 POST /api/settings、/api/reap/preview、读全部订阅与任务）。
+
+    设为 0 可恢复旧行为（仅在确认网关只对管理员开放时使用）。
+    """
+    try:
+        return str(config.g("SUBHUB_UNIX_REQUIRE_TOKEN", "1") or "1").strip().lower() \
+            not in ("0", "false", "no", "off")
+    except Exception:
+        return True
+
+
 def _cookie_path():
     """Cookie 作用域：只覆盖 SubHub 自己的路径，避免同源 fnOS 应用收到令牌。"""
     prefix = str(os.environ.get("SUBHUB_PREFIX", "/app/subhub") or "").strip()
@@ -194,15 +211,27 @@ def _auth_cookie_header(token, headers):
     return "; ".join(attrs)
 
 
-def _req_authed(client_address, headers, token, query_token="", allow_query=True):
-    """请求是否通过访问校验：本机回环/unix 恒放行；否则要求请求头/Cookie 令牌匹配。
+def _token_eq(provided, token):
+    """B4-P2-1：令牌比较走常量时间，避免逐字节比较带来的时序侧信道。"""
+    try:
+        return bool(provided) and hmac.compare_digest(str(provided).encode("utf-8"),
+                                                      str(token).encode("utf-8"))
+    except Exception:
+        return bool(provided) and str(provided) == str(token)
+
+
+def _req_authed(client_address, headers, token, query_token="", allow_query=True, unix=False):
+    """请求是否通过访问校验：本机回环恒放行；否则要求请求头/Cookie 令牌匹配。
 
     query_token 仅用于根页面首次登录兼容；API/管理接口必须传 allow_query=False，
     避免令牌进入浏览器历史、反代日志和 Referer。
+
+    B4-P0-1：unix=True（网关转发路径且 SUBHUB_UNIX_REQUIRE_TOKEN 未关）时不再走
+    「本机恒放行」捷径，必须出示有效令牌——网关无法证明真实来源是本机。
     """
     if not _auth_required():
         return True
-    if _is_local_addr(client_address):
+    if not unix and _is_local_addr(client_address):
         return True
     token = str(token or "").strip()
     if not token:
@@ -222,7 +251,7 @@ def _req_authed(client_address, headers, token, query_token="", allow_query=True
             provided = _cookie_token(headers)
     except Exception:
         provided = ""
-    return bool(provided) and provided == token
+    return _token_eq(provided, token)
 
 
 # ── A-01 管理面访问控制 ────────────────────────────────────────────────────────
@@ -379,7 +408,9 @@ def handler_mgmt_denied(h):
     except Exception:
         tok = ""
     try:
-        return not _mgmt_allowed(ca, headers, tok, "")
+        # B4-P0-1：unix 网关路径同样要求令牌（网关无法证明真实来源是本机）
+        return not _mgmt_allowed(ca, headers, tok, "",
+                                 unix=bool(_is_unix_conn(h)) and _unix_requires_token())
     except Exception:
         # D4-P2：鉴权判定异常时 fail-closed（视为应拒绝），避免异常绕过管理面。
         return True
@@ -425,15 +456,16 @@ def _is_mgmt_path(path):
     return False
 
 
-def _mgmt_allowed(client_address, headers, token, query_token="", allow_query=True):
+def _mgmt_allowed(client_address, headers, token, query_token="", allow_query=True, unix=False):
     if _auth_required():
-        return _req_authed(client_address, headers, token, query_token, allow_query=allow_query)
-    if _is_local_effective(client_address, headers):
+        return _req_authed(client_address, headers, token, query_token,
+                           allow_query=allow_query, unix=unix)
+    if not unix and _is_local_effective(client_address, headers):
         return True
     tok = str(token or "").strip()
     if tok:
         provided = _provided_token(headers, query_token, allow_query=allow_query)
-        return bool(provided) and provided == tok
+        return _token_eq(provided, tok)
     return False
 
 
@@ -620,19 +652,24 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 _qtok = ""
             _need = _auth_required()
+            # B4-P0-1：unix 网关路径默认不再当「本机可信」，必须出示有效令牌
+            # （SUBHUB_UNIX_REQUIRE_TOKEN=0 可恢复旧行为）。
+            _unix = bool(_is_unix_conn(self)) and _unix_requires_token()
             # A-01/D-01：非回环来源的写请求一律要求有效访问令牌（即便 SUBHUB_REQUIRE_AUTH 默认关闭）。
-            # 回环/unix 直连不受影响；绑定 0.0.0.0 时局域网写操作必须带 X-SubHub-Token/Bearer。
+            # 回环直连不受影响；绑定 0.0.0.0 时局域网写操作必须带 X-SubHub-Token/Bearer。
             if method in ("POST", "PUT", "DELETE") and path not in ("/__auth",) and not _is_readonly_post(path):
-                if not _is_local_effective(_ca, self.headers) and not _is_trusted_lan_write(_ca, self.headers, path):
+                _local_ok = (not _unix) and _is_local_effective(_ca, self.headers)
+                if not _local_ok and not _is_trusted_lan_write(_ca, self.headers, path):
                     _prov = _provided_token(self.headers, _qtok, allow_query=False)
-                    if not (_tok and _prov and _prov == _tok):
+                    if not (_tok and _token_eq(_prov, _tok)):
                         return self._json(401, {"ok": False, "error": "unauthorized", "reqid": reqid})
             # A-01：管理/敏感接口对公网来源默认拒绝（私有/本机或正确令牌才放行）。
-            if _is_mgmt_path(path) and not _mgmt_allowed(_ca, self.headers, _tok, _qtok, allow_query=False):
+            if _is_mgmt_path(path) and not _mgmt_allowed(_ca, self.headers, _tok, _qtok,
+                                                         allow_query=False, unix=_unix):
                 return self._json(403, {"ok": False, "error": "forbidden", "reqid": reqid})
-            # 默认要求鉴权；写请求 + 全部 /api/* 读请求需要访问令牌（本机回环 / unix 免鉴权）。
+            # 默认要求鉴权；写请求 + 全部 /api/* 读请求需要访问令牌（本机回环免鉴权）。
             if _need and method in ("POST", "PUT", "DELETE") and path not in ("/__auth",):
-                if not _req_authed(_ca, self.headers, _tok, _qtok, allow_query=False):
+                if not _req_authed(_ca, self.headers, _tok, _qtok, allow_query=False, unix=_unix):
                     return self._json(401, {"ok": False, "error": "unauthorized", "reqid": reqid})
             # 请求体读取移入 try：畸形 Content-Length/超限由 _BodyError 统一转成 4xx。
             body = self._body() if method != "GET" else {}
@@ -656,7 +693,7 @@ class H(BaseHTTPRequestHandler):
                         provided = str(self.headers.get("X-SubHub-Token") or "").strip()
                 except Exception:
                     provided = ""
-                if _tok and provided == _tok:
+                if _tok and _token_eq(provided, _tok):
                     _auth_fail_clear(_aip)
                     self.send_response(303)
                     self.send_header("Set-Cookie", _auth_cookie_header(_tok, self.headers))
@@ -675,11 +712,11 @@ class H(BaseHTTPRequestHandler):
                     return self._json(403, {"ok": False, "error": "local only", "reqid": reqid})
                 return self._json(200, {"ok": True, "token": _tok})
             if method == "GET" and path in ("/", "/index.html"):
-                if _need and not _req_authed(_ca, self.headers, _tok, _qtok, allow_query=True):
+                if _need and not _req_authed(_ca, self.headers, _tok, _qtok, allow_query=True, unix=_unix):
                     html, ctype = _login_page()
                     return self._html(200, html)
                 # 首次用 ?token= 访问：校验通过后下发 Cookie 并重定向到无 token 的地址
-                if (not _is_local_addr(_ca)) and _qtok and _tok and _qtok == _tok:
+                if ((not _is_local_addr(_ca)) or _unix) and _qtok and _tok and _token_eq(_qtok, _tok):
                     loc = p.path or "/"
                     self.send_response(303)
                     self.send_header("Set-Cookie", _auth_cookie_header(_tok, self.headers))
@@ -691,7 +728,8 @@ class H(BaseHTTPRequestHandler):
                 return self._file("index.html", "text/html")
             if method == "GET" and path.startswith("/static/"):
                 return self._file(path[len("/static/"):], None)
-            if _need and path.startswith("/api/") and not _req_authed(_ca, self.headers, _tok, _qtok, allow_query=False):
+            if _need and path.startswith("/api/") and not _req_authed(_ca, self.headers, _tok, _qtok,
+                                                                     allow_query=False, unix=_unix):
                 return self._json(401, {"ok": False, "error": "unauthorized", "reqid": reqid})
             for grp in _API_GROUPS:
                 if grp.handle(self, path, method, q, body):

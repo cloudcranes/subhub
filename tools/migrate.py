@@ -1431,11 +1431,26 @@ echo "=== deploy done %(ts)s ==="
     return 0
 
 
+# B4-P0-2 纵深防御：cd2: root 通道的 op 分级（API 侧 api/reap.py::_cd2_payload_allowed
+# 已只放行只读 op，但 migrate.py 也可能被 cron / 运维脚本直接以 root 调用，不能只靠单层）。
+#   · _CD2_DISABLED_OPS：未在 cmd_cd2 docstring 声明的三个 op —— exportcfg（tar CD2 配置含
+#     api_tokens.json 到调用方指定的 out + chmod 0644）、dbexport（整库 con.backup() 到任意
+#     out + chmod 0644）、lsconfig（枚举 CD2 配置目录）—— 一律永久禁用；
+#   · _CD2_WRITE_OPS：对云盘有破坏/搬运效果的 op，必须显式 --apply。
+_CD2_READONLY_OPS = ("mounts", "cloudapis", "list", "space", "tasks", "detail", "url")
+_CD2_WRITE_OPS = ("share", "copy", "rename", "delete", "move")
+_CD2_DISABLED_OPS = ("exportcfg", "lsconfig", "dbexport")
+
+
 def cmd_cd2(args):
     """root CD2 执行通道：reap --root cd2:<json>
 
     json: {"op": "mounts|cloudapis|list|space|share|copy|tasks|detail|url|rename|delete|move", ...}
     以 app 的 .env 载入 CD2 凭据（core.config 导入时同步 os.environ）。
+
+    B4-P0-2：exportcfg / lsconfig / dbexport 三个凭据导出/配置枚举 op 已永久禁用；
+    share / copy / rename / delete / move 属写类 op，必须显式带 --apply（reap 通道里
+    只有 /api/reap/apply 才带 --apply，preview 不会）。
     """
     payload = (args.root or "")[4:]
     try:
@@ -1446,7 +1461,13 @@ def cmd_cd2(args):
     if not isinstance(op, dict):
         print("BAD_OP")
         return 2
-    name = op.get("op") or ""
+    name = str(op.get("op") or "").strip().lower()
+    if name in _CD2_DISABLED_OPS:
+        print("DISABLED_OP %s（该 op 会导出 CD2 凭据/配置，已永久禁用）" % name)
+        return 2
+    if name in _CD2_WRITE_OPS and not bool(getattr(args, "apply", False)):
+        print("NEED_APPLY %s（写类 op 必须显式 --apply）" % name)
+        return 2
     try:
         from core import config  # 导入即把 .env 同步进 os.environ
         config.reload()
@@ -1457,42 +1478,7 @@ def cmd_cd2(args):
         return 3
 
     try:
-        if name == "exportcfg":
-            import tarfile, os
-            root = "/vol1/@appshare/CloudDrive/Waytech"
-            names = ["cloudapidata.json", "cloudapidata_local.json", "clouddriveconf.json",
-                     "systemsettings.json", "api_tokens.json", "config.toml",
-                     "machineid.txt", "device_token.txt"]
-            dst = op.get("out") or "/tmp/cd2_config.tar.gz"
-            with tarfile.open(dst, "w:gz") as tf:
-                for fn in names:
-                    fp = os.path.join(root, fn)
-                    if os.path.exists(fp):
-                        tf.add(fp, arcname=fn)
-            try: os.chmod(dst, 0o644)
-            except Exception: pass
-            out = {"dst": dst, "bytes": os.path.getsize(dst)}
-        elif name == "lsconfig":
-            import os
-            root = "/vol1/@appshare/CloudDrive/Waytech"
-            rows = []
-            for ent in os.scandir(root):
-                try: sz = ent.stat().st_size if ent.is_file() else 0
-                except Exception: sz = -1
-                rows.append({"name": ent.name, "dir": ent.is_dir(), "s": sz})
-            out = {"root": root, "entries": rows}
-        elif name == "dbexport":
-            import sqlite3, os
-            src = "/vol1/@appshare/CloudDrive/Waytech/clouddrive_data.sqlite"
-            dst = op.get("out") or "/tmp/cd2_export.sqlite"
-            con = sqlite3.connect("file:%s?mode=ro" % src, uri=True)
-            bck = sqlite3.connect(dst)
-            con.backup(bck)
-            bck.close(); con.close()
-            try: os.chmod(dst, 0o644)
-            except Exception: pass
-            out = {"src": src, "dst": dst, "bytes": os.path.getsize(dst)}
-        elif name == "mounts":
+        if name == "mounts":
             out = cd2.get_mount_points()
         elif name == "cloudapis":
             out = cd2.get_cloud_apis()
@@ -1651,6 +1637,31 @@ def cmd_dbscan(args):
     return 0
 
 
+def _safe_copy_file(sp, tp):
+    """B4-P0-3：拒绝跟随 symlink 写出，并固定目标权限 0644。
+
+    旧实现用 shutil.copy2 + os.chmod(tgt, 0o666)：目标路径若是攻击者预先放好的 symlink
+    （/tmp 在 allow_roots 内，任何本机用户都能在 /tmp 造符号链接），root 会把内容写进
+    链接指向的任意文件（/etc/passwd、~/.ssh/authorized_keys …），且 0666 让任何用户可改。
+    这里：源/目标是 symlink 一律拒绝；写出用 O_NOFOLLOW|O_CREAT|O_TRUNC；权限固定 0644。
+    """
+    if os.path.islink(tp):
+        raise OSError("目标为符号链接，拒绝写入：%s" % tp)
+    if os.path.islink(sp):
+        raise OSError("源为符号链接，拒绝读取：%s" % sp)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    with open(sp, "rb") as fsrc:
+        fd = os.open(tp, flags, 0o644)
+        with os.fdopen(fd, "wb") as fdst:
+            shutil.copyfileobj(fsrc, fdst)
+    try:
+        st = os.stat(sp)
+        os.utime(tp, (st.st_atime, st.st_mtime))
+    except Exception:
+        pass
+    os.chmod(tp, 0o644)
+
+
 def cmd_spool_copy(args):
     """root 侧文件搬运：reap --root deploy:spool:<src>:<dst>
 
@@ -1678,7 +1689,7 @@ def cmd_spool_copy(args):
     src, dst = _real_src, _real_dst
     os.makedirs(dst, exist_ok=True)
     try:
-        os.chmod(dst, 0o777)
+        os.chmod(dst, 0o755)   # B4-P0-3：目录不再 0777（world-writable）
     except Exception:
         pass
     moved = []
@@ -1687,8 +1698,7 @@ def cmd_spool_copy(args):
     if os.path.isfile(src):
         try:
             tgt = os.path.join(dst, os.path.basename(src))
-            shutil.copy2(src, tgt)
-            os.chmod(tgt, 0o666)
+            _safe_copy_file(src, tgt)   # B4-P0-3：O_NOFOLLOW + 0644
             moved.append({"file": os.path.basename(tgt), "size": os.path.getsize(tgt)})
         except Exception as e:
             fails.append({"src": src, "error": str(e)})
@@ -1698,7 +1708,7 @@ def cmd_spool_copy(args):
             out_dir = dst if rel == "." else os.path.join(dst, rel)
             os.makedirs(out_dir, exist_ok=True)
             try:
-                os.chmod(out_dir, 0o777)
+                os.chmod(out_dir, 0o755)   # B4-P0-3
             except Exception:
                 pass
             for fn in files:
@@ -1715,8 +1725,7 @@ def cmd_spool_copy(args):
                             continue
                     except Exception:
                         pass
-                    shutil.copy2(sp, tp)
-                    os.chmod(tp, 0o666)
+                    _safe_copy_file(sp, tp)   # B4-P0-3：O_NOFOLLOW + 0644
                     moved.append({"file": os.path.relpath(tp, dst), "size": os.path.getsize(tp)})
                 except Exception as e:
                     fails.append({"src": sp, "error": str(e)})
@@ -1773,19 +1782,32 @@ def cmd_pathfix(args):
         return 1
     dirs = files = 0
     fails = []
+    skipped = []
     for base, dnames, fnames in os.walk(path):
+        # B4-P2-9：os.chmod 会跟随 symlink —— STRM 树里若存在指向 /etc/passwd 之类的符号
+        # 链接，root 会把链接目标 chmod 0644（世界可读 = 信息泄露原语）。逐项 islink 跳过。
+        if os.path.islink(base):
+            skipped.append(os.path.relpath(base, path))
+            dnames[:] = []
+            continue
+        dnames[:] = [d for d in dnames if not os.path.islink(os.path.join(base, d))]
         try:
             os.chmod(base, 0o755)
             dirs += 1
         except Exception as e:
             fails.append([base, str(e)])
         for f in fnames:
+            fp = os.path.join(base, f)
+            if os.path.islink(fp):
+                skipped.append(os.path.relpath(fp, path))
+                continue
             try:
-                os.chmod(os.path.join(base, f), 0o644)
+                os.chmod(fp, 0o644)
                 files += 1
             except Exception as e:
                 fails.append([f, str(e)])
-    print(json.dumps({"path": path, "dirs": dirs, "files": files, "fails": fails[:10]}, ensure_ascii=False))
+    print(json.dumps({"path": path, "dirs": dirs, "files": files,
+                      "skipped_symlinks": skipped[:20], "fails": fails[:10]}, ensure_ascii=False))
     return 0
 
 

@@ -6,6 +6,7 @@ import threading
 import time
 
 from core import config, db, log
+from core.errtext import safe_err
 from services.reap import _run_migrate
 
 
@@ -46,7 +47,7 @@ def _spawn_reap_job(jid, argv, timeout, fail_title, kind, target):
         try:
             r = _run_migrate(argv, timeout=timeout)
         except Exception as e:
-            r = {"ok": False, "error": str(e), "out": ""}
+            r = {"ok": False, "error": safe_err(e), "out": ""}
         ok = bool(r.get("ok"))
         nlines = _store_result(jid, ok, r.get("out"), r.get("error"))
         # 先补失败通知，再落定 job 状态，确保观察到 status=fail 时通知已存在（避免竞态）
@@ -190,8 +191,56 @@ def _deploy_path_allowed(body):
     return True, ""
 
 
+# B4-P0-2：cd2: 通道此前只做前缀匹配、payload 零校验，而 tools/migrate.py 的 cmd_cd2
+# 以 root 身份执行并实现了三个未在 docstring 声明的 op：
+#   exportcfg（tar CD2 配置，含 api_tokens.json；out 无校验 + chmod 0644）
+#   dbexport （整库 con.backup() 到任意 out + chmod 0644）
+#   lsconfig （列 CD2 配置目录）
+# 另有 url（返回任意云盘文件下载直链）、delete/move/rename/copy/share（任意破坏/搬运）。
+# 一条 POST /api/reap/preview {"root":"cd2:{\"op\":\"exportcfg\",\"out\":\"/tmp/x.tgz\"}"}
+# （preview 不需要 confirm）即 root 任意文件写 + 全量网盘凭据导出。
+# 这里只放行「只读、无本地文件写」的 op 白名单，并拒绝 out/dst 等写参数。
+_CD2_READONLY_OPS = frozenset({"mounts", "cloudapis", "tasks", "detail", "space", "list", "url"})
+_CD2_FORBIDDEN_KEYS = frozenset({"out", "dst", "target", "to", "dest", "outdir", "out_dir"})
+
+
+def _cd2_payload_allowed(body):
+    """B4-P0-2：校验 `cd2:` 通道的 JSON payload（body 为 --root 的字符串值）。返回 (ok, error)。"""
+    raw = str(body or "").strip()
+    payload = raw[4:] if raw[:4].lower() == "cd2:" else raw
+    if not payload.strip():
+        return False, "cd2 缺少 JSON payload"
+    try:
+        op = json.loads(payload)
+    except Exception:
+        return False, "cd2 payload 不是合法 JSON"
+    if not isinstance(op, dict):
+        return False, "cd2 payload 必须是 JSON 对象"
+    name = str(op.get("op") or "").strip().lower()
+    if name not in _CD2_READONLY_OPS:
+        return False, "cd2 op 不在只读白名单：%s" % (name[:40] or "(空)")
+    bad = sorted(str(k) for k in op if str(k).strip().lower() in _CD2_FORBIDDEN_KEYS)
+    if bad:
+        return False, "cd2 只读 op 不接受参数：%s" % ",".join(bad)[:40]
+    # 路径/ID 类参数不得含 NUL 或 ..（list/url/space/detail 的 path 是云盘虚拟路径，仍拒绝穿越段）
+    for k in ("path", "id", "task_id", "name", "paths"):
+        v = op.get(k)
+        if v is None:
+            continue
+        for s in (v if isinstance(v, (list, tuple)) else [v]):
+            st = str(s)
+            if "\x00" in st or ".." in st.replace("\\", "/").split("/"):
+                return False, "cd2 参数 %s 含非法段" % k
+    return True, ""
+
+
 def _root_allowed(root):
-    """A-01：reap --root 通道白名单。
+    """A-01：reap --root 通道白名单（布尔包装，保留旧调用点语义）。"""
+    return _root_check(root)[0]
+
+
+def _root_check(root):
+    """A-01/B4-P0-2：reap --root 通道白名单，返回 (ok, error)。
 
     仅放行显式白名单前缀（deploy: / cd2: / strm-orphans:），其余前缀（xl:/dbscan:/strm*/py: 等）
     一律拒绝。strm-orphans: 用于把「云端已不存在的分类目录」整棵隔离到 STRM/_orphans/，
@@ -201,7 +250,7 @@ def _root_allowed(root):
     """
     r = str(root or "").strip()
     if not r:
-        return True
+        return True, ""
     low = r.lower()
     if low.startswith("py:"):
         v = ""
@@ -209,11 +258,18 @@ def _root_allowed(root):
             v = str(config.g("SUBHUB_ALLOW_PY", "") or os.environ.get("SUBHUB_ALLOW_PY", "") or "").strip().lower()
         except Exception:
             v = str(os.environ.get("SUBHUB_ALLOW_PY", "") or "").strip().lower()
-        return v in ("1", "true", "yes", "on")
+        if v in ("1", "true", "yes", "on"):
+            return True, ""
+        return False, "py 通道默认禁用（需 SUBHUB_ALLOW_PY=1）"
     if low.startswith("deploy:"):
         # R3-P0-3/A2/A4：deploy: 通道必须通过子命令 + 路径双重白名单
-        return _deploy_path_allowed(r)[0]
-    return low.startswith(_ALLOWED_ROOT_PREFIXES)
+        return _deploy_path_allowed(r)
+    if low.startswith("cd2:"):
+        # B4-P0-2：cd2: 通道必须通过只读 op 白名单 + 参数消毒
+        return _cd2_payload_allowed(r)
+    if low.startswith("strm-orphans:"):
+        return True, ""
+    return False, "root 通道不在白名单（仅 deploy: / cd2: / strm-orphans:）"
 
 
 def _num_ok(v, lo, hi):
@@ -288,9 +344,11 @@ def handle(h, path, method, q, body):
         if not _ok:
             h._json(200, {"ok": False, "error": _err})
             return True
-        if b.get("root") is not None and not _root_allowed(b.get("root")):
-            h._json(200, {"ok": False, "error": "py channel disabled"})
-            return True
+        if b.get("root") is not None:
+            _rok, _rerr = _root_check(b.get("root"))
+            if not _rok:
+                h._json(200, {"ok": False, "error": _rerr or "root 通道不可用"})
+                return True
         a = ["reap"]
         if b.get("root"): a += ["--root", str(b["root"])]
         if b.get("min_age_days") is not None: a += ["--min-age-days", str(b["min_age_days"])]
@@ -316,9 +374,11 @@ def handle(h, path, method, q, body):
         if not _ok:
             h._json(200, {"ok": False, "error": _err})
             return True
-        if b.get("root") is not None and not _root_allowed(b.get("root")):
-            h._json(200, {"ok": False, "error": "py channel disabled"})
-            return True
+        if b.get("root") is not None:
+            _rok, _rerr = _root_check(b.get("root"))
+            if not _rok:
+                h._json(200, {"ok": False, "error": _rerr or "root 通道不可用"})
+                return True
         a = ["reap", "--apply"]
         if b.get("root"): a += ["--root", str(b["root"])]
         if b.get("min_age_days") is not None: a += ["--min-age-days", str(b["min_age_days"])]

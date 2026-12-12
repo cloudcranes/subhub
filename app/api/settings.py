@@ -7,6 +7,7 @@ import tempfile
 import threading
 
 from core import config, db, log
+from core.errtext import safe_err
 
 # .env 读改写串行化 + 原子替换：避免并发保存互相覆盖、避免中断留下半截配置。
 # .env 内含全部网盘 Cookie/Token，写坏会导致整个系统不可用且不可自愈。
@@ -85,6 +86,31 @@ def _is_local(h):
 
 def _on(v, default="1"):
     return str(v if v not in (None, "") else default).strip().lower() not in ("0", "false", "no", "off")
+
+
+def _is_loopback_tcp(h):
+    """B4-P0-4：仅回环 TCP 直连视为本机（unix 网关路径一律不算）。
+
+    用于「决定 root 通道执行目标与路径白名单根」的键（STRM_ROOT / MIGRATE_PY 等）：
+    网关无法证明真实来源，任何已登录 fnOS 账号都能经 app.sock 进来，所以不能凭
+    unix 连接获得改写这些键的权限。不采信 X-Forwarded-For（可信代理声明的是转发链，
+    不代表终端就是本机）。
+    """
+    ca = getattr(h, "client_address", None)
+    if not ca or isinstance(ca, str):
+        return False
+    try:
+        host = str(ca[0] or "").strip()
+    except Exception:
+        return False
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return bool(ipaddress.ip_address(host).is_loopback)
+    except Exception:
+        return False
 
 
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -177,6 +203,19 @@ _ENV_RANGES = {
 # P1-7：导入期固化（core/state.py 里当模块级常量读取）的 ENV 键，改动后必须重启才能生效；
 # SUBHUB_AUTO 例外——它可通过 AUTO_STATE 热同步，故不列入。
 _RESTART_REQUIRED_KEYS = frozenset({"PORT", "SUBHUB_BIND", "MIGRATE_PY", "CD2_TOKEN", "STRM_ROOT"})
+
+# B4-P0-4：这些键决定 root 通道的执行目标与路径白名单根。
+#   STRM_ROOT 同时是 api/reap.py spool_roots 与 tools/migrate.py allow_roots 的来源；
+#   MIGRATE_PY 决定 services/reap.py 以 root 身份执行哪个 python 文件（= 任意 root 代码执行）；
+#   PORT / SUBHUB_BIND 决定监听面。
+# 它们一旦可被远程改写，R3-P0-3 的「API 侧 _deploy_path_allowed + migrate 侧
+# _guard_deploy_path」双层白名单即被击穿（STRM_ROOT=/etc → deploy:spool:<src>:/etc/x 两层都放行）。
+# 注意 /etc 本身是合法绝对路径，只加 _ENV_ABS_PATHS 挡不住，必须限制「谁能改」。
+# 因此：值有变化时只允许回环 TCP 直连修改（unix 网关不算本机）；值未变化则放行，
+# 以免设置页整表回写时把其它字段的保存一起拒掉。
+_LOCAL_ONLY_KEYS = frozenset({"STRM_ROOT", "MIGRATE_PY", "PORT", "SUBHUB_BIND"})
+# 路径形态校验走 _ENV_CHECKS（STRM_ROOT / MIGRATE_PY = _chk_abs_path_opt，见下方登记）；
+# 「谁能改」走 _LOCAL_ONLY_KEYS，两者是正交的两道门。
 
 
 def _num_ok(v, lo, hi):
@@ -335,6 +374,10 @@ _ENV_CHECKS["QBT_VPS_SSH_KEY"] = _chk_abs_path_opt
 _ENV_CHECKS["JIAOFU_COOKIE_FILE"] = _chk_abs_path_opt
 # v2.29.0：PanSou 排除源列表
 _ENV_CHECKS["PANSOU_EXCLUDE_SOURCES"] = _chk_source_list
+# B4-P0-4：路径语义校验（允许留空 = 用默认值；非空必须绝对路径、无 ..、无空白控制字符）。
+# 「谁能改」由 _LOCAL_ONLY_KEYS 在 POST 循环里另行收紧。
+_ENV_CHECKS["STRM_ROOT"] = _chk_abs_path_opt
+_ENV_CHECKS["MIGRATE_PY"] = _chk_abs_path_opt
 
 
 def _env_check_error(key, sv):
@@ -376,7 +419,12 @@ def handle(h, path, method, q, body):
         tok = accesstoken.get_token()
         masked = ("*" * max(0, len(tok) - 4) + tok[-4:]) if tok else ""
         _req = str(config.g("SUBHUB_REQUIRE_AUTH", "1")).strip().lower() in ("1", "true", "yes", "on")
-        h._json(200, {"ok": True, "token": tok, "masked": masked, "required": _req,
+        # B4-P1-1：可选 masked 模式 —— 只回掩码不回明文（本机低权限进程 curl 127.0.0.1
+        # 也拿不到可直接使用的令牌）。默认保持明文（设置页「复制令牌」依赖），不改变现有部署行为。
+        # 重置接口仍回明文：它要求提供当前令牌作二次确认，且不给新令牌用户将无法登录。
+        _masked_only = str(config.g("SUBHUB_TOKEN_DISCLOSURE", "") or "").strip().lower() == "masked"
+        h._json(200, {"ok": True, "token": "" if _masked_only else tok, "masked": masked,
+                      "masked_only": _masked_only, "required": _req,
                       "source": "env" if accesstoken.env_locked() else "file"})
         return True
     if path == "/api/settings/access_token/reset" and method == "POST":
@@ -495,6 +543,11 @@ def handle(h, path, method, q, body):
             if isinstance(v, (dict, list, tuple, set)):
                 h._json(200, {"ok": False, "error": "字段 %s 类型非法（仅支持标量）" % k}); return True
             sv = str(v)
+            # B4-P1-2：GET 侧对敏感键回 ***，非官方客户端「GET → 改几个字段 → POST 全量回写」
+            # 会把全部凭据（CD2_TOKEN / NOTIFY_FEISHU_WEBHOOK / *_SSH_KEY …）写成字面量 ***，
+            # 且成功写入不回滚。值等于 *** 一律视为「未修改」，直接跳过。
+            if sv.strip() == "***":
+                continue
             if len(sv) > 4096:
                 h._json(200, {"ok": False, "error": "字段 %s 过长" % k}); return True
             rng = _ENV_RANGES.get(str(k))
@@ -508,6 +561,15 @@ def handle(h, path, method, q, body):
             _err = _env_check_error(str(k), sv)
             if _err:
                 h._json(200, {"ok": False, "error": _err}); return True
+            # B4-P0-4：决定 root 通道执行目标/路径白名单根的键，值有变化时仅回环 TCP 可改
+            # （unix 网关不算本机；值未变化则放行，避免设置页整表回写被整体拒绝）。
+            if str(k) in _LOCAL_ONLY_KEYS:
+                _cur = str(config.g(str(k), "") or "").strip()
+                if sv.strip() != _cur and not _is_loopback_tcp(h):
+                    h._json(200, {"ok": False,
+                                  "error": "字段 %s 仅本机回环可修改（当前来源非本机；"
+                                           "如需调整请改 .env 后重启）" % k})
+                    return True
             changed[str(k)] = sv
         _prev_env = dict(config.ENV)
         _prev_os = {kk: os.environ.get(kk) for kk in changed}
@@ -547,7 +609,7 @@ def handle(h, path, method, q, body):
                             pass
             except Exception:
                 pass
-            h._json(200, {"ok": False, "error": "保存设置失败并已回滚：" + str(e)[:120]})
+            h._json(200, {"ok": False, "error": "保存设置失败并已回滚：" + safe_err(e, 120)})
             return True
         db.add_job("settings_save", envfile, "done", ",".join(changed.keys())[:200])
         # P1-7：SUBHUB_AUTO 改动需同步调度器实际读取的 AUTO_STATE["auto"]，否则接口报成功
@@ -615,7 +677,7 @@ def handle(h, path, method, q, body):
                             pass
             except Exception:
                 pass
-            h._json(200, {"ok": False, "error": "删除设置失败并已回滚：" + str(e)[:120]})
+            h._json(200, {"ok": False, "error": "删除设置失败并已回滚：" + safe_err(e, 120)})
             return True
         db.add_job("settings_delete", envfile, "done", ",".join(removed)[:200])
         h._json(200, {"ok": True, "removed": removed, "skipped": [k for k in req if str(k) in PROTECT]})
@@ -638,7 +700,7 @@ def handle(h, path, method, q, body):
                 return True
         except Exception as e:
             log.err("settings.restart", e, "version check")
-            h._json(200, {"ok": False, "error": "重启前置检查失败：" + str(e)[:120]})
+            h._json(200, {"ok": False, "error": "重启前置检查失败：" + safe_err(e, 120)})
             return True
         try:
             _log_dir = os.path.dirname(os.environ.get("SUBHUB_ENV") or os.path.join(HERE, ".env"))
@@ -662,7 +724,7 @@ def handle(h, path, method, q, body):
             return True
         except Exception as e:
             log.err("settings.restart", e, "spawn")
-            h._json(200, {"ok": False, "error": str(e)})
+            h._json(200, {"ok": False, "error": safe_err(e)})
             return True
     if path == "/api/cloudstatus" and method == "GET":
         if not _is_local(h):
@@ -729,7 +791,7 @@ def handle(h, path, method, q, body):
             config.reload()
         except Exception as e:
             log.err("settings.sub_cycle", e, "hours=%s" % hours)
-            h._json(200, {"ok": False, "error": "保存订阅周期失败：" + str(e)[:120]})
+            h._json(200, {"ok": False, "error": "保存订阅周期失败：" + safe_err(e, 120)})
             return True
         try:
             n = db.set_all_pan_interval(hours)
@@ -743,7 +805,7 @@ def handle(h, path, method, q, body):
                 config.reload()
             except Exception:
                 pass
-            h._json(200, {"ok": False, "error": "更新订阅周期失败并已回滚：" + str(e)[:120]})
+            h._json(200, {"ok": False, "error": "更新订阅周期失败并已回滚：" + safe_err(e, 120)})
             return True
         try:
             db.add_job("sub_cycle", "settings", "done", "订阅周期=%sh，更新 %d 个订阅" % (hours, n))
@@ -773,7 +835,7 @@ def handle(h, path, method, q, body):
             # A-17：写 .env 失败则不改状态、如实报错（不再假成功）
             log.err("settings.auto", e, "val=%s" % val)
             AUTO_STATE["auto"] = _prev_auto
-            h._json(200, {"ok": False, "error": "保存自动开关失败：" + str(e)[:120]})
+            h._json(200, {"ok": False, "error": "保存自动开关失败：" + safe_err(e, 120)})
             return True
         AUTO_STATE["auto"] = enabled
         db.add_job("auto_toggle", "auto", "done", "auto=%s" % val)

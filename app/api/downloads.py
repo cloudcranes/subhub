@@ -133,7 +133,7 @@ def _submit(kind, target, fn):
         try:
             code, payload = fn()
         except Exception as e:
-            code, payload = 500, {"ok": False, "error": str(e)}
+            code, payload = 500, {"ok": False, "error": safe_err(e)}
         if not jid:
             return
         if not isinstance(payload, dict):

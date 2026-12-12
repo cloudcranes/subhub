@@ -86,7 +86,17 @@ EXCLUDE_FILE_PATTERNS = [
     "pytest.ini",
     "run_tests.sh",
     ".pan123_device.json",
+    # B4-P1-6：与 FORBIDDEN_IN_ARTIFACT 对齐（原先只在禁用清单里，排除清单漏了，
+    # 导致 select_files 仍会纳入 app/jiaofu_cookies.json.login.json，随后 verify_artifact
+    # 命中禁用清单让构建 fail-closed 中止——安全上「宁停勿漏」，但会卡发布）。
+    "*.login.json",
+    ".env.*",
+    "*.crt",
+    "*.cer",
 ]
+
+# 必须保留的安全种子：即使命中 ".env.*" 排除规则也不排除（安装回调用它生成安全 .env）。
+KEEP_FILES = {".env.example"}
 
 # 打包产物中绝不允许出现的 basename 模式（校验用，比排除清单更严格）
 FORBIDDEN_IN_ARTIFACT = [
@@ -118,6 +128,9 @@ FORBIDDEN_IN_ARTIFACT = [
     "id_rsa*",
     "*.bak",
     "*login.json",
+    # B4-P1-6：证书类与排除清单对齐（.env.* 不入禁用清单，否则会误伤必需的 .env.example）
+    "*.crt",
+    "*.cer",
     "*.fpk",
     "*.fpk.*",
     # D-P2-2：测试脚手架/设备文件
@@ -151,6 +164,9 @@ def exclusion_reason(rel_path):
         if _is_excluded_dir(seg):
             return "dir:" + seg
     base = parts[-1]
+    # B4-P1-6：安全种子必须保留（".env.*" 排除规则会误伤 .env.example）
+    if base in KEEP_FILES:
+        return ""
     for pat in EXCLUDE_FILE_PATTERNS:
         if fnmatch.fnmatch(base, pat):
             return "file:" + pat

@@ -52,7 +52,11 @@ def test_reap_root_allowed_py_gate(monkeypatch):
     # R3-P0-3：deploy: 现为「子命令 + 路径」双重白名单，裸 deploy:/vol3/x 无子命令 → 拒绝
     assert reap._root_allowed("deploy:/vol3/x") is False
     assert reap._root_allowed("deploy:strm-fill:日番/某剧") is True
-    assert reap._root_allowed("cd2:abc") is True
+    # B4-P0-2：cd2: 由「前缀放行」收紧为「只读 op 白名单 + 参数消毒」，非法 payload 一律拒绝
+    assert reap._root_allowed("cd2:abc") is False
+    assert reap._root_allowed('cd2:{"op":"mounts"}') is True
+    assert reap._root_allowed('cd2:{"op":"exportcfg","out":"/tmp/x.tgz"}') is False
+    assert reap._root_allowed('cd2:{"op":"delete","path":"/x"}') is False
     assert reap._root_allowed("xl:foo") is False  # A-01：仅 deploy:/cd2: 白名单，其余前缀拒绝
     # 显式开启后放行
     monkeypatch.setenv("SUBHUB_ALLOW_PY", "1")

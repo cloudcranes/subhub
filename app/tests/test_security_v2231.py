@@ -88,7 +88,11 @@ def test_reap_root_whitelist(monkeypatch):
     assert reap._root_allowed("deploy:spool-ls:/vol2/@team/Downloads") is True
     assert reap._root_allowed("deploy:pathfix:/etc") is False
     assert reap._root_allowed("deploy:spool:/etc/shadow:/tmp/x") is False
-    assert reap._root_allowed("cd2:abc") is True
+    # R4 B4-P0-2：cd2: 不再只看前缀，payload 必须是白名单内的只读 op
+    assert reap._root_allowed("cd2:abc") is False
+    assert reap._root_allowed('cd2:{"op":"mounts"}') is True
+    assert reap._root_allowed('cd2:{"op":"delete","path":"/x"}') is False
+    assert reap._root_allowed('cd2:{"op":"exportcfg","out":"/tmp/x.tgz"}') is False
     assert reap._root_allowed("") is True
     assert reap._root_allowed(None) is True
     assert reap._root_allowed("xl:foo") is False
