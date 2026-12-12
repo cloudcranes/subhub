@@ -119,8 +119,8 @@ _DEPLOY_SUBCMDS = (
     "pathfix:",       # deploy:pathfix:<path>         仅限 STRM
     "strm-prune:",    # deploy:strm-prune:<cat>[/show] 仅限 STRM
     "strm-fill:",     # deploy:strm-fill:<cat>/<show>  仅限 STRM
-    "spool:",         # deploy:spool:<src>:<dst>       仅限迅雷下载目录 / STRM / 工作区 / /tmp
-    "spool-ls:",      # deploy:spool-ls:<path>         仅限迅雷下载目录 / STRM / 工作区 / /tmp
+    "spool:",         # deploy:spool:<src>:<dst>       仅限历史下载目录 / STRM / 工作区 / /tmp
+    "spool-ls:",      # deploy:spool-ls:<path>         仅限历史下载目录 / STRM / 工作区 / /tmp
 )
 
 
@@ -141,6 +141,7 @@ def _deploy_path_allowed(body):
         strm_root = os.path.realpath(config.g("STRM_ROOT", "") or "")
     except Exception:
         strm_root = ""
+    # 历史下载目录（迁移/清理旧文件用；新磁力链路落在 QBT_LOCAL_* 目录，不经此处）
     spool_roots = [
         "/vol2/@team/Downloads/action/xunlei",
         "/vol2/@team/Downloads",

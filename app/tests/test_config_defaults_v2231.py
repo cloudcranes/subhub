@@ -3,19 +3,19 @@
 
 覆盖：
 - R1：PAN_TRANSFER_SOURCES 默认只含 123（迅雷链路不再默认开启）。
-- R2：QBT_VPS_ENABLED 默认关闭；SSH 主机/用户/私钥默认置空；启用但缺配置时抛清晰
-  RuntimeError（含缺失键名），绝不静默回退到别的主机。
-- R3：/api/settings 保存期语义校验（绝对路径/`..`/空白、staging 相对路径、http(s)、
-  合法主机、开关 0/1），命中即拒绝并给明确中文错误。
+- R2：QBT_LOCAL_ENABLED 默认关闭；WebUI 凭据默认置空；启用但缺配置时抛清晰
+  RuntimeError（含缺失键名），不静默回退到别的后端。
+- R3：/api/settings 保存期语义校验（绝对路径/`..`/空白、http(s)、开关 0/1），
+  命中即拒绝并给明确中文错误。
 - R4：五个运行参数进入 _DEFAULTS + 数值范围校验，POST 不再静默忽略。
-- R5：magnet_download 文档与实际门控一致（默认不回退 CD2 离线）。
+- R5：magnet_download 文档与实际门控一致（单后端、不回退）。
 """
 import os
 
 import pytest
 
 from core import config
-from services import qbt_vps
+from services import qbt_local
 
 
 class _H:
@@ -43,70 +43,36 @@ def test_r1_default_transfer_sources_is_123_only(monkeypatch):
 
 
 # ────────────────────────── R2 ──────────────────────────
-def test_r2_qbt_defaults_are_off_and_empty(monkeypatch):
-    assert config._DEFAULTS["QBT_VPS_ENABLED"] == "0"
-    assert config._DEFAULTS["QBT_VPS_SSH_HOST"] == ""
-    assert config._DEFAULTS["QBT_VPS_SSH_USER"] == ""
-    assert config._DEFAULTS["QBT_VPS_SSH_KEY"] == ""
-    for k in ("QBT_VPS_ENABLED", "QBT_VPS_SSH_HOST", "QBT_VPS_SSH_USER", "QBT_VPS_SSH_KEY"):
+def test_r2_qbt_local_defaults_are_off_and_empty(monkeypatch):
+    assert config._DEFAULTS["QBT_LOCAL_ENABLED"] == "0"
+    assert config._DEFAULTS["QBT_LOCAL_URL"] == "http://192.168.1.170:8079"
+    assert config._DEFAULTS["QBT_LOCAL_USER"] == ""
+    assert config._DEFAULTS["QBT_LOCAL_PASS"] == ""
+    assert config._DEFAULTS["QBT_LOCAL_TRANSFER_DIR"] == ""
+    for k in ("QBT_LOCAL_ENABLED", "QBT_LOCAL_URL", "QBT_LOCAL_USER",
+              "QBT_LOCAL_PASS", "QBT_LOCAL_TRANSFER_DIR"):
         monkeypatch.setitem(config.ENV, k, config._DEFAULTS[k])
-    assert qbt_vps.enabled() is False
+    assert qbt_local.enabled() is False
 
 
 def test_r2_required_config_lists_missing_keys(monkeypatch):
-    for k in ("QBT_VPS_SSH_HOST", "QBT_VPS_SSH_USER", "QBT_VPS_SSH_KEY"):
-        monkeypatch.setitem(config.ENV, k, "")
-    monkeypatch.setitem(config.ENV, "QBT_VPS_WORKER", "/opt/qbt/qbt_job.py")
-    assert qbt_vps.check_required_config() == [
-        "QBT_VPS_SSH_HOST", "QBT_VPS_SSH_USER", "QBT_VPS_SSH_KEY"]
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_ENABLED", "1")
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_TRANSFER_DIR", "")
+    assert qbt_local.check_required_config() == ["QBT_LOCAL_TRANSFER_DIR"]
     with pytest.raises(RuntimeError) as ei:
-        qbt_vps.require_config()
+        qbt_local.require_config()
     msg = str(ei.value)
-    for k in ("QBT_VPS_SSH_HOST", "QBT_VPS_SSH_USER", "QBT_VPS_SSH_KEY"):
-        assert k in msg
+    assert "QBT_LOCAL_TRANSFER_DIR" in msg and "请在" in msg
 
 
-def test_r2_ssh_args_never_falls_back_to_other_host(monkeypatch):
-    monkeypatch.setitem(config.ENV, "QBT_VPS_SSH_HOST", "")
-    monkeypatch.setitem(config.ENV, "QBT_VPS_SSH_USER", "")
-    monkeypatch.setitem(config.ENV, "QBT_VPS_SSH_KEY", "")
-    with pytest.raises(RuntimeError):
-        qbt_vps._ssh_args()
-
-
-def test_r2_run_job_config_error_is_readable_and_fallback(monkeypatch, fresh_db):
-    monkeypatch.setattr(qbt_vps, "enabled", lambda: True)
-    for k in ("QBT_VPS_SSH_HOST", "QBT_VPS_SSH_USER", "QBT_VPS_SSH_KEY"):
-        monkeypatch.setitem(config.ENV, k, "")
-    out = qbt_vps.run_job(1, "magnet:?xt=urn:btih:x", "n", "电影")
-    assert out["ok"] is False and out.get("fallback") is True
-    assert "QBT_VPS_SSH_HOST" in out["error"] and "QBT_VPS_SSH_USER" in out["error"]
-
-
-def test_r2_explicit_empty_worker_is_missing(monkeypatch):
-    """P2：显式置空 QBT_VPS_WORKER 视为缺失，不再回落内置默认路径。"""
-    monkeypatch.setitem(config.ENV, "QBT_VPS_SSH_HOST", "1.2.3.4")
-    monkeypatch.setitem(config.ENV, "QBT_VPS_SSH_USER", "root")
-    monkeypatch.setitem(config.ENV, "QBT_VPS_SSH_KEY", "/k/id_rsa")
-    monkeypatch.setitem(config.ENV, "QBT_VPS_WORKER", "")
-    assert "QBT_VPS_WORKER" in qbt_vps.check_required_config()
-    with pytest.raises(RuntimeError) as ei:
-        qbt_vps.require_config()
-    assert "QBT_VPS_WORKER" in str(ei.value)
-
-
-def test_r2_run_job_message_matches_cd2_gate(monkeypatch, fresh_db):
-    """P2：CD2 回退关闭时不得声称会自动回退。"""
-    monkeypatch.setattr(qbt_vps, "enabled", lambda: True)
-    for k in ("QBT_VPS_SSH_HOST", "QBT_VPS_SSH_USER", "QBT_VPS_SSH_KEY"):
-        monkeypatch.setitem(config.ENV, k, "")
-    monkeypatch.setitem(config.ENV, "CD2_OFFLINE_ENABLED", "0")
-    off = qbt_vps.run_job(1, "magnet:?xt=urn:btih:x", "n", "电影")
-    assert "CD2 离线回退未启用" in off["error"]
-    assert "自动回退" not in off["error"]
-    monkeypatch.setitem(config.ENV, "CD2_OFFLINE_ENABLED", "1")
-    on = qbt_vps.run_job(2, "magnet:?xt=urn:btih:y", "n", "电影")
-    assert "自动回退" in on["error"]
+def test_r2_run_job_config_error_is_readable_and_no_fallback(monkeypatch, fresh_db):
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_ENABLED", "1")
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_TRANSFER_DIR", "")
+    out = qbt_local.run_job(1, "magnet:?xt=urn:btih:x", "n", "电影")
+    assert out["ok"] is False
+    assert "QBT_LOCAL_TRANSFER_DIR" in out["error"]
+    assert not out.get("fallback") and not out.get("fallback_from")
+    assert out["detail"]["phase"] == "qbt_config"
 
 
 # ────────────────────────── R3 ──────────────────────────
@@ -121,41 +87,33 @@ def _post(monkeypatch, tmp_path, key, value):
 
 
 def test_r3_abs_path_rejects_relative_and_traversal(monkeypatch, tmp_path):
-    h = _post(monkeypatch, tmp_path, "QBT_VPS_WORKER", "opt/qbt/qbt_job.py")
+    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_DOWNLOAD_DIR", "vol/qb2")
     assert h.obj["ok"] is False and "绝对路径" in h.obj["error"]
-    h = _post(monkeypatch, tmp_path, "QBT_VPS_WORKER", "/opt/../etc/x")
+    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_DOWNLOAD_DIR", "/vol/../etc/x")
     assert h.obj["ok"] is False and ".." in h.obj["error"]
-    h = _post(monkeypatch, tmp_path, "QBT_VPS_DOWNLOAD_ROOT", "/opt/qbt/ dl")
+    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_DOWNLOAD_DIR", "/vol/qb 2")
     assert h.obj["ok"] is False and "空白" in h.obj["error"]
 
 
-def test_r3_staging_must_be_relative_non_empty(monkeypatch, tmp_path):
-    h = _post(monkeypatch, tmp_path, "QBT_VPS_STAGING", "/EMBY/_subhub_qbt")
-    assert h.obj["ok"] is False and "不能以 / 开头" in h.obj["error"]
-    h = _post(monkeypatch, tmp_path, "QBT_VPS_STAGING", "")
-    assert h.obj["ok"] is False and "不能为空" in h.obj["error"]
-    h = _post(monkeypatch, tmp_path, "QBT_VPS_STAGING", "a/../b")
-    assert h.obj["ok"] is False and ".." in h.obj["error"]
+def test_r3_transfer_dir_optional_but_must_be_absolute(monkeypatch, tmp_path):
+    # 留空 = 未配置（提交磁力时才提示补齐）；非空必须是绝对路径。
+    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_TRANSFER_DIR", "")
+    assert h.obj["ok"] is not False, h.obj
+    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_TRANSFER_DIR", "/vol/transfer")
+    assert h.obj["ok"] is not False, h.obj
+    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_TRANSFER_DIR", "transfer")
+    assert h.obj["ok"] is False and "绝对路径" in h.obj["error"]
 
 
 def test_r3_qbt_url_requires_http(monkeypatch, tmp_path):
-    h = _post(monkeypatch, tmp_path, "QBT_VPS_QBT_URL", "ftp://127.0.0.1:8091")
+    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_URL", "ftp://127.0.0.1:8091")
     assert h.obj["ok"] is False and "http://" in h.obj["error"]
-    h = _post(monkeypatch, tmp_path, "QBT_VPS_QBT_URL", "http://127.0.0.1:8091")
+    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_URL", "http://127.0.0.1:8091")
     assert h.obj["ok"] is not False
-
-
-def test_r3_ssh_host_must_be_ip_or_domain(monkeypatch, tmp_path):
-    h = _post(monkeypatch, tmp_path, "QBT_VPS_SSH_HOST", "root@1.2.3.4")
-    assert h.obj["ok"] is False and "IP 或域名" in h.obj["error"]
-    h = _post(monkeypatch, tmp_path, "QBT_VPS_SSH_HOST", "vps.example.com")
-    assert h.obj["ok"] is not False
-    h = _post(monkeypatch, tmp_path, "QBT_VPS_SSH_HOST", "")
-    assert h.obj["ok"] is not False  # R2：允许留空（链路未启用）
 
 
 def test_r3_switches_are_binary(monkeypatch, tmp_path):
-    for key in ("SUBHUB_ENABLE_LEGACY_DOWNLOADER", "CD2_OFFLINE_ENABLED",
+    for key in ("SUBHUB_ENABLE_LEGACY_DOWNLOADER", "QBT_LOCAL_ENABLED",
                 "SUBHUB_REQUIRE_AUTH"):
         h = _post(monkeypatch, tmp_path, key, "on")
         assert h.obj["ok"] is False and "只能是 0 或 1" in h.obj["error"], key
@@ -168,15 +126,15 @@ def test_r3_post_never_writes_source_env(monkeypatch, tmp_path):
     src = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), ".env")
     before = open(src, "rb").read() if _os.path.exists(src) else None
     monkeypatch.setenv("SUBHUB_ENV", str(tmp_path / ".env"))
-    monkeypatch.setitem(config.ENV, "QBT_VPS_QBT_URL", "")
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_URL", "")
     h = _H()
-    st.handle(h, "/api/settings", "POST", {}, {"QBT_VPS_QBT_URL": "http://127.0.0.1:8091"})
+    st.handle(h, "/api/settings", "POST", {}, {"QBT_LOCAL_URL": "http://127.0.0.1:8091"})
     assert h.obj["ok"] is not False
     after = open(src, "rb").read() if _os.path.exists(src) else None
     assert after == before, "源 .env 被测试写入污染"
     tmp_env = tmp_path / ".env"
     assert tmp_env.exists(), "写入未落到 SUBHUB_ENV 指定的临时文件"
-    assert "QBT_VPS_QBT_URL=http://127.0.0.1:8091" in tmp_env.read_text(encoding="utf-8")
+    assert "QBT_LOCAL_URL=http://127.0.0.1:8091" in tmp_env.read_text(encoding="utf-8")
 
 
 # ────────────────────────── R4 ──────────────────────────
@@ -222,8 +180,8 @@ def test_r4_settings_ui_exposes_new_keys():
 def test_r5_magnet_download_docstring_matches_gating():
     from services import magnet_download
     doc = magnet_download.__doc__ or ""
-    assert "CD2_OFFLINE_ENABLED=1" in doc
-    assert "不再默认回退" in doc
+    assert "qBittorrent" in doc and "QBT_LOCAL_ENABLED=0" in doc
+    assert "不回退" in doc
 
 
 def test_r3_bind_accepts_all_interfaces_and_requires_restart(monkeypatch, tmp_path):

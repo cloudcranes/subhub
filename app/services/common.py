@@ -21,7 +21,7 @@ JOB_RESULT_KEYS = ("ok", "stopped", "error", "msg", "detail", "fallback")
 def num(key, default, lo=None, hi=None, getter=None):
     """读取数值配置：解析失败回落 default；可选 lo/hi 夹取范围。
 
-    getter 可传入后端自有的配置读取器（如 qbt_vps._g），以便保留其
+    getter 可传入后端自有的配置读取器，以便保留其
     字符串归一化语义与被 monkeypatch 的能力；缺省用 core.config.g。
     """
     g = getter or config.g
@@ -54,8 +54,8 @@ _WS_BAD = re.compile(r'[\\/:*?"<>|\r\n]+')
 def safe_name(name, default="download", maxlen=180, style="underscore"):
     """文件名净化。
 
-    style="underscore"（qbt）：逐个非法字符替换为 "_"，不压缩空白；
-    style="space"（xunlei_local）：把连续非法字符/换行替换为单个空格。
+    style="underscore"（qbt_local）：逐个非法字符替换为 "_"，不压缩空白；
+    style="space"：把连续非法字符/换行替换为单个空格。
     maxlen 为 None 时不截断。
     """
     s = str(name or "")
@@ -83,8 +83,8 @@ def update_job(job_id, message, detail=None, status="running", coerce_int=False)
 def fail_job(job_id, message, detail=None, fallback=None, coerce_int=False):
     """写任务失败并返回失败结果字典。
 
-    fallback=None 时不包含 fallback 键（cd2_offline 旧行为）；
-    fallback=True/False 时按传入值写入（qbt_vps 旧行为）。
+    fallback=None 时不包含 fallback 键；
+    fallback=True/False 时按传入值写入（历史 qbt 链路旧行为，现由本机 qBittorrent 链路复用）。
     """
     out = {"ok": False, "error": str(message), "detail": detail or {}}
     if fallback is not None:

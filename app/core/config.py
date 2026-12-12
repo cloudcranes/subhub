@@ -8,13 +8,9 @@ _ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 
 # 可选的本地默认值：即使 .env 没有该键，设置页也能首次保存（否则 POST 会被忽略）。
 _DEFAULTS = {
-    # R1：迅雷云盘转存链路已废弃（PAN_XL=0 / CD2_OFFLINE_ENABLED=0），默认值不再带上 xunlei，
+    # R1：迅雷云盘转存链路已废弃（PAN_XL=0），默认值不再带上 xunlei，
     # 否则新装或 .env 丢失时会把已废弃链路重新打开。旧 .env 里显式写了 xunlei 的不受影响。
     "PAN_TRANSFER_SOURCES": "123",
-    "XUNLEI_CLOUD_TOKEN": "",
-    "XUNLEI_TRASH_AUTO": "0",
-    "XUNLEI_TRASH_THRESHOLD_GB": "200",
-    "XUNLEI_TRASH_INTERVAL_H": "24",
     "MAGNET_SEARCH_ENABLED": "1",
     "MAGNET_SEARCH_SOURCES": "jiaofu",
     # v2.29.0：PanSou 源可见性与排除（无服务端过滤，客户端按 item.source 后过滤）
@@ -26,54 +22,25 @@ _DEFAULTS = {
     "JIAOFU_COOKIE_FILE": "",
     "JIAOFU_LOGIN_MIN_INTERVAL": "900",
     "JIAOFU_LOGIN_DISABLED": "0",
-    "XUNLEI_LOCAL_DOWNLOAD_ENABLED": "0",
-    # Phase8：迅雷云盘 CD2 离线路径（CD2 离线到迅雷云盘 → 复制到 123）默认停用，
-    # 需显式置 1 才允许 magnet_download 在 qbt 失败后回退。
-    # D-10：123 原生离线（PAN123_OFFLINE_*）已停用且不恢复，相关键与模块一并删除。
-    "CD2_OFFLINE_ENABLED": "0",
     # CD2 gRPC-web 走 HTTPS 时默认校验证书；自签证书环境可显式设 0。
     "CD2_VERIFY_TLS": "1",
-    # R2：VPS qBittorrent 链路默认关闭；外连凭据（主机/用户/私钥）不再内置，
-    # 必须由部署方在 .env 里显式提供，缺失时 services.qbt_vps 抛清晰 RuntimeError。
-    "QBT_VPS_ENABLED": "0",
-    "QBT_VPS_SSH_HOST": "",
-    "QBT_VPS_SSH_PORT": "10022",
-    "QBT_VPS_SSH_USER": "",
-    "QBT_VPS_SSH_KEY": "",
-    "QBT_VPS_WORKER": "/opt/qbt/qbt_job.py",
-    "QBT_VPS_QBT_URL": "http://127.0.0.1:8091",
-    "QBT_VPS_QBT_USER": "admin",
-    "QBT_VPS_QBT_SAVE_ROOT": "/opt/qbt/downloads",
-    "QBT_VPS_DOWNLOAD_ROOT": "/opt/qbt/downloads",
-    "QBT_VPS_QBT_PASS": "",
-    "QBT_VPS_TIMEOUT": "21600",
-    "QBT_VPS_STALL": "1800",
-    "QBT_VPS_POLL": "5",
-    "QBT_VPS_STAGING": "EMBY/_subhub_qbt",
-    # v2.27.0：VPS aria2-pro 磁力链路（下载→重命名→123 原生直传）。默认关闭；
-    # 外连凭据同样不内置，缺 ARIA2_VPS_SSH_HOST/USER/KEY 时给出可读错误。
-    "ARIA2_VPS_ENABLED": "0",
-    "ARIA2_VPS_SSH_HOST": "",
-    "ARIA2_VPS_SSH_PORT": "10022",
-    "ARIA2_VPS_SSH_USER": "",
-    "ARIA2_VPS_SSH_KEY": "",
-    "ARIA2_VPS_RPC_URL": "http://127.0.0.1:6800",
-    "ARIA2_VPS_RPC_SECRET_FILE": "/opt/aria2/rpc-secret",
-    "ARIA2_VPS_DOWNLOAD_ROOT": "/opt/aria2/downloads",
-    "ARIA2_VPS_WORKER": "/opt/aria2/aria2_job.py",
-    "ARIA2_VPS_TIMEOUT": "21600",
-    "ARIA2_VPS_POLL": "5",
-    # v2.30.2：上传方式（cd2 复制 / pan123 直传）
-    "ARIA2_VPS_UPLOAD_MODE": "cd2",
-    "ARIA2_VPS_CD2_BASE": "http://127.0.0.1:19798",
-    "ARIA2_VPS_CD2_TOKEN": "",
-    "ARIA2_VPS_CD2_ROOT": "/123云盘/EMBY",
-    "ARIA2_VPS_CD2_TIMEOUT": "900",
-    "ARIA2_VPS_CD2_LOCAL_ROOT": "/aria2-downloads",
-    "XUNLEI_LOCAL_MIN_MBPS": "2",
-    "XUNLEI_LOCAL_SLOW_SEC": "300",
-    "XUNLEI_LOCAL_EXPECT_SEC": "1800",
-    "XUNLEI_CD2_MOUNT": "/vol02/1000-1-e7c09730/EMBY",
+    # 本机 qBittorrent 磁力链路（唯一磁力后端）。默认关闭：未配置时启动、设置页、
+    # 定时清理都不报错，只有提交磁力才返回可读错误。启用前需在 .env 补齐
+    # QBT_LOCAL_TRANSFER_DIR（转移专用目录，由 CD2 监视并上传 123）。
+    # 凭据（USER/PASS）只从 .env 读取，不内置任何默认值。
+    "QBT_LOCAL_ENABLED": "0",
+    "QBT_LOCAL_URL": "http://192.168.1.170:8079",
+    "QBT_LOCAL_USER": "",
+    "QBT_LOCAL_PASS": "",
+    "QBT_LOCAL_CATEGORY": "subhub",
+    "QBT_LOCAL_SAVE_DIR": "/downloads",
+    "QBT_LOCAL_DOWNLOAD_DIR": "/vol2/1000/data/subhub_downloads/qb2",
+    "QBT_LOCAL_TRANSFER_DIR": "",
+    "QBT_LOCAL_TIMEOUT": "21600",
+    "QBT_LOCAL_STALL": "1800",
+    "QBT_LOCAL_POLL": "5",
+    "QBT_LOCAL_META_TIMEOUT": "120",
+    "QBT_LOCAL_TEMP_TTL_HOURS": "72",
     # R4：此前只存在于代码里的 config.g(...) fallback，POST /api/settings 因 k not in ENV 被
     # 静默忽略、UI 也调不了；这里补进 _DEFAULTS，让设置页可读可写。
     "SUBHUB_ENABLE_LEGACY_DOWNLOADER": "0",

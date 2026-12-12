@@ -58,11 +58,7 @@ const TASK_KIND_META = {
   reap_apply:   { label: '文件清理', icon: '✦', color: '#34d399', bg: 'rgba(52,211,153,.14)', bd: 'rgba(52,211,153,.34)' },
   reap_scan:    { label: '清理扫描', icon: '◇', color: '#34d399', bg: 'rgba(52,211,153,.12)', bd: 'rgba(52,211,153,.30)' },
   reap_purge:   { label: '回收站清空', icon: '✕', color: '#f87171', bg: 'rgba(248,113,113,.14)', bd: 'rgba(248,113,113,.34)' },
-  xunlei_dl:    { label: '迅雷下载', icon: '⇣', color: '#38bdf8', bg: 'rgba(56,189,248,.14)', bd: 'rgba(56,189,248,.34)' },
-  xunlei_import:{ label: '迅雷入库', icon: '⇧', color: '#818cf8', bg: 'rgba(129,140,248,.14)', bd: 'rgba(129,140,248,.34)' },
-  xunlei_offline:{ label: 'CD2离线', icon: '☁', color: '#38bdf8', bg: 'rgba(56,189,248,.14)', bd: 'rgba(56,189,248,.34)' },
-  xunlei_magnet:{ label: '磁力下载', icon: '⇊', color: '#22d3ee', bg: 'rgba(34,211,238,.14)', bd: 'rgba(34,211,238,.34)' },
-  xunlei_trash_clean:{ label: '回收站清洗', icon: '⌫', color: '#f87171', bg: 'rgba(248,113,113,.14)', bd: 'rgba(248,113,113,.34)' },
+  magnet:       { label: '磁力下载', icon: '⇊', color: '#22d3ee', bg: 'rgba(34,211,238,.14)', bd: 'rgba(34,211,238,.34)' },
   download:     { label: '下载',     icon: '⭳', color: '#38bdf8', bg: 'rgba(56,189,248,.12)', bd: 'rgba(56,189,248,.30)' },
   parse:        { label: '解析',     icon: '⌕', color: '#fbbf24', bg: 'rgba(251,191,36,.12)', bd: 'rgba(251,191,36,.30)' },
   strm:         { label: 'STRM 生成', icon: '⌗', color: '#22d3ee', bg: 'rgba(34,211,238,.12)', bd: 'rgba(34,211,238,.30)' },
@@ -164,7 +160,7 @@ function taskVisual(j) {
     add('跳过', 'skipped', '');
     if (mj.dry_run === true) v.note = '预演模式（未实际删除）';
     if (mj.root) v.note = (v.note ? v.note + ' · ' : '') + '范围 ' + mj.root;
-  } else if (j.kind === 'xunlei_dl' || j.kind === 'xunlei_import' || j.kind === 'xunlei_offline' || j.kind === 'xunlei_magnet') {
+  } else if (j.kind === 'magnet') {
     if (d.url) v.note = '链接：' + d.url;
     if (d.phase) v.metrics.push({ label: '阶段', value: d.phase, tone: d.phase === 'done' ? 'ok' : '' });
     if (isFinite(Number(d.progress))) v.metrics.push({ label: '进度', value: Number(d.progress) + '%', tone: Number(d.progress) >= 100 ? 'ok' : '' });
@@ -615,22 +611,24 @@ function jobDrawerParts(j) {
     if (String(j.status) === 'stopping') footer += `<button class="ghost" disabled>停止中…</button>`;
     else if (active) footer += `<button class="ghost" onclick="jobPanTransferStop(${Number(j.id)})">停止</button>`;
   }
-  const isXl = j.kind === 'xunlei_dl' || j.kind === 'xunlei_import' || j.kind === 'xunlei_offline' || j.kind === 'xunlei_magnet';
-  if (isXl) {
+  const isMag = j.kind === 'magnet';
+  if (isMag) {
     if (String(j.status) === 'stopping') footer += `<button class="ghost" disabled>停止中…</button>`;
-    else if (active) footer += `<button class="ghost" onclick="jobXunleiStop(${Number(j.id)})">停止</button>`;
-    else if (j.kind === 'xunlei_dl' || j.kind === 'xunlei_offline' || j.kind === 'xunlei_magnet') {
+    else if (active) footer += `<button class="ghost" onclick="jobMagnetStop(${Number(j.id)})">停止</button>`;
+    else if (!sid) {
+      // 手动磁力（sid=0）才显示重试；订阅磁力（sid>0）由订阅页重跑，保住订阅上下文。
       const _du = (v.det && (v.det.url || (v.det.detail && v.det.detail.url))) || '';
-      const _tu = /^(https?:|magnet:|ed2k:|thunder:)/i.test(String(j.target || '')) ? String(j.target || '') : '';
-      if (_du || _tu) footer += `<button class="ghost danger" onclick="jobXunleiRetry(${Number(j.id)})">重试</button>`;
+      const _tu = /^magnet:/i.test(String(j.target || '')) ? String(j.target || '') : '';
+      if (_du || _tu) footer += `<button class="ghost danger" onclick="jobMagnetRetry(${Number(j.id)})">重试</button>`;
       else footer += `<button class="ghost" onclick="toast('缺少原始链接，请去资源页重新提交','warn')">重试（缺链接）</button>`;
     }
   }
   const _pt = j.kind === 'pan_transfer';
-  const _dest = isPan ? 'subs' : (_pt ? 'search' : (j.kind === 'reap_apply' ? 'reap' : (isXl ? 'search' : 'tasks')));
-  const _destLabel = isPan ? '去订阅' : (_pt ? '去资源页' : (j.kind === 'reap_apply' ? '去清理' : (isXl ? '去资源页' : '回任务列表')));
+  const _dest = isPan ? 'subs' : (_pt ? 'search' : (j.kind === 'reap_apply' ? 'reap' : (isMag ? 'search' : 'tasks')));
+  const _destLabel = isPan ? '去订阅' : (_pt ? '去资源页' : (j.kind === 'reap_apply' ? '去清理' : (isMag ? '去资源页' : '回任务列表')));
   // P3-49：pan_run 带上 sid 直达该订阅详情，不再落到未筛选的整页列表
   if (isPan && sid) footer += `<button class="ghost" onclick="closeDrawer();goPage('subs');setTimeout(function(){detailSub(${sid});},60)">去订阅</button>`;
+  else if (isMag && sid) footer += `<button class="ghost" onclick="closeDrawer();goPage('subs');setTimeout(function(){detailSub(${sid});},60)">去订阅</button>`;
   else footer += `<button class="ghost" onclick="closeDrawer();goPage('${_dest}')">${_destLabel}</button>`;
   footer += `<button class="ghost" data-close="1">关闭</button>`;
   return { v: v, body: body, footer: footer, active: active };
@@ -728,13 +726,13 @@ async function jobRetry(id) {
     closeDrawer(); loadTasks(true);
   } catch (e) { toast('重试失败：' + e.message, 'err'); }
 }
-/* ===== P1-10 迅雷任务取消 / 重试（不影响 pan_run 逻辑） ===== */
-async function jobXunleiStop(id) {
+/* ===== 磁力任务（本机 qBittorrent）取消 / 重试 ===== */
+async function jobMagnetStop(id) {
   const j = TASKS.find(x => Number(x.id) === Number(id));
   try {
     const r = await api('/api/xunlei/stop', {method: 'POST', body: JSON.stringify({job_id: Number(id)})});
     if (r && r.ok === false) { toast('停止失败：' + (r.error || '未知错误'), 'err'); return; }
-    toast('已请求停止迅雷任务 #' + id, 'ok');
+    toast('已请求停止磁力任务 #' + id, 'ok');
     if (j) { j.status = 'stopping'; _paintJobRow(j); }
     const _mask = j ? _jobDrawerMine(id) : null;
     if (_mask) {
@@ -746,10 +744,9 @@ async function jobXunleiStop(id) {
     renderTasks();
   } catch (e) { toast('停止失败：' + e.message, 'err'); }
 }
-async function jobXunleiRetry(id) {
+async function jobMagnetRetry(id) {
   const j = TASKS.find(x => Number(x.id) === Number(id));
   const det = (j && taskVisual(j).det) || {};
-  const kind = (j && j.kind) || '';
   const name = det.name || (j && j.target) || '';
   // D-17：缺分类时提示选择，不强制默认「动画电影」
   let category = det.category || '';
@@ -759,27 +756,14 @@ async function jobXunleiRetry(id) {
     if (pk == null) return;
     category = String(pk).trim() || cats[0] || '动画电影';
   }
-  if (kind === 'xunlei_import') {
-    const path = det.path || (det.detail && det.detail.path) || '';
-    if (!path) { toast('缺少待导入文件路径，请重新下载', 'warn'); return; }
-    if (!(await confirmDialog('将重新导入到 123 云盘：' + (det.name || path) + '\n分类：' + category + '\n继续？', {confirmText: '重试'}))) return;
-    try {
-      const r = await api('/api/xunlei/import', {method: 'POST', body: JSON.stringify({path: path, name: name, category: category})});
-      if (r && r.ok === false) { toast('重试失败：' + (r.error || '未知错误'), 'err'); return; }
-      toast('已重新提交导入 #' + ((r && r.job_id) || ''), 'ok');
-      closeDrawer(); loadTasks(true);
-    } catch (e) { toast('重试失败：' + e.message, 'err'); }
-    return;
-  }
   let url = det.url || (det.detail && det.detail.url) || '';
-  if (!url && j && /^(https?:|magnet:|ed2k:|thunder:)/i.test(String(j.target || ''))) url = String(j.target);
+  if (!url && j && /^magnet:/i.test(String(j.target || ''))) url = String(j.target);
   if (!url) { toast('缺少原始链接，请去资源页重新提交', 'warn'); return; }
-  if (!(await confirmDialog('将重新提交迅雷下载：' + name + '\n继续？', {confirmText: '重试'}))) return;
+  if (!(await confirmDialog('将重新提交磁力下载（本机 qBittorrent）：' + name + '\n继续？', {confirmText: '重试'}))) return;
   try {
-    const ep = (kind === 'xunlei_offline') ? '/api/xunlei/offline' : ((kind === 'xunlei_magnet') ? '/api/xunlei/magnet' : '/api/xunlei/download');
-    const r = await api(ep, {method: 'POST', body: JSON.stringify({url: url, name: name, category: category})});
+    const r = await api('/api/xunlei/magnet', {method: 'POST', body: JSON.stringify({url: url, name: name, category: category})});
     if (r && r.ok === false) { toast('重试失败：' + (r.error || '未知错误'), 'err'); return; }
-    toast('已重新提交' + ((kind === 'xunlei_offline') ? 'CD2 离线下载' : ((kind === 'xunlei_magnet') ? '磁力下载' : '迅雷下载')) + ' #' + ((r && r.job_id) || ''), 'ok');
+    toast('已重新提交磁力下载 #' + ((r && r.job_id) || ''), 'ok');
     closeDrawer(); loadTasks(true);
   } catch (e) { toast('重试失败：' + e.message, 'err'); }
 }

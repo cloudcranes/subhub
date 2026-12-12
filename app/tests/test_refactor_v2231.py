@@ -56,29 +56,23 @@ def test_job_result_contract():
 
 
 def test_backend_wrappers_delegate_to_common(monkeypatch):
-    """各后端保留同名薄封装，应等价转发到 common（保障行为不变 + 测试桩可用）。"""
-    from services import qbt_vps, magnet_download, cd2_offline, xunlei_local
+    """各后端保留同名薄封装，应等价转发到 common（保障行为不变 + 测试桩可用）。
+
+    已删除的 qbt_vps / cd2_offline / xunlei_local 封装随模块移除；本机 qB 客户端
+    自己持有 _update/_fail（写 job 行），不再经 common 转发。
+    """
+    from services import magnet_download
     from integrations import btnull
 
     monkeypatch.setattr(common, "num", lambda key, default, lo=None, hi=None, getter=None: ("NUM", key, default, lo, hi))
-    assert qbt_vps._num("K", 3) == ("NUM", "K", 3, None, None)
-    assert magnet_download._num("K", 4) == ("NUM", "K", 4, None, None)
     assert btnull._num("K", 5, lo=1, hi=9) == ("NUM", "K", 5, 1, 9)
 
-    monkeypatch.setattr(common, "on", lambda key, default="1": ("ON", key, default))
-    assert magnet_download._on("Q") == ("ON", "Q", "1")
-
-    monkeypatch.setattr(common, "safe_name", lambda n, **kw: ("SAFE", n, kw))
-    assert qbt_vps._safe_name("n") == ("SAFE", "n", {"default": "qbt_download", "maxlen": None, "style": "underscore"})
-    assert xunlei_local._safe_name("n") == ("SAFE", "n", {"default": "xunlei_download", "maxlen": 180, "style": "space"})
-
-    monkeypatch.setattr(common, "update_job", lambda jid, msg, detail=None, **kw: ("UPD", jid, kw))
-    assert cd2_offline._update(1, "m") == ("UPD", 1, {})
-    assert qbt_vps._update(1, "m") == ("UPD", 1, {"coerce_int": True})
-
-    monkeypatch.setattr(common, "fail_job", lambda jid, msg, detail=None, **kw: ("FAIL", jid, kw))
-    assert cd2_offline._fail(1, "m") == ("FAIL", 1, {})
-    assert qbt_vps._fail(1, "m", fallback=False) == ("FAIL", 1, {"fallback": False, "coerce_int": True})
+    # magnet_download 的 job 写入仍是薄封装：转发到 db.update_job，消息截断 480 字。
+    seen = []
+    monkeypatch.setattr(magnet_download.db, "update_job",
+                        lambda jid, st, msg, det=None: seen.append((jid, st, len(msg))))
+    magnet_download._update(1, "running", "x" * 600, {"k": 1})
+    assert seen == [(1, "running", 480)]
 
 
 # ── A-39 关键写路径异常收敛 ──────────────────────────────────────────────────

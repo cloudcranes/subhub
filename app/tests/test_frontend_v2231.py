@@ -1,7 +1,7 @@
 """task-49 / v2.23.1 Phase 3 前端运行态与磁力入口质量 单测与静态断言。
 
 覆盖：
-- D-15 api/runtime._counts 聚合 pan progress + xunlei 活动 job，stopping 口径统一
+- D-15 api/runtime._counts 聚合 pan progress 与 job 计数，stopping 口径统一
 - D-19 services/magnet_search.classify_item 视频/非视频/过小 判定
 - 前端静态断言（D-16/D-17/D-18 关键代码存在）
 """
@@ -22,25 +22,17 @@ def _read(rel):
 
 
 # ---------------- D-15 runtime 计数 ----------------
-def test_runtime_counts_aggregate_progress_and_xunlei(monkeypatch):
+def test_runtime_counts_aggregate_progress(monkeypatch):
+    """running 取 job 计数与 pan 真实运行数的较大值（旧迅雷活动聚合已删除）。"""
     monkeypatch.setattr(runtime.db, "job_status_counts",
                         lambda: {"running": 0, "queued": 2, "stopping": 0, "done": 5})
     monkeypatch.setattr(runtime.transfer, "get_progress",
                         lambda: {7: {"running": True}, 8: {"running": False}})
-
-    def _fake_list_jobs(*a, **k):
-        if k.get("status") == "running":
-            return [{"id": 11, "sid": 0, "kind": "xunlei_dl", "status": "running"}]
-        if k.get("status") == "stopping":
-            return []
-        return []
-
-    monkeypatch.setattr(runtime.db, "list_jobs", _fake_list_jobs)
     monkeypatch.setattr(runtime.db, "list_pan_subs",
                         lambda: [{"id": 7, "name": "测试订阅", "last_status": "stopping"}])
     c = runtime._counts()
-    # pan 运行 1 + xunlei 活动 1 = 2；job running 0 → 取较大值 2
-    assert c["running"] == 2
+    # job running 0，但 pan 进度显示 1 条在跑 → 取较大值 1
+    assert c["running"] == 1
     assert c["queued"] == 2
     # pan_sub.stopping 1 + job.stopping 0
     assert c["stopping"] == 1
@@ -106,13 +98,14 @@ def test_magnet_exts_sets_present():
 def test_frontend_markers():
     tasks = _read("pages/tasks.js")
     assert "jobs_sig" in tasks                       # D-16
-    assert "/api/xunlei/import" in tasks             # D-17 导入重试
+    assert "jobMagnetRetry" in tasks                 # D-17 磁力重试
+    assert "/api/xunlei/magnet" in tasks             # D-17 单后端入口
     assert "promptDialog" in tasks                   # D-17 缺分类提示
     assert "按 target" in tasks or "j.target" in tasks
 
     search = _read("pages/search.js")
     assert "MAGNET_SRC" in search                    # D-19 源健康
-    assert "'magnet'" in search                      # D-18 磁力走 qB
+    assert "openMagnetDownload" in search            # D-18 磁力走本机 qB
     assert "仍要下载" in search                       # D-19 二次确认
 
     boot = _read("boot.js")

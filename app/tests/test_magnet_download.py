@@ -1,151 +1,133 @@
 # -*- coding: utf-8 -*-
-"""磁力下载编排：VPS qBittorrent 优先；本机链路与 CD2 离线回退均需显式开启。
+"""磁力下载编排：本机 qBittorrent（`services.qbt_local`）是唯一后端。
 
-Phase8：迅雷云盘 CD2 离线路径默认停用（CD2_OFFLINE_ENABLED=0）。本文件保留的
-「回退 CD2」断言全部在显式开启 CD2_OFFLINE_ENABLED=1 的前提下验证；默认不回退的
-行为由 tests/test_no_xunlei_route_v2231.py 覆盖。
+改造后不再有 VPS qBittorrent / 本机迅雷 / CD2 离线回退，因此这里只断言
+「单后端 + 不建回退分支」：未启用直接失败、预演不碰 qB、成功/失败/停止原样透传、
+订阅覆盖参数与整季包原样透传，以及 detail 里不出现任何 fallback 字段。
+路由与 qB 客户端细节分别由 test_magnet_routes_qbt.py / test_qbt_local.py 覆盖。
 """
 import pytest
+
+from core import config
 from services import magnet_download
 
 
 @pytest.fixture(autouse=True)
-def _legacy_local_path(monkeypatch):
-    # 这批用例验证「本机迅雷 → CD2 回退」旧链路，因此显式开启本机开关与 CD2 离线开关。
-    monkeypatch.setitem(magnet_download.config.ENV, "XUNLEI_LOCAL_DOWNLOAD_ENABLED", "1")
-    monkeypatch.setitem(magnet_download.config.ENV, "QBT_VPS_ENABLED", "0")
-    monkeypatch.setitem(magnet_download.config.ENV, "CD2_OFFLINE_ENABLED", "1")
+def _qbt_enabled(monkeypatch):
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_ENABLED", "1")
 
 
 def _no_job(*a, **k):
     return None
 
 
-def test_local_success_does_not_touch_cd2(monkeypatch):
+def _boom(what):
+    def _f(*a, **k):
+        raise AssertionError("不应调用 %s" % what)
+    return _f
+
+
+def test_enabled_dispatches_to_qbt_local(monkeypatch):
     monkeypatch.setattr(magnet_download.db, "update_job", _no_job)
-    monkeypatch.setattr(magnet_download.xunlei_local, "run_job",
-                        lambda *a, **k: {"ok": True, "msg": "本地完成"})
-    monkeypatch.setattr(magnet_download.cd2_offline, "run_job",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("不应调用 CD2")))
-    r = magnet_download.run_job(1, "magnet:?xt=urn:btih:abc", "x", "动画电影")
+    seen = {}
+
+    def _run(jid, url, name, category, **kw):
+        seen.update({"jid": jid, "url": url, "name": name, "category": category})
+        seen.update(kw)
+        return {"ok": True, "msg": "已移入转移目录", "target": "/t/x",
+                "detail": {"phase": "qbt_done"}}
+
+    monkeypatch.setattr(magnet_download.qbt_local, "run_job", _run)
+    r = magnet_download.run_job(1, "magnet:?xt=urn:btih:abc", "Show.S01E01.mkv", "动画电影")
     assert r["ok"] is True
+    assert r["mode"] == "qbt_local"
+    assert seen["jid"] == 1 and seen["url"] == "magnet:?xt=urn:btih:abc"
+    assert seen["plan"]["show"] and seen["plan"]["episode"] == 1
 
 
-def test_slow_local_falls_back_to_cd2(monkeypatch):
-    monkeypatch.setattr(magnet_download.db, "update_job", _no_job)
-    monkeypatch.setattr(magnet_download.xunlei_local, "run_job",
-                        lambda *a, **k: {"ok": False, "fallback": True,
-                                         "reason": "local_slow", "error": "太慢"})
-    monkeypatch.setattr(magnet_download.cd2_offline, "run_job",
-                        lambda *a, **k: {"ok": True, "msg": "CD2完成"})
-    r = magnet_download.run_job(2, "magnet:?xt=urn:btih:def", "y", "电影")
-    assert r["ok"] is True
-    assert r["fallback_from"] == "nas_xunlei"
-    assert r["fallback_reason"] == "local_slow"
-
-
-def test_both_paths_fail_reports_both(monkeypatch):
-    monkeypatch.setattr(magnet_download.db, "update_job", _no_job)
-    monkeypatch.setattr(magnet_download.xunlei_local, "run_job",
-                        lambda *a, **k: {"ok": False, "fallback": True,
-                                         "reason": "local_submit_failed", "error": "额度不足"})
-    monkeypatch.setattr(magnet_download.cd2_offline, "run_job",
-                        lambda *a, **k: {"ok": False, "error": "空间不足"})
-    r = magnet_download.run_job(3, "magnet:?xt=urn:btih:ghi", "z", "剧集")
+def test_disabled_fails_without_calling_qbt(monkeypatch):
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_ENABLED", "0")
+    rows = []
+    monkeypatch.setattr(magnet_download.db, "update_job",
+                        lambda jid, st, msg, det=None: rows.append((st, msg, det)))
+    monkeypatch.setattr(magnet_download.qbt_local, "run_job", _boom("qbt_local.run_job"))
+    r = magnet_download.run_job(2, "magnet:?xt=urn:btih:def", "x", "电影")
     assert r["ok"] is False
-    assert "额度不足" in r["error"] and "空间不足" in r["error"]
+    assert "QBT_LOCAL_ENABLED=0" in r["error"]
+    assert r["detail"]["phase"] == "qbt_disabled"
+    assert rows and rows[-1][0] == "fail"
 
 
-def test_task_speed_helpers():
-    from services import xunlei_local
-    assert xunlei_local._to_int("1.5 GB") == int(1.5 * 1024 ** 3)
-    assert xunlei_local._to_int("42%") == 42
-    assert xunlei_local._task_speed_bps({"speed": 1024 * 1024}, None, 0, 0) == 1024 * 1024
-    assert xunlei_local._task_speed_bps({"params": {"speed": "2048"}}, None, 0, 0) == 2048
-
-
-def test_local_and_qbt_off_calls_cd2(monkeypatch):
-    monkeypatch.setitem(magnet_download.config.ENV, "XUNLEI_LOCAL_DOWNLOAD_ENABLED", "0")
-    monkeypatch.setitem(magnet_download.config.ENV, "QBT_VPS_ENABLED", "0")
+def test_dry_run_does_not_touch_qbt(monkeypatch):
     monkeypatch.setattr(magnet_download.db, "update_job", _no_job)
-    monkeypatch.setattr(magnet_download.xunlei_local, "run_job",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("本机链路已关闭")))
-    monkeypatch.setattr(magnet_download.cd2_offline, "run_job",
-                        lambda *a, **k: {"ok": True, "msg": "CD2完成"})
-    r = magnet_download.run_job(9, "magnet:?xt=urn:btih:xyz", "x", "电影")
-    assert r["ok"] is True
+    monkeypatch.setattr(magnet_download.qbt_local, "run_job", _boom("qbt_local.run_job"))
+    r = magnet_download.run_job(3, "magnet:?xt=urn:btih:ghi", "Show.S02E05.mkv", "欧美剧",
+                                dry_run=True)
+    assert r["ok"] is True and r["dry_run"] is True
+    assert r["mode"] == "qbt_local"
+    assert r["detail"]["plan"]["episode"] == 5
 
 
-def test_qbt_vps_is_default_and_skips_local(monkeypatch):
-    monkeypatch.setitem(magnet_download.config.ENV, "XUNLEI_LOCAL_DOWNLOAD_ENABLED", "0")
-    monkeypatch.setitem(magnet_download.config.ENV, "QBT_VPS_ENABLED", "1")
+def test_qbt_failure_passthrough_has_no_fallback(monkeypatch):
     monkeypatch.setattr(magnet_download.db, "update_job", _no_job)
-    monkeypatch.setattr(magnet_download.xunlei_local, "run_job",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("本机链路已关闭")))
-    monkeypatch.setattr(magnet_download.cd2_offline, "run_job",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("不应回退 CD2")))
-    monkeypatch.setattr(magnet_download.qbt_vps, "run_job",
-                        lambda *a, **k: {"ok": True, "msg": "VPS完成"})
-    r = magnet_download.run_job(11, "magnet:?xt=urn:btih:q", "q", "电影")
-    assert r["ok"] is True
-
-
-def test_qbt_vps_failure_falls_back_to_cd2(monkeypatch):
-    monkeypatch.setitem(magnet_download.config.ENV, "XUNLEI_LOCAL_DOWNLOAD_ENABLED", "0")
-    monkeypatch.setitem(magnet_download.config.ENV, "QBT_VPS_ENABLED", "1")
-    monkeypatch.setattr(magnet_download.db, "update_job", _no_job)
-    monkeypatch.setattr(magnet_download.qbt_vps, "run_job",
-                        lambda *a, **k: {"ok": False, "fallback": True, "error": "VPS 无种子"})
-    monkeypatch.setattr(magnet_download.cd2_offline, "run_job",
-                        lambda *a, **k: {"ok": True, "msg": "CD2完成"})
-    r = magnet_download.run_job(12, "magnet:?xt=urn:btih:r", "r", "电影")
-    assert r["ok"] is True
-    assert r["fallback_from"] == "qbt_vps"
-
-
-def test_qbt_and_cd2_both_fail_reports_both(monkeypatch):
-    monkeypatch.setitem(magnet_download.config.ENV, "XUNLEI_LOCAL_DOWNLOAD_ENABLED", "0")
-    monkeypatch.setitem(magnet_download.config.ENV, "QBT_VPS_ENABLED", "1")
-    monkeypatch.setattr(magnet_download.db, "update_job", _no_job)
-    monkeypatch.setattr(magnet_download.qbt_vps, "run_job",
-                        lambda *a, **k: {"ok": False, "fallback": True, "error": "VPS 超时"})
-    monkeypatch.setattr(magnet_download.cd2_offline, "run_job",
-                        lambda *a, **k: {"ok": False, "error": "空间不足"})
-    r = magnet_download.run_job(13, "magnet:?xt=urn:btih:s", "s", "电影")
+    monkeypatch.setattr(magnet_download.qbt_local, "run_job",
+                        lambda *a, **k: {"ok": False, "infra": True,
+                                         "error": "无法连接本机 qBittorrent（x）：down",
+                                         "detail": {"phase": "qbt_unreachable"}})
+    r = magnet_download.run_job(4, "magnet:?xt=urn:btih:jkl", "y", "电影")
     assert r["ok"] is False
-    assert "VPS 超时" in r["error"] and "空间不足" in r["error"]
+    assert r["infra"] is True
+    assert "无法连接本机 qBittorrent" in r["error"]
+    assert "fallback_from" not in r and "fallback_from" not in (r.get("detail") or {})
+    assert "aria2" not in str(r) and "cd2_error" not in str(r)
 
 
-def test_qbt_failure_does_not_fall_back_when_cd2_disabled(monkeypatch):
-    """Phase8：CD2_OFFLINE_ENABLED=0 时 qbt 失败直接失败，不调用 cd2_offline。"""
-    monkeypatch.setitem(magnet_download.config.ENV, "XUNLEI_LOCAL_DOWNLOAD_ENABLED", "0")
-    monkeypatch.setitem(magnet_download.config.ENV, "QBT_VPS_ENABLED", "1")
-    monkeypatch.setitem(magnet_download.config.ENV, "CD2_OFFLINE_ENABLED", "0")
+def test_stopped_passthrough_writes_stopped(monkeypatch):
+    rows = []
+    monkeypatch.setattr(magnet_download.db, "update_job",
+                        lambda jid, st, msg, det=None: rows.append((st, msg)))
+    monkeypatch.setattr(magnet_download.qbt_local, "run_job",
+                        lambda *a, **k: {"ok": False, "stopped": True, "msg": "已停止",
+                                         "detail": {"phase": "qbt_stopped"}})
+    r = magnet_download.run_job(5, "magnet:?xt=urn:btih:mno", "z", "剧集")
+    assert r["mode"] == "qbt_local"
+    assert rows[-1][0] == "stopped" and rows[-1][1] == "已停止"
+
+
+def test_plan_override_and_pack_passthrough(monkeypatch):
     monkeypatch.setattr(magnet_download.db, "update_job", _no_job)
-    monkeypatch.setattr(magnet_download.qbt_vps, "run_job",
-                        lambda *a, **k: {"ok": False, "fallback": True, "error": "VPS 无种子"})
-    monkeypatch.setattr(magnet_download.cd2_offline, "run_job",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("CD2 离线已停用")))
-    r = magnet_download.run_job(21, "magnet:?xt=urn:btih:t", "t", "电影")
-    assert r["ok"] is False
-    assert "已停用" in r["error"] and "CD2_OFFLINE_ENABLED=0" in r["error"]
-    assert r["detail"]["fallback_from"] == "qbt_vps"
-    assert "VPS 无种子" in r["detail"]["fallback_error"]
+    seen = {}
+
+    def _run(jid, url, name, category, plan=None, name_map=None, pack=False, cancel=None):
+        seen.update({"plan": plan, "name_map": name_map, "pack": pack})
+        return {"ok": True, "msg": "ok", "detail": {"phase": "qbt_done"}}
+
+    monkeypatch.setattr(magnet_download.qbt_local, "run_job", _run)
+    nm = [{"src": "E01.mkv", "dst": "Show.S02E01.mkv", "label": "S02E01"}]
+    magnet_download.run_job(6, "magnet:?xt=urn:btih:pqr", "Pack.S02.mkv", "欧美剧",
+                            show_dir="Show (2025)", season=2, episode=5,
+                            name_map=nm, pack=True)
+    assert seen["plan"]["show"] == "Show" and seen["plan"]["year"] == "2025"
+    assert seen["plan"]["season"] == 2 and seen["plan"]["episode"] == 5
+    assert seen["plan"]["target_name"] == ""
+    assert seen["name_map"] == nm and seen["pack"] is True
 
 
-def test_local_and_qbt_off_reports_readable_error_when_cd2_disabled(monkeypatch):
-    """Phase8：三条链路全关时返回可读错误，且绝不调用 xunlei_local / cd2_offline。"""
-    monkeypatch.setitem(magnet_download.config.ENV, "XUNLEI_LOCAL_DOWNLOAD_ENABLED", "0")
-    monkeypatch.setitem(magnet_download.config.ENV, "QBT_VPS_ENABLED", "0")
-    monkeypatch.setitem(magnet_download.config.ENV, "CD2_OFFLINE_ENABLED", "0")
+def test_magnet_name_plan_strips_group_and_quality():
+    plan = magnet_download._magnet_plan("[SubGroup] Some.Show.S03E07.1080p.mkv", "欧美剧")
+    assert plan["show"] == "Some.Show"
+    assert plan["season"] == 3 and plan["episode"] == 7
+    assert plan["target_name"].startswith("Some.Show")
+
+
+def test_legacy_switch_keys_do_not_gate_magnet(monkeypatch):
+    """旧链路开关残留时磁力只看 QBT_LOCAL_ENABLED：旧键=1 不会让磁力可用，=0 也不会让它失败。"""
+    for k in ("QBT_VPS_ENABLED", "CD2_OFFLINE_ENABLED", "XUNLEI_LOCAL_DOWNLOAD_ENABLED"):
+        monkeypatch.setitem(config.ENV, k, "0")
     monkeypatch.setattr(magnet_download.db, "update_job", _no_job)
-    monkeypatch.setattr(magnet_download.xunlei_local, "run_job",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("本机链路已关闭")))
-    monkeypatch.setattr(magnet_download.cd2_offline, "run_job",
-                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("CD2 离线已停用")))
-    r = magnet_download.run_job(22, "magnet:?xt=urn:btih:u", "u", "电影")
-    assert r["ok"] is False
-    assert "QBT_VPS_ENABLED=0" in r["error"] and "已停用" in r["error"]
+    monkeypatch.setattr(magnet_download.qbt_local, "run_job",
+                        lambda *a, **k: {"ok": True, "msg": "ok", "detail": {"phase": "qbt_done"}})
+    assert magnet_download.run_job(7, "magnet:?xt=urn:btih:stu", "s", "电影")["ok"] is True
 
 
 def test_cp227_dispatch_rolls_back_active_on_thread_start_failure(monkeypatch):

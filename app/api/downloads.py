@@ -40,8 +40,8 @@ def _top_name(tree):
 def _download_source_allowed(key):
     """R4-F P1-12：默认口径与 core/config.py `_DEFAULTS` / services.transfer._transfer_sources 对齐。
 
-    R1 起迅雷云盘链路已废弃，默认只允许 123。此前这里默认 "123,xunlei"，与转存侧相反：
-    .env 丢失或该键留空时，下载入口会把已废弃的迅雷源当成允许来源（转存侧却拒绝）。
+    默认只允许 123。此前这里默认 "123,xunlei"，与转存侧相反：.env 丢失或该键留空时，
+    下载入口会把已废弃的迅雷源当成允许来源（转存侧却拒绝）。
     """
     raw = str(config.g("PAN_TRANSFER_SOURCES", "123") or "").strip()
     allow = [x.strip().lower() for x in re.split(r"[,;]", raw) if x.strip()]
@@ -70,44 +70,6 @@ def _validate_target(target):
             return "", False
         segs.append(x)
     return "/".join(segs), True
-
-
-def _local_upload_allowed(path):
-    """M-02：/api/downloads/fastlocal 服务端路径校验。
-
-    只允许位于迅雷 spool 目录（xunlei_local.spool_root）或 SUBHUB_FASTLOCAL_ROOTS
-    （逗号分隔的额外白名单根目录）之内的真实路径，realpath 归一后做前缀比对，
-    杜绝通过任意本机路径把服务器文件上传到 123。返回真实路径，否则 None。
-    A-36：SUBHUB_FASTLOCAL_ROOTS 仅在 XUNLEI_LOCAL_DOWNLOAD_ENABLED=1（fastlocal 开关开启）
-    时才有实际作用；开关关闭时本校验不会被调用，该配置为死配置，仅保留兼容。
-    """
-    if not path:
-        return None
-    try:
-        real = os.path.realpath(path)
-    except Exception:
-        return None
-    roots = []
-    try:
-        from services import xunlei_local
-        roots.append(xunlei_local.spool_root())
-    except Exception:
-        pass
-    extra = str(config.g("SUBHUB_FASTLOCAL_ROOTS", "") or "")
-    for r in extra.split(","):
-        r = r.strip()
-        if r:
-            try:
-                roots.append(os.path.realpath(r))
-            except Exception:
-                pass
-    for root in roots:
-        if not root:
-            continue
-        root = root.rstrip(os.sep)
-        if real == root or real.startswith(root + os.sep):
-            return real
-    return None
 
 
 def _submit(kind, target, fn):
@@ -289,7 +251,7 @@ def handle(h, path, method, q, body):
 
     if path == "/api/downloads/parse" and method == "POST":
         if not _download_source_allowed("quark"):
-            h._json(403, {"ok": False, "error": "当前仅允许 123 云盘和迅雷云盘，夸克解析已禁用"})
+            h._json(403, {"ok": False, "error": "当前仅允许 123 云盘来源，夸克解析已禁用"})
             return True
         url = (body.get("url") or "").strip()
         pwd = (body.get("pwd") or "").strip()
@@ -395,29 +357,6 @@ def handle(h, path, method, q, body):
             res = res or {"ok": False, "error": "无返回"}
             return (200 if res.get("ok") else 400), res
         return _accepted(h, "dl_fastsave", (url or ("files:%d" % len(files or []))), _w)
-
-    if path == "/api/downloads/fastlocal" and method == "POST":
-        # A-36：本接口仅在 XUNLEI_LOCAL_DOWNLOAD_ENABLED=1 时可用；同时
-        # SUBHUB_FASTLOCAL_ROOTS 仅在开关开启时生效（关闭时是死配置，仅保留占位）。
-        if str(config.g("XUNLEI_LOCAL_DOWNLOAD_ENABLED", "0") or "0").strip() != "1":
-            h._json(403, {"ok": False, "error": "NAS 本地上传已禁用，请使用 VPS qBittorrent 磁力下载"})
-            return True
-        dirpath = (body.get("path") or "").strip()
-        target = (body.get("target") or "").strip()
-        target, _tok = _validate_target(target)
-        if not _tok:
-            h._json(400, {"ok": False, "error": "target 路径非法（不允许 .. 或空字节）"})
-            return True
-        # M-02：收紧为仅允许 spool/白名单根目录内的真实路径，避免任意本机文件外传。
-        real = _local_upload_allowed(dirpath)
-        if not real:
-            h._json(403, {"ok": False, "error": "路径不在允许的本地目录内"})
-            return True
-
-        def _w():
-            res = fast123.save_local(real, target_path=target) or {"ok": False, "error": "无返回"}
-            return (200 if res.get("ok") else 400), res
-        return _accepted(h, "dl_fastlocal", real, _w)
 
     if path == "/api/downloads/add" and method == "POST":
         if not _download_source_allowed("quark"):

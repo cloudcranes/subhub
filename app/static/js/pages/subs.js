@@ -902,7 +902,7 @@ function renderPlan(id, p) {
     html += `<div class="plan-summary"><div class="plan-box">已有集数<b>${ex.length}</b></div><div class="plan-box">本次可补<b>${cov.length}</b></div><div class="plan-box miss">仍缺<b>${miss.length}</b></div></div>`;
     html += `<div class="small">已有：</div>${epChips(ex)}<div class="small">可补：</div>${epChips(cov)}<div class="small">仍缺：</div>${epChips(miss, 'miss')}`;
   }
-  if (p.via === 'magnet') html += `<div class="notice" style="margin-top:10px">来源：教父磁力（VPS aria2-pro 直传 123）</div>`;
+  if (p.via === 'magnet') html += `<div class="notice" style="margin-top:10px">来源：教父磁力（本机 qBittorrent → CD2 上传 123）</div>`;
   if (Array.isArray(p.magnet) && p.magnet.length) html += `<div class="small" style="margin-top:6px">磁力候选 ${p.magnet.length} 条</div>`;
   if (!ok && p.msg) html += `<div class="notice warn" style="margin-top:10px">${esc(p.msg)}</div>`;
   openDrawer('预演 · ' + (p.target_name || ('订阅 #' + id)), html, {

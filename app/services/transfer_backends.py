@@ -2,7 +2,7 @@
 
 A-32 Phase C：从 services/transfer.py 原样迁出，services/transfer.py 通过显式
 ``from services.transfer_backends import (...)`` 继续导出同名符号（facade），
-因此 ``transfer.<name>`` 的旧调用点（services/clouds/*、services/cd2_offline.py、
+因此 ``transfer.<name>`` 的旧调用点（services/clouds/*、
 既有测试的 monkeypatch）语义完全不变。
 
 硬约束：

@@ -4,7 +4,7 @@
   A-25 scheduler.refresh_workers 调小并发时旧池 shutdown(wait=False, cancel_futures=True)，
        调用方立即返回、排队任务被取消而非与新池叠加超发；输出 running 前后数。
   A-27 downloader 取消清理多连接 .part0..N 与 .partmeta，不误删无关文件。
-  A-28 xunlei_trash stats() 键唯一；_auto_tick 在 AUTO 关闭时先判开关、不触 stats()；UA 取版本常量。
+  A-28（原迅雷回收站清洗）已随链路删除，不再覆盖。
   A-29 substat 公开 completion_key/get_cached_completion；dashboard _fill_completion 委托且不触 describe；
        dashboard _stats 一次聚合包含 recent_jobs。
   A-30 /api/sub/backfill 真实回填（有 TMDB 命中写回、无命中记 unresolved），路由返回 counts。
@@ -19,7 +19,6 @@ import api.overview as ov
 import services.substat as substat
 import services.scheduler as scheduler
 import services.downloader as downloader
-import services.xunlei_trash as xunlei
 
 
 class _FakeH:
@@ -159,39 +158,7 @@ def test_control_cancel_removes_multipart(tmp_path, monkeypatch):
     assert not any(os.path.exists(base + s) for s in (".part", ".part0", ".part1", ".partmeta"))
 
 
-# ---------------- A-28 xunlei_trash ----------------
-
-def test_xunlei_stats_keys_unique(monkeypatch):
-    monkeypatch.setattr(xunlei, "_token", lambda: "tok")
-    monkeypatch.setattr(xunlei, "_local_about", lambda: {"limit": 100, "usage": 1, "usage_in_trash": 2048})
-    monkeypatch.setattr(xunlei, "_local_trash_count", lambda: 3)
-    monkeypatch.setattr(xunlei, "_device_id", lambda: "dev")
-    monkeypatch.setattr(xunlei, "_load_state", lambda: {})
-    monkeypatch.setattr(xunlei, "_cfg", lambda k, d="": d)
-    monkeypatch.setattr(xunlei, "_cfg_int", lambda k, d, lo, hi: d)
-    st = xunlei.stats()
-    keys = list(st.keys())
-    assert len(keys) == len(set(keys))
-    assert st["trash_bytes"] == 2048
-
-
-def test_xunlei_auto_tick_skips_stats_when_off(monkeypatch):
-    called = {"stats": 0}
-
-    def _boom():
-        called["stats"] += 1
-        raise AssertionError("stats() 不应在 AUTO 关闭时被调用")
-
-    monkeypatch.setattr(xunlei, "_cfg", lambda k, d="": "0")
-    monkeypatch.setattr(xunlei, "stats", _boom)
-    xunlei._auto_tick()  # 不应抛错
-    assert called["stats"] == 0
-
-
-def test_xunlei_ua_from_version_constant():
-    assert xunlei._UA == "SubHub/" + xunlei._APP_VERSION
-    assert xunlei._APP_VERSION and xunlei._APP_VERSION[0].isdigit()
-
+# ---------------- A-28 已删除（迅雷回收站清洗链路） ----------------
 
 # ---------------- A-29 substat / dashboard ----------------
 

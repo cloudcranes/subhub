@@ -5,7 +5,6 @@ let SEARCH_KW = '';
 let SEARCH_SRC = { sources: [], errors: [], source_error: false, pansou: null };
 let MAGNET = [], MAGNET_KW = '', MAGNET_REQ = 0;
 let MAGNET_SRC = [];  // D-19：最近一次磁力搜索的源健康状态（教父 成功/超时）
-let XL_MODE = 'offline';
 let SRVIEW = 'card';
 let SEARCH_REQ = 0, SEARCH_CTRL = null;
 let SRCOLS = (function () { var v = parseInt(localStorage.getItem('subhub.srcols'), 10); return (v >= 5 && v <= 7) ? v : 6; })();
@@ -242,7 +241,7 @@ function magnetCard(m, i) {
     <div class="srcard-top"><div class="poster">🧲</div><div style="min-width:0;flex:1"><div class="sr-title">${hlTitle(t, MAGNET_KW)}</div><div class="sr-meta">${esc(meta)}</div></div></div>
     ${m.category ? `<div class="small">${esc(m.category)}</div>` : ''}
     ${warnTag}
-    <div class="sr-foot"><button class="btn-mini" onclick="copyMagnet(${i})">复制链接</button><button class="act" style="padding:6px 11px;font-size:12px" onclick="offlineMagnet(${i},this)">${susp ? '仍要下载' : '下载(qB)'}</button></div>
+    <div class="sr-foot"><button class="btn-mini" onclick="copyMagnet(${i})">复制链接</button><button class="act" style="padding:6px 11px;font-size:12px" onclick="magnetDownload(${i},this)">${susp ? '仍要下载' : '下载(qB)'}</button></div>
   </div>`;
 }
 function renderMagnet() {
@@ -253,7 +252,7 @@ function renderMagnet() {
     if (s.ok) return nm + ' ✓' + (s.count != null ? s.count : '');
     return nm + ' ✗' + (String(s.error || '') === 'timeout' ? '超时' : '失败');
   }).join(' · ');
-  const head = `<div class="small" style="margin-bottom:6px">源健康：${esc(src || '无')}　｜　磁力 → VPS aria2-pro（优先）</div>`;
+  const head = `<div class="small" style="margin-bottom:6px">源健康：${esc(src || '无')}　｜　磁力 → 本机 qBittorrent</div>`;
   box.innerHTML = head + '<div class="srgrid">' + MAGNET.map(magnetCard).join('') + '</div>';
 }
 async function searchMagnet(btn) {
@@ -285,45 +284,39 @@ async function copyMagnet(i) {
     document.body.removeChild(ta);
   }
 }
-function offlineMagnet(i, btn) {
+function magnetDownload(i, btn) {
   const m = MAGNET[i]; if (!m) return;
-  const go = () => openXunleiDownload(m.magnet || '', m.title || '', 'magnet');
+  const go = () => openMagnetDownload(m.magnet || '', m.title || '');
   // D-19：疑似非视频/过小结果二次确认
   if (m.suspicious) {
-    confirmDialog('该结果疑似非视频或文件过小，仍要提交到 aria2-pro 下载？', {confirmText: '仍要下载', danger: true})
+    confirmDialog('该结果疑似非视频或文件过小，仍要提交到本机 qBittorrent 下载？', {confirmText: '仍要下载', danger: true})
       .then(ok => { if (ok) go(); });
     return;
   }
   go();
 }
-function openXunleiDownload(prefill, title, mode) {
-  XL_MODE = mode || 'offline';
-  const isMagnet = XL_MODE === 'magnet';
+function openMagnetDownload(prefill, title) {
   const opts = (typeof CATS !== 'undefined' ? CATS : ['动画电影']).map(c => `<option value="${attr(c)}"${c === '动画电影' ? ' selected' : ''}>${esc(c)}</option>`).join('');
-  const head = isMagnet ? '磁力下载（VPS aria2-pro）' : 'CD2 离线下载（已停用）';
-  const hint = isMagnet
-    ? '在 VPS 上用 aria2-pro 下载 magnet，完成后分片直传 123 云盘、移动到分类目录、规范化并触发 strm；不占用家庭宽带；失败不再回退迅雷云盘（CD2 离线路径已停用）。'
-    : '迅雷云盘链路已停用（CD2_OFFLINE_ENABLED=0）：该入口会直接返回错误，请改用 VPS aria2-pro 磁力下载。';
-  const sub = isMagnet ? 'VPS aria2-pro → 123 自动入库（不回退迅雷云盘）' : 'CD2 离线下载 → 123 自动入库（已停用）';
-  const action = isMagnet ? '开始下载' : '开始离线下载';
+  const head = '磁力下载（本机 qBittorrent）';
+  const hint = 'magnet 交给 NAS 本机 qBittorrent 下载到临时目录，完成后停种并移入转移专用目录，由 CD2 监视并上传 123 云盘，随后自动规范化并触发 strm；失败直接报错，不回退其它下载链路。';
+  const sub = '本机 qBittorrent → 转移专用目录 → CD2 上传 123';
   openDrawer(head, `
     <div class="form-grid">
-      <label class="field span2"><span>链接</span><input id="xlurl" value="${attr(prefill || '')}" placeholder="magnet:?xt=... 或 ed2k://..."></label>
-      <label class="field"><span>名称（可选）</span><input id="xlname" value="${attr(title || '')}" placeholder="留空自动取文件名"></label>
-      <label class="field"><span>分类</span><select id="xlcat">${opts}</select></label>
+      <label class="field span2"><span>链接</span><input id="mgurl" value="${attr(prefill || '')}" placeholder="magnet:?xt=..."></label>
+      <label class="field"><span>名称（可选）</span><input id="mgname" value="${attr(title || '')}" placeholder="留空自动取文件名"></label>
+      <label class="field"><span>分类</span><select id="mgcat">${opts}</select></label>
     </div>
     <p class="small">${hint}</p>`,
-    {sub: sub, footer: `<button class="act" onclick="submitXunlei(this)">${action}</button><button class="ghost" onclick="closeDrawer()">取消</button>`});
+    {sub: sub, footer: `<button class="act" onclick="submitMagnet(this)">开始下载</button><button class="ghost" onclick="closeDrawer()">取消</button>`});
 }
-async function submitXunlei(btn) {
-  const url = ($('#xlurl') && $('#xlurl').value || '').trim();
+async function submitMagnet(btn) {
+  const url = ($('#mgurl') && $('#mgurl').value || '').trim();
   if (!url) { toast('请填写链接', 'err'); return; }
   if (btn) setBusy(btn, true, '提交中…');
-  const ep = XL_MODE === 'magnet' ? '/api/xunlei/magnet' : '/api/xunlei/offline';
   try {
-    const r = await api(ep, {method: 'POST', body: JSON.stringify({url, name: ($('#xlname') && $('#xlname').value || '').trim(), category: ($('#xlcat') && $('#xlcat').value) || '动画电影'})});
+    const r = await api('/api/xunlei/magnet', {method: 'POST', body: JSON.stringify({url, name: ($('#mgname') && $('#mgname').value || '').trim(), category: ($('#mgcat') && $('#mgcat').value) || '动画电影'})});
     if (!r || !r.ok) throw new Error((r && r.error) || '提交失败');
-    toast('已提交离线下载 #' + (r.job_id || ''), 'ok');
+    toast('已提交磁力下载 #' + (r.job_id || ''), 'ok');
     closeDrawer();
     if (window.gotoTask && r.job_id) setTimeout(() => gotoTask(r.job_id), 300);
   } catch (e) { toast('提交失败：' + e.message, 'err'); if (btn) setBusy(btn, false); }
@@ -363,14 +356,10 @@ async function stopTransferJob(jobId, btn) {
 async function manualShare(btn) {
   const raw = ($('#mshare') && $('#mshare').value || '').trim();
   if (!raw) { toast('请粘贴 123 分享链接，或 magnet/ed2k 链接', 'err'); return; }
-  // D-18：磁力/ed2k → VPS aria2-pro（mode=magnet）；迅雷网盘分享 → CD2 离线（Phase8 已停用）
+  // D-18：磁力/ed2k → 本机 qBittorrent（仅 magnet 受支持；ed2k 由后端明确拒绝）
   if (/^(magnet:|ed2k:)/i.test(raw)) {
     const el = $('#mshare'); if (el) el.value = '';
-    openXunleiDownload(raw, '', 'magnet'); return;
-  }
-  if (/pan\.xunlei\.com|xunlei\.com/i.test(raw)) {
-    const el = $('#mshare'); if (el) el.value = '';
-    openXunleiDownload(raw, '', 'offline'); return;
+    openMagnetDownload(raw, ''); return;
   }
   setBusy(btn, true, '解析中…');
   try {

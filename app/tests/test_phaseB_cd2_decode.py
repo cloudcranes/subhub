@@ -654,12 +654,18 @@ def test_add_offline_accepts_http_and_magnet(monkeypatch):
     assert sent["method"] == "AddOfflineFiles"
 
 
-def test_aria2_redact_hides_secrets():
-    from services import aria2_vps
-    out = aria2_vps._redact('{"token": "SECRET", "cd2_token": "CD2", "job_id": 5}')
-    assert "SECRET" not in out and "CD2" not in out.split("\"job_id\"")[0]
-    out2 = aria2_vps._redact("--qbt-pass hunter2 --magnet abc")
-    assert "hunter2" not in out2
+def test_qbt_local_errors_hide_password(monkeypatch, fresh_db):
+    """原 aria2 worker 的 _redact 用例随模块删除；同一诉求由本机 qB 链路承接：
+    任何错误文本都不得带出 QBT_LOCAL_PASS。"""
+    from core import config
+    from services import qbt_local
+    secret = "test-pw-OnlyForUnitTest"
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_ENABLED", "1")
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_PASS", secret)
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_TRANSFER_DIR", "")
+    out = qbt_local.run_job(1, "magnet:?xt=urn:btih:a", "n", "电影")
+    assert out["ok"] is False
+    assert secret not in str(out)
 
 
 def test_bp28_strm_dir_for_rejects_category_traversal():

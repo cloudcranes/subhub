@@ -1803,10 +1803,10 @@ def _run_pan(sid, apply, job_id=None):
                 db.set_pan_sched(sid, last_run=db.now(), last_status="pending", fail_count=0, next_retry=nr)
                 set_progress(sid, running=False, phase="pending", moved=0, msg=res.get("msg", ""))
             elif infra:
-                # 环境类失败（VPS 磁盘满/权限/网络）：不是内容失败，不计 fail_count。
-                # 用 ARIA2_INFRA_RETRY_MIN（默认 30 分钟）短退避，磁盘清理后即可恢复。
+                # 环境类失败（本机 qB 不可达/磁盘满/权限/网络）：不是内容失败，不计 fail_count。
+                # 用 MAGNET_INFRA_RETRY_MIN（默认 30 分钟）短退避，环境恢复后即可重试。
                 try:
-                    _ih = int(config.g("ARIA2_INFRA_RETRY_MIN", "30") or 30)
+                    _ih = int(config.g("MAGNET_INFRA_RETRY_MIN", "30") or 30)
                 except Exception:
                     _ih = 30
                 nr = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + _ih * 60))
@@ -2904,7 +2904,7 @@ def _save_pan123_group(t, picks, category, target_name):
 
 # A-32 Phase C：网盘后端层（xl / ali / quark + copy 辅助 + fallback）迁出到
 # services/transfer_backends.py；此处显式 re-export，保持 transfer.<name> 的旧调用
-# 点（services/clouds/*、services/cd2_offline.py）与 monkeypatch 语义完全不变。
+# 点（services/clouds/*）与 monkeypatch 语义完全不变。
 from services.transfer_backends import (
     _xl_enabled,
     _want_name_for,

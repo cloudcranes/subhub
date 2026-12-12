@@ -239,7 +239,7 @@ def cleanup_orphan_runs():
                         except Exception:
                             _alive_owner = False
                 else:
-                    # D-07：sid=0 的后台下载任务（迅雷/磁力/CD2）没有订阅租约，改用 job.owner 判定。
+                    # D-07：sid=0 的后台任务（本机 qBittorrent 磁力/CD2）没有订阅租约，改用 job.owner 判定。
                     # 只有记录归属进程已退出时才处理；仍存活的其它进程任务保持 running（reattach）。
                     if _jowner:
                         try:
@@ -367,7 +367,7 @@ def init():
         CREATE INDEX IF NOT EXISTS idx_ti_name ON transferred_item(name);
         -- 订阅磁力补集幂等台账（magnet_ledger）
         -- 作用：记录「某订阅提交过哪个 info_hash」，避免同一磁力在下载未落库时
-        -- 每轮重投（aria2 会回 "InfoHash ... is already registered" 并让订阅永久失败）。
+        -- 每轮重投（重复提交会被本机 qBittorrent 拒绝并让订阅永久失败）。
         CREATE TABLE IF NOT EXISTS magnet_ledger (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             ts TEXT NOT NULL,
@@ -1111,7 +1111,7 @@ def item_stats():
 
 # ── 订阅磁力补集幂等台账（magnet_ledger）──────────────────────────────────
 # 背景：磁力补集每轮重新规划，同一 info_hash 在下载尚未落库时会被反复提交；
-# aria2 对重复 add 直接回 error（"InfoHash ... is already registered"），
+# 本机 qBittorrent 对重复 add 直接回 error（"InfoHash ... is already registered"），
 # 被当成硬失败后 fail_count 单调上升并进入指数退避死循环。
 # 台账只记录「提交过什么、结果如何」，跳过判定仍以库内 existing 为准。
 MAGNET_OK_TTL_H = 720  # 成功记录的有效期（小时）：库内文件被删后仍可重补

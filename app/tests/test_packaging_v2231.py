@@ -111,18 +111,23 @@ def test_real_fpk_tree_passes_check():
 
 
 def test_env_example_has_only_safe_defaults():
+    import ipaddress
     text = (APP_DIR / ".env.example").read_text(encoding="utf-8")
     upper = text.upper()
     for bad in ("TOKEN=", "PASSWORD=", "SECRET", "COOKIE=", "APIKEY=", "API_KEY="):
         assert bad not in upper, bad
-    # 不得出现公网 IP（回环/未指定地址除外）
+    # 不得出现公网 IP（回环/未指定/私网的本机 qB 地址除外）
     ips = re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text)
     for ip in ips:
-        assert ip in ("127.0.0.1", "0.0.0.0"), ip
-    for key in ("PAN_TRANSFER_SOURCES=123", "PAN_XL=0", "CD2_OFFLINE_ENABLED=0",
-                "QBT_VPS_ENABLED=0", "XUNLEI_LOCAL_DOWNLOAD_ENABLED=0",
+        addr = ipaddress.ip_address(ip)
+        assert (addr.is_loopback or addr.is_unspecified or addr.is_private), ip
+    for key in ("PAN_TRANSFER_SOURCES=123", "PAN_XL=0",
+                "QBT_LOCAL_ENABLED=0", "QBT_LOCAL_URL=http://192.168.1.170:8079",
+                "QBT_LOCAL_TRANSFER_DIR=",
                 "SUBHUB_REQUIRE_AUTH=1", "SUBHUB_BIND=127.0.0.1"):
         assert key in text, key
+    for tok in ("ARIA2_", "QBT_VPS_", "XUNLEI_", "CD2_OFFLINE_"):
+        assert tok not in text, ".env.example 仍含 %s" % tok
 
 
 def test_install_callback_seeds_from_env_example():

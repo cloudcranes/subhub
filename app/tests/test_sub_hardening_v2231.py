@@ -366,32 +366,35 @@ def test_update_coerces_enabled_to_int(fresh_db):
     assert h.code == 400
 
 
-# ── 7. VPS 环境故障（磁盘满/权限/网络）不计失败 ────────────────────────────
-def test_infra_error_classification_and_cooldown(monkeypatch):
-    from services import aria2_vps
+# ── 7. 环境故障（磁盘满/权限/网络）不计失败 ────────────────────────────
+def test_infra_error_classification(monkeypatch, fresh_db, tmp_path):
+    """环境类失败带 infra=True（订阅侧据此做短冷却），配置类失败不带。"""
+    import urllib.error
+    from core import config
+    from services import qbt_local
 
-    assert aria2_vps._infra_error("aria2 任务结束状态 error：Write disk cache flush failure")
-    assert aria2_vps._infra_error("No space left on device: '/opt/aria2/downloads/job_1'")
-    assert aria2_vps._infra_error("创建任务下载目录失败：/opt/aria2/downloads/job_1（[Errno 28] No space left on device）")
-    assert aria2_vps._infra_error("Permission denied (publickey)")
-    # 内容类失败不能误判为环境故障，否则订阅永远拿不到正确退避
-    assert not aria2_vps._infra_error("InfoHash abc is already registered.")
-    assert not aria2_vps._infra_error("整季包没有任何文件上传成功：xxx=种子内未找到该文件")
+    # 配置缺失 = 配置问题：不按环境故障冷却，也不触发订阅批次中断
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_ENABLED", "1")
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_TRANSFER_DIR", "")
+    r = qbt_local.run_job(1, "magnet:?xt=urn:btih:" + "a" * 40, "n", "日番")
+    assert r["ok"] is False and r["infra"] is False
+    assert "QBT_LOCAL_TRANSFER_DIR" in r["error"]
 
-    aria2_vps.infra_clear()
-    assert aria2_vps.infra_blocked()[0] is False
-    left = aria2_vps._infra_trip()
-    assert left > 0
-    blocked, remain = aria2_vps.infra_blocked()
-    assert blocked is True and 0 < remain <= left
-    # 冷却期内 run_job 直接短路：不 SSH、不带 infra 之外的副作用
-    monkeypatch.setattr(aria2_vps, "enabled", lambda: True)
-    monkeypatch.setattr(aria2_vps, "require_config", lambda: None)
-    r = aria2_vps.run_job(1, "magnet:?xt=urn:btih:" + "a" * 40, "magnet", "日番",
-                          "测试", 2024, 1, 1, "1080p", ".mkv", "", "", 0)
-    assert r["ok"] is False and r["infra"] is True and "冷却" in r["error"]
-    aria2_vps.infra_clear()
-    assert aria2_vps.infra_blocked()[0] is False
+    # qB 不可达 = 环境故障
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_TRANSFER_DIR", str(tmp_path))
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_DOWNLOAD_DIR", str(tmp_path))
+
+    class _C:
+        def __init__(self, *a, **k):
+            pass
+
+        def login(self):
+            raise urllib.error.URLError("conn refused")
+
+    monkeypatch.setattr(qbt_local, "_QbtClient", _C)
+    r2 = qbt_local.run_job(2, "magnet:?xt=urn:btih:" + "b" * 40, "n", "日番")
+    assert r2["ok"] is False and r2["infra"] is True
+    assert "无法连接本机 qBittorrent" in r2["error"]
 
 
 def test_magnet_ledger_infra_short_window(fresh_db):

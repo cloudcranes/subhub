@@ -314,8 +314,10 @@ def _post_settings(monkeypatch, tmp_path, body, addr=("127.0.0.1", 12345)):
                                        ("SUBHUB_BIND", "0.0.0.0"),
                                        # R5 SEC-R5-01/02：root 落盘路径键同样仅回环可改
                                        ("JIAOFU_COOKIE_FILE", "/etc/subhub_evil.json"),
-                                       ("XUNLEI_CD2_MOUNT", "/etc"),
-                                       ("XUNLEI_SPOOL", "/etc")])
+                                       # 本机 qB 的地址与目录决定出站目标/落盘位置，同样仅回环可改
+                                       ("QBT_LOCAL_URL", "http://192.168.1.6:8079"),
+                                       ("QBT_LOCAL_DOWNLOAD_DIR", "/etc"),
+                                       ("QBT_LOCAL_TRANSFER_DIR", "/etc")])
 def test_local_only_keys_blocked_from_lan(monkeypatch, tmp_path, key, value):
     monkeypatch.setitem(config.ENV, key, "")
     h = _post_settings(monkeypatch, tmp_path, {key: value}, addr=("192.168.1.5", 5555))

@@ -3,8 +3,7 @@
 覆盖：
 - A-06/D-03：空闲点击停止不得置取消位（不毒化下一次运行）；运行中才 request_cancel。
 - A-07/D-02：单订阅手动运行预建 job 并返回 job_id；抢锁/租约失败回写 fail，不假 started。
-- A-08：qbt 密码不进本地 argv（经 stdin/env 承接）；取消时 terminate→kill 强杀。
-- A-09/D-05/D-06：staging_id 为空直接失败；移动/normalize/strm 失败 fallback=False、不删 staging、标 partial。
+- A-08：qB 密码不进请求 URL/Referer，只在登录表单 body 里（原 VPS argv/env 承接已随 qbt_vps 删除）。
 - D-07：cleanup_orphan_runs 对 sid=0 的 job 用 owner 存活判定；有 remote_id 标 orphaned，无则 interrupted；存活 owner 保留 running。
 - A-02/D-08：_run_pan 超时孤儿冷却期重跑直接失败并把预建 job 回写 fail；worker finally 必清孤儿标记。
 """
@@ -166,116 +165,41 @@ def test_run_pan_cooldown_early_fail(fresh_db, monkeypatch):
             transfer._LEASE_KEEP.pop(sid, None)
 
 
-# ────────────────────────── A-08 qbt argv 安全 / 强杀 ──────────────────────────
-def test_worker_script_keeps_password_out_of_argv(monkeypatch):
-    from services import qbt_vps
-    monkeypatch.setattr(qbt_vps, "_g", lambda k, d="": {
-        "QBT_VPS_WORKER": "/opt/qbt/qbt_job.py",
-        "QBT_VPS_QBT_PASS": "p@ss w0rd",
-        "QBT_VPS_QBT_URL": "http://127.0.0.1:8091",
-        "QBT_VPS_QBT_USER": "admin"}.get(k, d))
-    script = qbt_vps._worker_remote_script(9, "magnet:?xt=a", "n", "EMBY/_subhub_qbt/9")
-    assert "export QBT_VPS_QBT_PASS=" in script
-    assert '"$QBT_VPS_QBT_PASS"' in script
-
-
-def test_cancel_remote_uses_download_root(monkeypatch):
-    from services import qbt_vps
-    captured = {}
-    monkeypatch.setattr(qbt_vps, "_ssh_args", lambda: ["ssh", "h"])
-    monkeypatch.setattr(qbt_vps, "_g", lambda k, d="": {
-        "QBT_VPS_DOWNLOAD_ROOT": "/data/qbt/dl",
-        "QBT_VPS_QBT_PASS": "p"}.get(k, d))
-
-    def _fake_run(args, input=None, **k):
-        captured["input"] = input
-        return None
-
-    monkeypatch.setattr(qbt_vps.subprocess, "run", _fake_run)
-    qbt_vps._cancel_remote(77)
-    assert "/data/qbt/dl" in captured["input"]
-    assert "QBT_ROOT=" in captured["input"]
-
-
-# ────────────────────────── A-09/D-05/D-06 staging ──────────────────────────
-def _qbt_common(monkeypatch, qbt_vps):
-    monkeypatch.setattr(qbt_vps, "enabled", lambda: True)
-    monkeypatch.setattr(qbt_vps, "_update", lambda *a, **k: None)
-    monkeypatch.setattr(qbt_vps, "_fail", qbt_vps._fail)  # 真实 _fail 记录 fallback
-    # R2：外连凭据默认置空（安全默认），这里显式给出配置以进入下载阶段逻辑。
+# ────────────────────────── A-08 qB 凭据不进 URL ──────────────────────────
+def test_qbt_pass_only_in_form_body(monkeypatch):
+    """A-08：qB 密码不出现于请求 URL/Referer，只放在登录表单 body（POST）里。"""
     from core import config
-    monkeypatch.setitem(config.ENV, "QBT_VPS_SSH_HOST", "1.2.3.4")
-    monkeypatch.setitem(config.ENV, "QBT_VPS_SSH_USER", "root")
-    monkeypatch.setitem(config.ENV, "QBT_VPS_SSH_KEY", "/k/id_rsa")
+    from services import qbt_local
+
+    secret = "test-pw-OnlyForUnitTest"
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_URL", "http://127.0.0.1:8091")
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_USER", "admin")
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_PASS", secret)
+    seen = {}
+
+    class _Resp:
+        status = 200
+
+        def read(self):
+            return b"Ok."
+
+        def getheader(self, name, default=""):
+            return "SID=abc; path=/" if name.lower() == "set-cookie" else default
+
+    class _Opener:
+        def open(self, req, timeout=30):
+            seen["url"] = req.full_url
+            seen["referer"] = req.get_header("Referer")
+            seen["body"] = req.data or b""
+            return _Resp()
+
+    c = qbt_local._QbtClient(opener=_Opener())
+    assert c.login() is True
+    assert secret not in seen["url"] and secret not in (seen["referer"] or "")
+    assert secret.encode() in seen["body"]
 
 
-def test_qbt_staging_id_empty_fails_no_fallback(monkeypatch):
-    from services import qbt_vps
-    called = {"trash": 0}
-    _qbt_common(monkeypatch, qbt_vps)
-    monkeypatch.setattr(qbt_vps, "_run_worker", lambda *a, **k: ({"ok": True, "files": [], "staging_id": None}, False))
-    monkeypatch.setattr(qbt_vps.pan123, "trash_item", lambda *a, **k: called.__setitem__("trash", called["trash"] + 1))
-    out = qbt_vps.run_job(1, "magnet:x", "n", "电影")
-    assert out["ok"] is False and out.get("fallback") is False
-    assert called["trash"] == 0
 
-
-def test_qbt_move_fail_no_fallback_keeps_staging(monkeypatch):
-    from services import qbt_vps
-    called = {"trash": 0}
-    _qbt_common(monkeypatch, qbt_vps)
-    monkeypatch.setattr(qbt_vps, "_run_worker", lambda *a, **k: (
-        {"ok": True, "files": [{"name": "a.mkv"}], "staging_id": 555}, False))
-    monkeypatch.setattr(qbt_vps, "categories", qbt_vps.categories)
-    monkeypatch.setattr(qbt_vps.categories, "CATEGORIES", ["电影"])
-    monkeypatch.setattr(qbt_vps.categories, "rel", lambda c: "电影")
-
-    def _boom(*a, **k):
-        raise RuntimeError("move boom")
-
-    monkeypatch.setattr(qbt_vps, "_move_staging", _boom)
-    monkeypatch.setattr(qbt_vps.pan123, "trash_item", lambda *a, **k: called.__setitem__("trash", called["trash"] + 1))
-    out = qbt_vps.run_job(2, "magnet:x", "n", "电影")
-    assert out["ok"] is False and out.get("fallback") is False
-    # 失败不删 staging，可重试
-    assert called["trash"] == 0
-
-
-def test_qbt_normalize_partial_no_fallback(monkeypatch):
-    from services import qbt_vps
-    called = {"trash": 0}
-    _qbt_common(monkeypatch, qbt_vps)
-    monkeypatch.setattr(qbt_vps, "_run_worker", lambda *a, **k: (
-        {"ok": True, "files": [{"name": "a.mkv"}], "staging_id": 556}, False))
-    monkeypatch.setattr(qbt_vps.categories, "CATEGORIES", ["电影"])
-    monkeypatch.setattr(qbt_vps.categories, "rel", lambda c: "电影")
-    monkeypatch.setattr(qbt_vps, "_move_staging", lambda sid, cat, nm: "剧名")
-    monkeypatch.setattr(qbt_vps.normalize, "reorganize_show", lambda *a, **k: {"ok": False})
-    monkeypatch.setattr(qbt_vps.strm, "trigger_and_wait", lambda *a, **k: {"ok": True})
-    monkeypatch.setattr(qbt_vps.pan123, "trash_item", lambda *a, **k: called.__setitem__("trash", called["trash"] + 1))
-    out = qbt_vps.run_job(3, "magnet:x", "n", "电影")
-    assert out["ok"] is False
-    assert out.get("partial") is True and out.get("fallback") is False
-    assert out.get("stage") == "normalize"
-    # 部分失败不清理 staging，保留可重试
-    assert called["trash"] == 0
-
-
-def test_qbt_success_cleans_staging(monkeypatch):
-    from services import qbt_vps
-    called = {"trash": 0}
-    _qbt_common(monkeypatch, qbt_vps)
-    monkeypatch.setattr(qbt_vps, "_run_worker", lambda *a, **k: (
-        {"ok": True, "files": [{"name": "a.mkv"}], "staging_id": 557}, False))
-    monkeypatch.setattr(qbt_vps.categories, "CATEGORIES", ["电影"])
-    monkeypatch.setattr(qbt_vps.categories, "rel", lambda c: "电影")
-    monkeypatch.setattr(qbt_vps, "_move_staging", lambda sid, cat, nm: "剧名")
-    monkeypatch.setattr(qbt_vps.normalize, "reorganize_show", lambda *a, **k: {"ok": True})
-    monkeypatch.setattr(qbt_vps.strm, "trigger_and_wait", lambda *a, **k: {"ok": True})
-    monkeypatch.setattr(qbt_vps.pan123, "trash_item", lambda *a, **k: called.__setitem__("trash", called["trash"] + 1))
-    out = qbt_vps.run_job(4, "magnet:x", "n", "电影")
-    assert out["ok"] is True
-    assert called["trash"] == 1
 
 
 # ────────────────────────── D-07 重启孤儿判定 ──────────────────────────
