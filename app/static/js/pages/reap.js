@@ -46,18 +46,6 @@ function renderReapStats(text) {
   }
   box.innerHTML = parts.join('');
 }
-async function reapRun(fn, loading) {
-  const box = $('#reapstats');
-  if (box) box.innerHTML = '<div class="indet" role="progressbar" aria-busy="true" aria-label="处理中"></div>';
-  reapOut(loading);
-  try {
-    const r = await fn(); const s = r.out || r.error || '（无输出）';
-    reapOut(s);
-    if (box) box.innerHTML = '';
-    renderReapStats(s);
-  }
-  catch (e) { reapOut('出错：' + e.message); if (box) box.innerHTML = ''; }
-}
 async function reapScan() {
   // P2-08: in-flight 守卫，避免连点并发两次 /api/reap/scan 交替写 #reapout
   if (window._reapScanBusy) { toast('扫描进行中，请稍候', 'warn'); return; }
@@ -99,7 +87,9 @@ function _pollReapJob(jid, onTick) {
     let n = 0;
     const t = setInterval(async () => {
       n++;
-      if (n > 600) { clearInterval(t); reject(new Error('后台任务超时未完成')); return; }
+      // R5A-06：后端 reap 超时为 1800s，前端 600×2s=20min 会比后端先判超时。对齐到
+      // 960×2s=32min（留余量），否则大库扫描/清理的结果在长任务上仍不可达。
+      if (n > 960) { clearInterval(t); reject(new Error('后台任务超时未完成')); return; }
       try {
         const j = await api('/api/jobs/' + jid, {timeout: 8000});
         if (!j || !j.ok) return;

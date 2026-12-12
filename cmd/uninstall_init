@@ -11,6 +11,16 @@ if [ -x "${APPDEST}/cmd/main" ]; then
         exit 1
     fi
 else
-    echo "$(date '+%Y-%m-%d %H:%M:%S') - WARN: 找不到可执行的 ${APPDEST}/cmd/main，视为已停服" >>"${PKGVAR}/install.log" 2>/dev/null
+    # R5-D-16：cmd/main 缺失（半安装/文件损坏）不等于已停服——进程可能仍在跑，
+    # 此时应用中心继续删文件会留下孤儿进程与半残状态。无法确认停止就中止卸载。
+    _pid=""
+    [ -f "${PKGVAR}/app.pid" ] && _pid="$(head -n 1 "${PKGVAR}/app.pid" | tr -d '[:space:]')"
+    if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null \
+       && tr '\0' ' ' < "/proc/${_pid}/cmdline" 2>/dev/null | grep -q 'app\.py'; then
+        echo "$(date '+%Y-%m-%d %H:%M:%S') - ERROR: 找不到 ${APPDEST}/cmd/main，但 app.py 进程 ${_pid} 仍在运行，中止卸载" >>"${PKGVAR}/install.log" 2>/dev/null
+        echo "subhub: 找不到 cmd/main 且进程仍在运行，已中止卸载（请先手动停止 pid ${_pid}）" >&2
+        exit 1
+    fi
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - WARN: 找不到可执行的 ${APPDEST}/cmd/main，且未发现运行中的 app.py 进程，视为已停服" >>"${PKGVAR}/install.log" 2>/dev/null
 fi
 exit 0

@@ -304,14 +304,19 @@ async function loadToken() {
     const r = await api('/api/settings/access_token');
     if (!r || !r.ok) { b.innerHTML = `<div class="notice warn">${esc((r && r.error) || '读取失败')}</div>`; return; }
     const envLocked = r.source === 'env';
+    // R5E-07：SUBHUB_TOKEN_DISCLOSURE=masked 时后端只回 masked（如 ****abcd）+ masked_only，
+    // 旧前端只读 r.token → 令牌行空白、复制/重置全部不可用。这里显式支持掩码模式。
+    const maskedOnly = !!r.masked_only || (!r.token && !!r.masked);
+    const shown = r.token || r.masked || '';
     b.innerHTML = `<div class="setrow" style="grid-column:1/-1"><div style="min-width:0">
-        <b>访问令牌</b> <span class="small">${envLocked ? '（由 .env SUBHUB_TOKEN 固定，界面不可重置）' : '（保存在应用目录 access_token.txt）'}</span>
-        <div class="small" id="tokval" style="font-family:ui-monospace,Menlo,monospace;font-size:13px;word-break:break-all;margin-top:4px">${esc(r.token || '')}</div>
+        <b>访问令牌</b> <span class="small">${envLocked ? '（由 .env SUBHUB_TOKEN 固定，界面不可重置）' : (maskedOnly ? '（当前为掩码模式 SUBHUB_TOKEN_DISCLOSURE=masked，仅显示末四位）' : '（保存在应用目录 access_token.txt）')}</span>
+        <div class="small" id="tokval" style="font-family:ui-monospace,Menlo,monospace;font-size:13px;word-break:break-all;margin-top:4px">${esc(shown)}</div>
       </div>
       <div style="display:flex;gap:8px;flex:0 0 auto">
-        <button class="ghost" onclick="copyToken()">复制</button>
-        ${envLocked ? '' : '<button class="ghost" style="color:var(--err)" onclick="resetToken()">重置</button>'}
+        ${maskedOnly ? '' : '<button class="ghost" onclick="copyToken()">复制</button>'}
+        ${(envLocked || maskedOnly) ? '' : '<button class="ghost" style="color:var(--err)" onclick="resetToken()">重置</button>'}
       </div></div>
+      ${maskedOnly ? '<div class="notice warn" style="grid-column:1/-1">掩码模式下无法复制或重置令牌；如需明文请在本机回环直连访问，或把 .env 的 SUBHUB_TOKEN_DISCLOSURE 改为 local 后重启。</div>' : ''}
       <p class="small" style="grid-column:1/-1">局域网访问地址形如 http://本机IP:8788/ ，首次输入令牌即可，浏览器会记住 30 天。</p>`;
     window.__TOKEN = r.token || '';
   } catch (e) {

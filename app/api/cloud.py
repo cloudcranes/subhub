@@ -4,6 +4,7 @@
 """
 
 from core import config, db, log
+from core.errtext import safe_err
 from integrations import pan, pan123, cd2
 
 ROOT_PREFIX = "/123云盘/EMBY"
@@ -209,7 +210,7 @@ def handle(h, path, method, q, body):
                 h._json(200, {"success": True, "path": p, "items": items, "via": "pan123",
                               "cd2_error": str(e_cd2)[:120]})
             except Exception as e:
-                h._json(200, {"success": False, "path": p, "items": [], "error": str(e)})
+                h._json(200, {"success": False, "path": p, "items": [], "error": safe_err(e)})
         return True
 
     if path == "/api/cloud/rename" and method == "POST":
@@ -274,7 +275,7 @@ def handle(h, path, method, q, body):
             except Exception as e2:
                 # A-39：异常通知写入失败需记录（审计/告警写路径）。
                 log.err("cloud.rename.notif_exc", e2)
-            h._json(200, {"success": False, "error": str(e), "strm": _strm_state})
+            h._json(200, {"success": False, "error": safe_err(e), "strm": _strm_state})
         return True
 
     if path == "/api/cloud/mkdir" and method == "POST":
@@ -308,7 +309,7 @@ def handle(h, path, method, q, body):
                 new_id = pan123.ensure_folder(fid, name)
                 h._json(200, {"success": True, "fileId": new_id, "via": "pan123"})
         except Exception as e:
-            h._json(200, {"success": False, "error": str(e)})
+            h._json(200, {"success": False, "error": safe_err(e)})
         return True
 
     if path == "/api/cloud/delete" and method == "POST":
@@ -344,7 +345,7 @@ def handle(h, path, method, q, body):
                 db.add_notif("err", "删除异常 · %s：%s" % (p, str(e)[:120]), kind="cloud_delete", target=p)
             except Exception:
                 pass
-            h._json(200, {"success": False, "error": str(e)})
+            h._json(200, {"success": False, "error": safe_err(e)})
         return True
 
     if path == "/api/strm/run" and method == "POST":
@@ -358,6 +359,6 @@ def handle(h, path, method, q, body):
                 db.add_notif("err", "strm 生成失败 · %s" % str(e)[:120], kind="strm_run", target="123")
             except Exception:
                 pass
-            h._json(200, {"ok": False, "error": str(e)})
+            h._json(200, {"ok": False, "error": safe_err(e)})
         return True
     return False

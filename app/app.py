@@ -292,7 +292,14 @@ def _effective_client_ip(client_address, headers):
         except Exception:
             xff = ""
         if xff:
-            return xff.split(",")[0].strip()
+            # SEC-R5-06：XFF 是「客户端, 代理1, 代理2…」逐跳追加的，最左段由客户端自填。
+            # 取最左段可被 `X-Forwarded-For: 127.0.0.1` 直接伪造成回环。改为从右向左
+            # 剥离已登记的可信代理，返回第一个不可信跳。
+            hops = [x.strip() for x in xff.split(",") if x.strip()]
+            for hop in reversed(hops):
+                if hop.lower() not in tp:
+                    return hop
+            return hops[0]
     return peer
 
 
@@ -474,6 +481,10 @@ def _mgmt_allowed(client_address, headers, token, query_token="", allow_query=Tr
 
 
 def _login_page():
+    # R5E-05：action 必须是带前缀的绝对路径。旧实现用相对 "__auth"，以
+    # http://host:8788/app/subhub（无尾斜杠）打开时浏览器解析成 /app/__auth，
+    # 不命中前缀内的登录分支，提交即失败。
+    action = (_cookie_path().rstrip("/") or "") + "/__auth"
     return ("""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SubHub · 访问校验</title>
@@ -484,10 +495,10 @@ h1{font-size:16px;margin:0 0 6px}p{color:#8b98a9;font-size:12px;margin:0 0 16px}
 input{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:9px;border:1px solid #2d3a4b;background:#0f1620;color:#e6edf3;font-size:14px}
 button{margin-top:12px;width:100%;padding:10px;border:0;border-radius:9px;background:#3b82f6;color:#fff;font-size:14px;cursor:pointer}
 .err{color:#f87171;font-size:12px;margin-top:10px;display:none}</style></head>
-<body><form class="card" method="post" action="__auth">
+<body><form class="card" method="post" action="__SUBHUB_AUTH_ACTION__">
 <h1>SubHub 访问校验</h1><p>请输入访问令牌（在飞牛桌面端设置中查看，或查看应用目录 access_token.txt）。</p>
 <input name="token" type="password" autofocus autocomplete="off" placeholder="访问令牌">
-<button type="submit">进入</button><div class="err">令牌不正确</div></form></body></html>""", "text/html; charset=utf-8")
+<button type="submit">进入</button><div class="err">令牌不正确</div></form></body></html>""".replace("__SUBHUB_AUTH_ACTION__", action), "text/html; charset=utf-8")
 
 
 class _BodyError(Exception):
@@ -707,8 +718,10 @@ class H(BaseHTTPRequestHandler):
                     self._status = 303
                     return True
                 _auth_fail_hit(_aip)
+                # R5E-06：登录失败要回登录页（401），旧实现丢弃 html、回裸 JSON，
+                # 页面里的「令牌不正确」永远不显示。
                 html, ctype = _login_page()
-                return self._json(401, {"ok": False, "error": "invalid token", "reqid": reqid})
+                return self._html(401, html)
             # 本机可查询访问令牌（供飞牛桌面端提示，不对外暴露）。
             # 网关（unix socket）路径默认拒绝：非管理员 fnOS 账号也能经网关进来。
             if method == "GET" and path == "/api/access_token":

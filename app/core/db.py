@@ -258,6 +258,38 @@ def cleanup_orphan_runs():
                     c.execute("UPDATE job SET status='interrupted', "
                               "message=CASE WHEN message IS NULL OR message='' THEN '进程重启中断' "
                               "ELSE message || '（进程重启中断）' END WHERE id=?", (jr["id"],))
+            # R5C-06：queued 行（预建后、worker 回写 running 前进程被杀，或批量投递中途崩溃）
+            # 不在上面 running 扫描范围内，会永久停在「排队中」。ts 早于本次启动 60s 以上、
+            # 且归属进程已不在（有 sid 看订阅租约，无 sid 看 job.owner）才判失败。
+            qrows = c.execute("SELECT id, sid, owner, ts FROM job WHERE status='queued'").fetchall()
+            for qr in qrows:
+                try:
+                    _qts = time.mktime(time.strptime(str(qr["ts"]), "%Y-%m-%d %H:%M:%S"))
+                except Exception:
+                    _qts = 0.0
+                if _qts >= _BOOT_TS - 60:
+                    continue
+                _qsid = qr["sid"]
+                _qowner = qr["owner"] or ""
+                _qalive = False
+                if _qsid:
+                    pr = c.execute("SELECT run_owner FROM pan_sub WHERE id=?", (_qsid,)).fetchone()
+                    if pr and pr["run_owner"]:
+                        try:
+                            _qalive = bool(_pid_alive(pr["run_owner"]))
+                        except Exception:
+                            _qalive = False
+                elif _qowner:
+                    try:
+                        _qalive = bool(_pid_alive(_qowner))
+                    except Exception:
+                        _qalive = False
+                if _qalive:
+                    continue
+                c.execute("UPDATE job SET status='fail', stage='failed', "
+                          "message=CASE WHEN message IS NULL OR message='' THEN '重启前排队未执行' "
+                          "ELSE message || '（重启前排队未执行）' END "
+                          "WHERE id=? AND status='queued'", (qr["id"],))
     except Exception as e:
         # D1-P2-6：不再静默吞异常——孤儿清理失败需可观测，否则故障被掩盖。
         try:
@@ -929,7 +961,7 @@ def set_job_remote(jid, remote_id=None, owner=None):
     with _lock, connx() as c:
         c.execute("UPDATE job SET %s WHERE id=?" % ",".join(sets), vals)
 
-def update_job(jid, status, message, detail=None):
+def update_job(jid, status, message, detail=None, guard=None):
     """更新 job 状态；stage 由 status 自动映射并「一律回写」，人工复核状态同时置 review=1。
 
     旧实现只有映射命中才写 stage（if stage:），导致 status=skip/interrupted 等未映射状态
@@ -941,9 +973,25 @@ def update_job(jid, status, message, detail=None):
         flag_review 写入的 raw_name/category/path 抹掉，人工复核卡片随之失去关联线索。
       - detail 为 dict 且 job 处于 review=1 时，新 detail 缺 raw_name/category/path 的键
         从旧 detail 补齐，保证收尾 update_job(jid, 终态, msg, res) 不覆盖复核线索。
+
+    R5C-01（guard）：可选回调 (当前 status, 新 status) -> bool，True 表示保留当前状态、不写。
+    「读当前 status → 判定 → 写」在同一把 _lock、同一个连接事务内完成，消除调用方
+    「先 get_job 再 update_job」的读-判定-写窗口（超时回调与收尾线程互相覆盖终态）。
+    返回 True=已写，False=被 guard 拦下。
     """
     stage = _STAGE_BY_STATUS.get(status) or "failed"
     with _lock, connx() as c:
+        if guard is not None:
+            try:
+                _row = c.execute("SELECT status FROM job WHERE id=?", (int(jid),)).fetchone()
+                _cur = str((_row["status"] if _row is not None else "") or "")
+            except Exception:
+                _cur = ""
+            try:
+                if _cur and guard(_cur, str(status)):
+                    return False
+            except Exception:
+                pass
         if detail is None:
             c.execute("UPDATE job SET status=?, message=?, stage=? WHERE id=?",
                       (status, message, stage, jid))
@@ -969,6 +1017,7 @@ def update_job(jid, status, message, detail=None):
                        stage, jid))
         if status == "manual_review":
             c.execute("UPDATE job SET review=1 WHERE id=?", (jid,))
+        return True
 
 
 # ── 阶段 A：transferred_item 文件级幂等台账 ──────────────────────────────

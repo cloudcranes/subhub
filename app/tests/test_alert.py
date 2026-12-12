@@ -25,8 +25,11 @@ def sent(monkeypatch):
     def _configured():
         return True
 
-    def _send(text, title=""):
+    def _send(text, title="", on_done=None):
         box.append((title, text))
+        # R5A-03：alert 现在把冷却记账挂在真正投递完成的回调上；这里同步回调模拟送达。
+        if on_done is not None:
+            on_done({"ok": True, "sent": 1, "errors": []})
         return {"ok": True, "queued": True}
 
     monkeypatch.setattr(notify, "configured", _configured)

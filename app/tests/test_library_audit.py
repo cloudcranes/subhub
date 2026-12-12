@@ -46,6 +46,22 @@ def test_same_title_different_media_are_parallel_not_duplicates():
     assert not any(x.get("type") == "merge_folder" for x in b["actions"])
 
 
+def test_audit_persists_full_entries_when_paged(monkeypatch, tmp_path):
+    """R5C-04：limit/offset 只影响本次返回，落盘必须是完整 entries。"""
+    monkeypatch.setattr(library_audit, "AUDIT_FILE", str(tmp_path / "audit.json"))
+    monkeypatch.setattr(library_audit, "OVERRIDE_FILE", str(tmp_path / "ov.json"))
+    monkeypatch.setattr(library_audit, "_CACHE", {})
+    monkeypatch.setattr(library_audit, "scan_category",
+                        lambda cat: [_entry("a", name="A (2026)", title="A"),
+                                     _entry("b", name="B (2026)", title="B")])
+    monkeypatch.setattr(library_audit, "match_entry",
+                        lambda e, **kw: ({"status": "unmatched", "reason": "test"}, []))
+    d = library_audit.audit_library(category="日番", refresh=True, limit=1, offset=0)
+    assert d["total"] == 2 and len(d["items"]) == 1
+    saved = json.loads(open(str(tmp_path / "audit.json"), encoding="utf-8").read())
+    assert saved["total"] == 2 and len(saved["items"]) == 2
+
+
 def test_same_tmdb_is_duplicate_with_merge_action():
     a = _entry("a", "X", "X", "2026", "日番", 1, "tv", 1)
     b = _entry("b", "X (2026)", "X", "2026", "日番", 1, "tv", 2)

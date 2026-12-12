@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # SubHub 上线脚本 —— 需以 root 执行：sudo bash deploy_subhub.sh
 #
-# 首选路径：应用中心标准安装/升级（appcenter-cli install-fpk），自动处理启停/数据迁移/回滚。
-# 备选路径：--manual 直接把干净代码精确铺进 APPDEST 再重启（脚本自带快照+备份+回滚）。
+# 首选路径：应用中心标准安装（appcenter-cli install-fpk）。对【已安装】应用它只校验、不替换文件、
+#           不重启，脚本此时以退出码 2 中止并提示改用 --manual（R5-D-05）。
+# 备选路径：--manual 直接把干净代码精确铺进 APPDEST 再重启（脚本自带快照+备份+回滚）；已安装应用的升级实际只能走这条。
 #
 # 用法：
 #   sudo bash deploy_subhub.sh                # 首选：install-fpk 标准升级
@@ -16,7 +17,9 @@ PKGVAR="/vol1/@appdata/subhub"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 SNAP_TAG="deploy-$STAMP"
 BACKUP="/vol1/@appdata/subhub-backup/deploy-$STAMP"
-PORT="$(grep -E '^[[:space:]]*(export[[:space:]]+)?PORT[[:space:]]*=' "$PKGVAR/.env" 2>/dev/null | tail -1 | sed -E 's/^[^=]*=//; s/#.*$//' | tr -d '[:space:]\"')"
+# R5-D-06：单引号也必须剥掉（fnOS/用户手写常见 PORT='8790'）；否则脚本回退 8788
+# 而应用按 config._load 的口径监听 8790，健康门连错端口，把正常服务判成失败并触发假回滚。
+PORT="$(grep -E '^[[:space:]]*(export[[:space:]]+)?PORT[[:space:]]*=' "$PKGVAR/.env" 2>/dev/null | tail -1 | sed -E 's/^[^=]*=//; s/#.*$//' | tr -d "[:space:]\"'")"
 
 log(){ echo "[deploy] $*"; }
 die(){ echo "[deploy] ERROR: $*" >&2; exit 1; }
@@ -31,6 +34,9 @@ if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
   log "⚠ PORT=$PORT 超出 1-65535，回退 8788"; PORT=8788
 fi
 HEALTH="http://127.0.0.1:${PORT}/api/health"
+# R5-D-05：期望上线的版本取自源码单一事实源 app/core/version.py（与 manifest / index.html 同源）。
+EXPECT_VER="$(sed -n -E "s/^VERSION[[:space:]]*=[[:space:]]*['\"]([^'\"]+)['\"].*/\1/p" "$FPK_DIR/app/core/version.py" 2>/dev/null | head -1)"
+[ -n "$EXPECT_VER" ] || log "⚠ 无法从 $FPK_DIR/app/core/version.py 解析 VERSION，健康门将不做版本断言"
 
 # 一致性备份/在途任务统计都要 python（venv 优先，其次系统 python3）。
 _find_py(){
@@ -41,9 +47,19 @@ _find_py(){
 
 snapshot_and_backup(){
   log "btrfs 快照 $SNAP_TAG"
-  btrfs subvolume show "$PKGVAR" >/dev/null 2>&1 && \
-    btrfs subvolume snapshot -r "$PKGVAR" "${PKGVAR}-snap-$SNAP_TAG" && log "快照=${PKGVAR}-snap-$SNAP_TAG" || \
-    log "⚠ 非独立 subvolume，跳过 btrfs"
+  # R5-D-14：区分「根本不是 subvolume（正常跳过）」与「是 subvolume 但快照失败（磁盘满/权限）」，
+  # 旧实现把两者都记成「非独立 subvolume，跳过 btrfs」，失败被伪装成正常跳过。
+  if ! btrfs subvolume show "$PKGVAR" >/dev/null 2>&1; then
+    log "PKGVAR 非 btrfs subvolume（或未安装 btrfs），跳过快照"
+  elif btrfs subvolume snapshot -r "$PKGVAR" "${PKGVAR}-snap-$SNAP_TAG"; then
+    log "快照=${PKGVAR}-snap-$SNAP_TAG"
+    # R5-D-14：快照此前只创建不清理，会无限累积；与 deploy-* 备份一致只保留最近 3 份。
+    ls -1dt "${PKGVAR}"-snap-deploy-* 2>/dev/null | tail -n +4 | while read -r old; do
+      log "清理旧快照 ${old}"; btrfs subvolume delete "$old" 2>/dev/null || true
+    done
+  else
+    log "⚠ btrfs 快照失败（磁盘满或权限不足）；继续部署，数据回滚将只能依赖 $BACKUP"
+  fi
   log "数据备份 → $BACKUP"
   mkdir -p "$BACKUP" || die "无法创建备份目录 $BACKUP"
   # R4-D P1-1：数据库必须做一致性备份（python sqlite3.backup + PRAGMA integrity_check），
@@ -97,12 +113,20 @@ PYEOF
 }
 
 verify_health(){
-  local body=""
+  local body="" ok=0
   for i in $(seq 1 20); do
     body="$(curl -fsS -m 3 "$HEALTH" 2>/dev/null || true)"
-    echo "$body" | grep -q '"ok": *true' && { log "✅ 健康：$body"; return 0; }
+    if echo "$body" | grep -q '"ok": *true'; then
+      # R5-D-05：健康门必须断言「线上版本 == 源码版本」。旧实现只 grep ok:true，
+      # install-fpk 对已装应用不替换时旧进程照样健康，脚本却打印「上线成功」。
+      if [ -z "$EXPECT_VER" ] || echo "$body" | grep -q "\"version\": *\"${EXPECT_VER}\""; then
+        ok=1; break
+      fi
+      log "⚠ 服务健康但版本不符（期望 ${EXPECT_VER}）：$body"
+    fi
     sleep 2
   done
+  [ "$ok" = 1 ] && { log "✅ 健康：$body"; return 0; }
   log "❌ 健康校验失败（最后响应：${body:-<空>}）"
   return 1
 }
@@ -126,7 +150,10 @@ if [ "${1:-}" != "--manual" ]; then
     fi
   elif echo "$OUT" | grep -q "is installed"; then
     # 实测：应用中心对「已安装」应用只校验版本，不替换文件、不重启（manifest 版本 bump 也不行）。
-    log "⚠ 应用中心回了 is installed —— 很可能并未升级；若健康校验失败请改用 --manual"
+    # R5-D-05：此时线上仍是旧代码，旧进程必然通过健康门，绝不能再往下走并打印「上线成功」。
+    log "❌ 应用中心回了 is installed —— 并未升级，线上仍是旧代码。已备份 $BACKUP"
+    log "   请改用：sudo bash $0 --manual"
+    exit 2
   fi
   verify_health || die "安装完成但健康校验失败（若上面提示 is installed，请改用 sudo bash $0 --manual）；快照 ${PKGVAR}-snap-$SNAP_TAG"
   log "上线成功（install-fpk）。代码=${APPDEST} 数据=${PKGVAR}"
@@ -150,7 +177,12 @@ _prune_backups(){
 }
 _prune_backups
 log "备份当前代码 → $BACKUP/app.old"
-mkdir -p "$BACKUP/app.old"; rsync -a "$APPDEST/" "$BACKUP/app.old/"
+mkdir -p "$BACKUP/app.old" || die "无法创建 $BACKUP/app.old"
+# R5-D-04：备份失败（磁盘满/文件不可读/中断）必须中止部署。旧实现不查退出码，
+# app.old 不完整时健康失败会触发 _rollback_code 的 rsync --delete，把 APPDEST 里
+# 「备份中缺失」的线上源码（core/*.py、api/*.py）一并删掉，回滚反而扩大故障。
+rsync -a --exclude='*.sock' --exclude='app.log*' --exclude='*.log' --exclude='*.log.lock' \
+  "$APPDEST/" "$BACKUP/app.old/" || die "备份当前代码失败（磁盘满或文件不可读），中止部署（服务未动）"
 
 # 运行时资产排除（绝不覆盖/删除）
 EXC=( --exclude='.env' --exclude='.env.example' --exclude='*.db' --exclude='*.db-wal' --exclude='*.db-shm' --exclude='*.db-*'
@@ -166,7 +198,24 @@ EXC=( --exclude='.env' --exclude='.env.example' --exclude='*.db' --exclude='*.db
 # 旧实现 config 分支既不起服也不回滚（服务被留在停机态），回滚 rsync 也不查退出码。
 _rollback_code(){
   log "回滚代码到 $BACKUP/app.old"
-  appcenter-cli stop subhub 2>/dev/null || true; sleep 1
+  # R5-D-04：回滚用 rsync --delete，备份不完整时会把 APPDEST 中缺失的线上源码删掉；
+  # 先确认备份里确有 app.py 与 core/，否则宁可不回滚，交给人工。
+  if [ ! -f "$BACKUP/app.old/app.py" ] || [ ! -d "$BACKUP/app.old/core" ]; then
+    log "❌ 备份 $BACKUP/app.old 不完整（缺 app.py 或 core/），拒绝执行 rsync --delete 回滚，需人工介入"
+    return 1
+  fi
+  appcenter-cli stop subhub 2>/dev/null || true
+  # R5-D-12：回滚路径也必须确认端口真的释放（正常停服路径有 30s 确认，回滚路径只 sleep 1），
+  # 否则 rsync 会把旧代码铺进仍在运行的服务目录。
+  _rb_i=0
+  while [ "$_rb_i" -lt 30 ]; do
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then break; fi
+    sleep 1; _rb_i=$((_rb_i+1))
+  done
+  if [ "$_rb_i" -ge 30 ]; then
+    log "❌ 回滚前停服失败：端口 $PORT 仍在监听，APPDEST 可能处于新旧混合状态，需人工介入"
+    return 1
+  fi
   if ! rsync -a --delete "$BACKUP/app.old/" "$APPDEST/"; then
     log "❌ 回滚 rsync 失败，APPDEST 可能处于新旧混合状态，需人工介入"
     return 1
@@ -174,7 +223,11 @@ _rollback_code(){
   chown -R root:root "$APPDEST" 2>/dev/null || true
   find "$APPDEST" -path "$APPDEST/venv" -prune -o -name '*.py' -exec chmod 644 {} + 2>/dev/null || true
   find "$APPDEST" -path "$APPDEST/venv" -prune -o -type d -exec chmod 755 {} + 2>/dev/null || true
-  appcenter-cli start subhub 2>/dev/null || true
+  # R5-D-12：start 失败不再被 || true 吞掉——回滚未完成必须让调用方知道。
+  if ! appcenter-cli start subhub 2>/dev/null; then
+    log "❌ 回滚后起服失败（appcenter-cli start 非 0），回滚未完成，需人工介入"
+    return 1
+  fi
   return 0
 }
 
@@ -190,7 +243,13 @@ drain_inflight(){
     if ! n="$("$_py" -c 'import sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
 try:
-    print(c.execute("SELECT count(*) FROM job WHERE status=?", ("running",)).fetchone()[0])
+    n = c.execute("SELECT count(*) FROM job WHERE status=?", ("running",)).fetchone()[0]
+    # R5-D-11：活动下载（download_task.downloading）此前完全不计入排空
+    try:
+        n += c.execute("SELECT count(*) FROM download_task WHERE status=?", ("downloading",)).fetchone()[0]
+    except sqlite3.Error:
+        pass
+    print(n)
 finally:
     c.close()' "$PKGVAR/subhub.db" 2>/dev/null)"; then
       log "⚠ 读取在途任务数失败（DB 忙或表结构变化），放弃排空检查并继续部署（在途转存会被中断）"
@@ -204,6 +263,9 @@ finally:
     sleep 5; waited=$((waited+5))
   done
   log "⚠ 仍有 ${n} 个任务在跑，超时 ${max}s，继续部署（这些任务会被中断）"
+  # R5-D-11：需要「排不空就不部署」时设 DEPLOY_DRAIN_STRICT=1（默认仍只告警）。
+  [ "${DEPLOY_DRAIN_STRICT:-0}" = "1" ] && die "DEPLOY_DRAIN_STRICT=1 且在途任务未排空，中止部署（服务未动）"
+  return 0
 }
 drain_inflight
 log "停服（应用中心）"
@@ -239,7 +301,26 @@ if [ -d "$FPK_DIR/config" ]; then
     exit 1
   fi
 fi
-
+# R5-D-01：--manual 是 live 唯一可用的升级路径（install-fpk 对已装应用不替换），
+# 只铺 app/ 与 config/ 会让 cmd/（应用中心调用的生命周期脚本）、manifest、i18n/、wizard/、ICON*
+# 永远停在旧版——R4-T2 对 cmd/main 与 5 个回调的修复因此完全不上线。逐项同步，缺项即回滚。
+_extra_failed=0
+for item in cmd manifest i18n wizard ICON.PNG ICON_256.PNG; do
+  [ -e "$FPK_DIR/$item" ] || continue
+  if [ -d "$FPK_DIR/$item" ]; then
+    mkdir -p "$APPDEST/$item"
+    rsync -a "${EXC[@]}" "$FPK_DIR/$item/" "$APPDEST/$item/" || _extra_failed=1
+  else
+    rsync -a "$FPK_DIR/$item" "$APPDEST/" || _extra_failed=1
+  fi
+done
+if [ "$_extra_failed" -ne 0 ]; then
+  log "❌ rsync 同步 cmd/manifest/i18n/wizard/ICON 失败，回滚代码后中止部署"
+  _rollback_code || true
+  verify_health || log "⚠ 回滚后健康校验失败，需人工介入"
+  exit 1
+fi
+log "已同步 app/ config/ cmd/ manifest i18n/ wizard/ ICON*（版本 ${EXPECT_VER:-未知}）"
 # rsync -a 保留源码属主（Harness），必须归一到 root:root + 常规权限，否则应用中心拉起可能读不到。
 log "修正属主与权限"
 chown -R root:root "$APPDEST" 2>/dev/null || true
@@ -247,9 +328,11 @@ find "$APPDEST" -path "$APPDEST/venv" -prune -o -name '*.py' -exec chmod 644 {} 
 find "$APPDEST" -path "$APPDEST/venv" -prune -o -type d -exec chmod 755 {} + 2>/dev/null || true
 
 log "起服（应用中心）"
+# R5-D-22：手动兜底改为调用 cmd/main start（它有 venv→系统 python 回退、统一的 PID/日志口径），
+# 旧实现硬编码 $PKGVAR/venv/bin/python，venv 损坏时既起不来也只写 subhub.log。
 appcenter-cli start subhub 2>/dev/null || {
-  ( cd "$APPDEST" && env SUBHUB_ENV="$PKGVAR/.env" SUBHUB_DB="$PKGVAR/subhub.db" SUBHUB_PREFIX="/app/subhub" PORT="$PORT" \
-      "$PKGVAR/venv/bin/python" "$APPDEST/app.py" >> "$PKGVAR/subhub.log" 2>&1 & echo $! > "$PKGVAR/app.pid" )
+  log "⚠ appcenter-cli start 失败，改用 $APPDEST/cmd/main start"
+  bash "$APPDEST/cmd/main" start || log "❌ cmd/main start 也失败，将进入健康门与回滚流程"
 }
 
 if ! verify_health; then
@@ -260,7 +343,15 @@ if ! verify_health; then
     else
       log "❌ 回滚后健康校验仍失败，需人工介入（APPDEST=$APPDEST）"
     fi
+    # R5A-02 / R5-D-02：此刻服务已被回滚流程拉起，绝不能提示直接 cp 覆盖主库——
+    # 运行中覆盖会让 SQLite 在旧主库上重放不属于它的 WAL，库损坏。必须先停服、删 wal/shm。
+    die "已回滚代码。数据回滚必须【先停服】，照抄顺序执行（服务运行中覆盖主库会损坏 SQLite）：
+  appcenter-cli stop subhub
+  rm -f $PKGVAR/subhub.db-wal $PKGVAR/subhub.db-shm
+  cp -a $BACKUP/subhub.db $PKGVAR/subhub.db
+  appcenter-cli start subhub
+  （或用 btrfs 快照 ${PKGVAR}-snap-$SNAP_TAG 整体恢复）"
   fi
-  die "已回滚代码。数据回滚：cp -a $BACKUP/subhub.db* $PKGVAR/ 或快照 ${PKGVAR}-snap-$SNAP_TAG"
+  die "代码回滚未完成（见上），APPDEST 可能处于新旧混合状态，需人工介入；数据备份在 $BACKUP"
 fi
 log "上线成功（manual）。快照=${PKGVAR}-snap-$SNAP_TAG 备份=$BACKUP"

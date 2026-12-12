@@ -150,7 +150,13 @@ def _year_of_show_dir(show_dir):
 
 
 def _pack_files(it, quality_cap=0):
-    """整季包：把种子内文件清单解析成 [{name,size_bytes,ext,eps}]（只留能解析出集号的视频）。"""
+    """整季包：把种子内文件清单解析成 [{name,size_bytes,ext,eps}]（只留能解析出集号的视频）。
+
+    eps 元素为 (season, episode, season_known)：显式 SxxExx（含显式 S00 特别篇）时
+    season_known=True；仅靠「第01集/01/E01」兜底解析出集号时 season=0、season_known=False，
+    由 plan_for_sub 归一到订阅季号。R5-G-01：旧实现用 season=0 同时表示两种情况，
+    会把显式 S00E02 改写成 S02E02。
+    """
     out = []
     for f in (it.get("files") or []):
         if not isinstance(f, dict):
@@ -163,10 +169,10 @@ def _pack_files(it, quality_cap=0):
         ext = os.path.splitext(nm)[1].lower()
         if ext not in magnet_search.VIDEO_EXTS:
             continue
-        eps = episodes.eps_from_filename(nm)
+        eps = [(int(s), int(e), True) for (s, e) in episodes.eps_from_filename(nm)]
         if not eps:
             # F-1：内层文件名无 SxxExx（如「第01集」「01」「E01」）时，兜底用 normalize._parse_episode
-            # 解析集号，season 记为 0（未知季）；plan_for_sub 消费时把 0 归一到订阅季号
+            # 解析集号，season 记为 0 且 season_known=False；plan_for_sub 消费时把 0 归一到订阅季号
             # （season_no or 1），否则会被 season_no>0 的过滤丢弃、且与 _ex_pairs 键对不上。
             try:
                 from services import normalize as _nmz
@@ -174,7 +180,7 @@ def _pack_files(it, quality_cap=0):
             except Exception:
                 _ep = None
             if _ep:
-                eps = [(0, int(_ep))]
+                eps = [(0, int(_ep), False)]
         if not eps:
             continue
         out.append({"name": nm, "size_bytes": int(f.get("size_bytes") or 0),
@@ -328,15 +334,17 @@ def plan_for_sub(sub, apply=False):
             continue
         if files:
             for f in files:
-                for (s, e) in f["eps"]:
+                for (s, e, known) in f["eps"]:
                     s = int(s)
-                    if s == 0:
-                        # F-1 兜底条目（内层文件名无季号，_pack_files 记 season=0）：
+                    if not known:
+                        # F-1 兜底条目（内层文件名无季号，_pack_files 记 season=0 且 known=False）：
                         # 原实现会被下面的 season_no>0 过滤直接丢弃（兜底等于死代码），
                         # 且落成 S00 与 _ex_pairs 的键（default_season or 1）对不上导致去重失效。
                         # 归一到订阅季号（订阅无季号时按第 1 季，与 _ex_pairs 口径一致）。
                         s = int(season_no or 1)
                     elif season_no > 0 and s != season_no:
+                        # R5-G-01：显式 S00（特别篇）保留 0，不归一到订阅季号；
+                        # 只有「无季号」的兜底项才按订阅季处理（见上一分支）。
                         continue
                     key = (s, int(e))
                     if key in ex_pairs:

@@ -91,16 +91,27 @@ def fire(key, title, text, cooldown=None):
                 _INFLIGHT.discard(key)
             log.warn("alert.no_channel", None, "key=%s title=%s %s" % (key, title, body[:200]))
             return False
-        res = notify.send(body, title=title)
+        # R5A-03：notify.send 只代表「已入队」。冷却记账必须等后台真正投递完成——
+        # 把 on_done 回调传给 notify，成功才写 _LAST；失败只留日志，下次仍可重试。
+        # _INFLIGHT 保持到投递结束，避免同一 key 在发送期间重复入队。
+        def _done(res):
+            _ok = bool(isinstance(res, dict) and res.get("ok") and not (res.get("errors") or []))
+            with _LOCK:
+                _INFLIGHT.discard(key)
+                if _ok:
+                    _LAST[key] = now
+                    _prune(now, cd)
+            if _ok:
+                log.info("alert.fired", "key=%s title=%s" % (key, title))
+            else:
+                log.warn("alert.send_failed", None,
+                         "key=%s title=%s res=%s" % (key, title, str(res)[:200]))
+
+        res = notify.send(body, title=title, on_done=_done)
         ok = bool(isinstance(res, dict) and res.get("ok"))
-        with _LOCK:
-            _INFLIGHT.discard(key)
-            if ok:
-                _LAST[key] = now
-                _prune(now, cd)
-        if ok:
-            log.info("alert.fired", "key=%s title=%s" % (key, title))
-        else:
+        if not ok:
+            with _LOCK:
+                _INFLIGHT.discard(key)
             log.warn("alert.send_failed", None, "key=%s title=%s res=%s" % (key, title, str(res)[:200]))
         return ok
     except Exception as e:

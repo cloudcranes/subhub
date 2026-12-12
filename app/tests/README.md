@@ -2,9 +2,9 @@
 
 零依赖单测（pytest，stdlib 为主），`conftest.py` 把 `SUBHUB_DB` 指向临时库，不污染生产。
 
-运行：
+运行（本仓库布局是 `app/`；根目录也可 `make test`）：
 ```
-cd fpk/app && ./run_tests.sh            # 或 python3 -m pytest tests
+cd app && ./run_tests.sh                # 或 python3 -m pytest tests
 ```
 
 覆盖（护栏）：
@@ -16,4 +16,5 @@ cd fpk/app && ./run_tests.sh            # 或 python3 -m pytest tests
 - `test_cancel.py`：取消 token 命名空间（r:/j:）+ 取消请求计数
 - `test_api_subs.py`：创建订阅参数校验（缺字段/非法 cron → 400，正常 → 200）
 
-建议接入 CI：`python3 -m pytest tests -q` 作为合并前门槛。
+CI 已执行 `make test`（根目录 `.gitea/workflows/ci.yml`）；本地同样可用
+`python3 -m pytest tests -q` 作为合并前门槛。

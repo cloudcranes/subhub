@@ -96,6 +96,23 @@ def test_orphan_cleanup_spares_jobs_created_by_this_process(fresh_db):
     assert old["status"] == "interrupted", dict(old)    # 遗留仍清理
 
 
+def test_orphan_cleanup_fails_stale_queued_jobs(fresh_db):
+    """R5C-06：上次进程遗留的 queued 行（ts 早于启动 60s）标失败，本进程刚建的行保留。"""
+    db = fresh_db
+    live_jid = db.add_job("pan_run", "tq", "queued", "本进程排队中")
+    old_jid = db.add_job("pan_run", "tq", "queued", "上次进程排队中")
+    with db.connx() as conn:
+        conn.execute("UPDATE job SET ts=? WHERE id=?",
+                     ("2000-01-01 00:00:00", int(old_jid)))
+    db.cleanup_orphan_runs()
+    with db.connx() as conn:
+        live = conn.execute("SELECT status, stage FROM job WHERE id=?", (int(live_jid),)).fetchone()
+        old = conn.execute("SELECT status, stage, message FROM job WHERE id=?", (int(old_jid),)).fetchone()
+    assert live["status"] == "queued", dict(live)
+    assert old["status"] == "fail" and old["stage"] == "failed", dict(old)
+    assert "重启前排队未执行" in (old["message"] or "")
+
+
 if __name__ == "__main__":
     # 直跑时显式使用临时库，避免绕过 conftest 写真实 subhub.db
     import os as _os

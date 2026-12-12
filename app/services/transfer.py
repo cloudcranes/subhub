@@ -419,10 +419,14 @@ def _sub_lock(sid):
 
 
 def _dir_lock_key(category, target_name, share_code=""):
-    """目标维度派生稳定锁键（供 _dir_lock 与持有时长标记共用）。"""
+    """目标维度派生稳定锁键（供 _dir_lock 与持有时长标记共用）。
+
+    R5C-09：share_code 不再计入键。旧键含分享码，同一部剧的两个候选分享并发提交会
+    拿到两把不同的锁 → 同时写同一目标目录（与「按分类+目标剧名互斥」的契约矛盾）。
+    share_code 参数保留仅为兼容调用点。
+    """
     try:
-        key = "%s|%s|%s" % (str(category or "").strip(), str(target_name or "").strip(),
-                           str(share_code or ""))
+        key = "%s|%s" % (str(category or "").strip(), str(target_name or "").strip())
     except Exception:
         key = str(category or "")
     return "dir:" + key
@@ -930,7 +934,7 @@ def _plan_api_pool():
 # 可变全局与 _plan_pool 仍在本模块（facade），旧名字在此重新导出，调用方/测试不受影响。
 from services.transfer_plan import (  # noqa: E402
     _plan_key, _plan_ttl, _plan_disk_load, _plan_disk_bound,
-    _plan_cache_get, _plan_store, _plan_bg, _plan,
+    _plan_cache_get, _plan_store, _plan_bg, _plan, _plan_invalidate,
 )
 
 
@@ -1096,6 +1100,10 @@ def _plan_compute(sub, apply=False):
         if _mp:
             return _mp
         return source_error_result({"msg": msg, "stats": _st, "channels": _chn, "ranking": ranking_pub})
+    if _is_movie_sub(sub):
+        _mpv = _movie_plan_payload(sub, trees, target_name, ranking_pub, apply)
+        if _mpv:
+            return _mpv
     pz = episodes.plan_puzzle(trees, sub["category"], target_name)
     cov, miss, ex = pz["covered"], pz["still_missing"], pz["existing"]
     shares = list(pz["picks_by_share"])
@@ -1203,7 +1211,13 @@ def _transfer(sub, apply, season=None, job_id=None):
         _enter_season_ctx(season)
     if apply:
         # 合并 preview+selective：单次秒传完成算缺集与移动
-        return _apply_best(sub, season=season, job_id=job_id)
+        r = _apply_best(sub, season=season, job_id=job_id)
+        # F-P2-2：执行改变了库内集数，预演缓存必须失效，否则 TTL 内仍显示执行前的缺集。
+        try:
+            _plan_invalidate(sub)
+        except Exception:
+            pass
+        return r
     plan = _plan(sub, apply=False, blocking=True, fresh=True)
     if not plan.get("ok"):
         return plan
@@ -2078,6 +2092,8 @@ def _final_job_status(jid, status, message, detail=None):
       orphaned）时，迟到的 timeout/stopped 也不得覆盖——主线程 join 超时与子线程收尾存在竞态，
       on_timeout 可能晚于 impl 的终态写，把「其实已完成」改写成超时并触发退避重试。
     - jid 为空（0/None/非数字）直接返回，不去 db.get_job(0) 误读。
+    - R5C-01：判定与写交给 db.update_job(guard=) 在同一把 _lock 内完成。旧实现先 get_job
+      再 update_job，两个写者都读到 running、判定都放行，后取锁者覆盖前者。
     """
     try:
         jid = int(jid)
@@ -2085,28 +2101,30 @@ def _final_job_status(jid, status, message, detail=None):
         return
     if jid <= 0:
         return
+    _kept = []
+
+    def _guard(cur, new):
+        if cur == new:
+            return False
+        if cur in _INTERRUPT_STATUSES and new not in _INTERRUPT_STATUSES:
+            _kept.append(cur)
+            return True
+        if new in _INTERRUPT_STATUSES and cur in _FINAL_STATUSES:
+            _kept.append(cur)
+            return True
+        return False
+
     try:
-        cur = db.get_job(jid)
-        _cs = str((cur or {}).get("status") or "")
-    except Exception:
-        _cs = ""
-    if _cs and _cs != str(status):
-        _keep = ""
-        if _cs in _INTERRUPT_STATUSES and str(status) not in _INTERRUPT_STATUSES:
-            _keep = _cs
-        elif str(status) in _INTERRUPT_STATUSES and _cs in _FINAL_STATUSES:
-            _keep = _cs
-        if _keep:
-            try:
-                _tflog("[job] 保留终态 %s，忽略 %s（job=%s）" % (_keep, status, jid))
-            except Exception:
-                pass
-            return
-    try:
-        db.update_job(jid, status, message, detail)
+        _wrote = db.update_job(jid, status, message, detail, guard=_guard)
     except Exception as e:
         try:
             _tflog("[job] update_job 失败 job=%s status=%s: %s" % (jid, status, e))
+        except Exception:
+            pass
+        return
+    if _wrote is False and _kept:
+        try:
+            _tflog("[job] 保留终态 %s，忽略 %s（job=%s）" % (_kept[0], status, jid))
         except Exception:
             pass
 
@@ -2498,6 +2516,105 @@ def _mark_non_episode_trees(trees, ranking_pub, media_type):
 _TARGET_NAME_SENTINELS = ("", "未命名", "未命名文件夹", "unnamed")
 
 
+def _is_movie_sub(sub):
+    """F-P1-1：电影订阅走整片转存，不参与 SxxExx 拼图。"""
+    return str((sub or {}).get("media_type") or "tv").strip().lower() == "movie"
+
+
+_MOVIE_SKIP_WORDS = ("sample", "trailer", "预告", "花絮", "特典")
+
+
+def _movie_pick(t):
+    """从候选 tree 中挑电影主视频：排除样片/花絮/字幕，取体积最大者。
+
+    返回相对路径列表（0 或 1 项）。多 CD 电影暂按单片处理，避免把花絮一并转存。
+    """
+    from services import normalize as _nz
+    best = None
+    for nd in (t or {}).get("tree") or []:
+        if not isinstance(nd, dict) or nd.get("isDir"):
+            continue
+        rel = str(nd.get("rel") or "").strip("/")
+        base = rel.rsplit("/", 1)[-1]
+        ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
+        if ext not in _nz.VIDEO_EXTS:
+            continue
+        low = base.lower()
+        if any(w in low for w in _MOVIE_SKIP_WORDS):
+            continue
+        try:
+            sz = int(nd.get("size") or ((t.get("items") or {}).get(rel) or {}).get("size") or 0)
+        except Exception:
+            sz = 0
+        if best is None or sz > best[0]:
+            best = (sz, rel)
+    return [best[1]] if best else []
+
+
+def _movie_shape(r, target_name, ranking_pub):
+    """把 _save_pan123_group 的结果补齐为 _apply_best 的统一形状。"""
+    r = dict(r or {})
+    moved = r.get("moved") or []
+    r.setdefault("ok", bool(moved))
+    r["moved_count"] = len(moved)
+    r["skipped_count"] = len(r.get("skipped") or [])
+    r["missing_count"] = 0 if moved else 1
+    r["still_missing"] = [] if moved else [target_name]
+    r["ranking"] = ranking_pub
+    r["via"] = "123-movie"
+    return r
+
+
+def _apply_movie(sub, trees, target_name, ranking_pub, job_id=None):
+    """F-P1-1：电影订阅按整片转存；逐候选尝试，成功一部即止。"""
+    dest = _clouds.dest()
+    last = None
+    tgt = target_name or (sub.get("name") or "").strip()
+    cat = sub.get("category") or ""
+    for t in trees or []:
+        if is_cancelled(sub.get("id")):
+            break
+        picks = _movie_pick(t)
+        if not picks:
+            continue
+        if t.get("via") == "123":
+            last = dest.save_group(t, picks, cat, tgt)
+        elif t.get("tmp"):
+            last = dest.move_group(t["tmp"], cat, tgt, picks, True)
+        else:
+            continue
+        if (last or {}).get("moved"):
+            return _movie_shape(last, tgt, ranking_pub)
+    if last is not None:
+        return _movie_shape(last, tgt, ranking_pub)
+    ma = _magnet_apply(sub, job_id)
+    if ma:
+        return ma
+    return {"ok": False, "no_episode": True, "msg": "电影资源未找到可转存的视频文件",
+            "moved": [], "moved_count": 0, "skipped_count": 0, "missing_count": 1,
+            "still_missing": [tgt], "ranking": ranking_pub}
+
+
+def _movie_plan_payload(sub, trees, target_name, ranking_pub, apply):
+    """F-P1-1：电影预演——每个候选最多贡献一个整片。"""
+    shares = []
+    for t in trees or []:
+        picks = _movie_pick(t)
+        if picks:
+            shares.append({"shareCode": t.get("shareCode", ""),
+                           "receiveCode": t.get("receiveCode", ""),
+                           "picks": picks, "episodes": []})
+    if not shares:
+        return None
+    _lbl = target_name or "电影"
+    return {"ok": True, "dry": not apply, "target_name": target_name,
+            "shares": shares, "shares_count": len(shares),
+            "covered": [_lbl], "missing": [_lbl], "missing_count": 1,
+            "still_missing": [], "existing": [], "existing_count": 0,
+            "msg": "电影 · 可转存 1 部（%d 个候选）" % len(shares),
+            "ranking": ranking_pub, "via": "123-movie"}
+
+
 def _need_default_target_name(target_name):
     """判定目标名是否需要按所选路径兜底推导（空 / 未命名 等占位值）。
 
@@ -2601,6 +2718,9 @@ def _save_pan123_group(t, picks, category, target_name):
     _title = re.sub(r"\s*[（(]\s*\d{4}\s*[)）]\s*$", "", _title).strip() or _title
 
     def _want_name(base):
+        # F-P1-1：电影不做集号改名（否则《007》《12怒汉》会被当成 S00E07/S01E12）。
+        if _is_movie_sub(_sub):
+            return None
         ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
         if ext not in normalize.VIDEO_EXTS:
             return None
@@ -2956,6 +3076,8 @@ def _apply_best(sub, season=None, job_id=None):
             if _ma:
                 return _deco(_ma)
             return _deco(source_error_result({"msg": msg, "stats": _st, "ranking": ranking_pub}))
+        if _is_movie_sub(sub):
+            return _deco(_apply_movie(sub, trees, target_name, ranking_pub, job_id))
         pz = episodes.plan_puzzle(trees, sub["category"], target_name)
         try:
             _limit = max(0, int(sub.get("max_episodes_per_run") or 0))

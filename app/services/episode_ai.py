@@ -18,6 +18,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import urllib.request
 
 from core import config, log
@@ -27,6 +28,9 @@ from services import title_ai
 _DATA_DIR = DATA_DIR
 CACHE_FILE = os.path.join(_DATA_DIR, "episode_ai_cache.json")
 _MAX_CACHE = 20000
+# F-P2-7：媒体库审计的 4 个 libmatch 线程会并发 parse；缓存「读整份→改一条→覆盖写」
+# 无锁时后写者会覆盖先写者新增的条目。锁只包读与合并写，LLM 调用仍在锁外。
+_CACHE_LK = threading.Lock()
 
 _SYS_PROMPT = (
     "你是影视单集文件名解析器。只输出 JSON："
@@ -156,18 +160,23 @@ def parse(name, show="", model="", use_cache=True):
     """解析单个文件名 → {season,episode,episode_end,title,quality,media_type,by} 或 None。"""
     if not name:
         return None
-    cache = _load_cache() if use_cache else {}
     k = _key(name)
-    if use_cache and k in cache:
-        v = cache.get(k)
-        return v if isinstance(v, dict) else None
+    if use_cache:
+        with _CACHE_LK:
+            cache = _load_cache()
+        if k in cache:
+            v = cache.get(k)
+            return v if isinstance(v, dict) else None
     if not enabled():
         return None
     got = _llm_parse(name, show=show, model=model)
     # 只缓存成功结果；模型超时/限流返回 None 时不能永久记成“无集号”。
+    # F-P2-7：写前在锁内重读并合并，避免并发线程互相覆盖各自新增的条目。
     if use_cache and got:
-        cache[k] = got
-        _save_cache(cache)
+        with _CACHE_LK:
+            cur = _load_cache()
+            cur[k] = got
+            _save_cache(cur)
     return got
 
 

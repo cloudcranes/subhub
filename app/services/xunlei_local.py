@@ -400,11 +400,54 @@ def _claim_owner(spool, realpath):
         return None
 
 
+def _reclaim_stale_claims(spool=None):
+    """R5C-07：回收认领者 job 已不存在或已非活动态的 .claim 文件。
+
+    进程在 _claim_files 之后、_release_claims 之前崩溃（含升级重启）会永久留下 claim，
+    新任务 O_EXCL 失败且 owner≠me → 文件被排除；cleanup_spool_ttl 又见 claim 即跳过，
+    导致 spool 文件永久占用且同一资源不可再用。调用方须持有 _CLAIM_LOCK。
+    """
+    n = 0
+    try:
+        d = _claims_dir(spool)
+        names = os.listdir(d)
+    except Exception:
+        return 0
+    for fn in names:
+        if not fn.endswith(".claim"):
+            continue
+        fp = os.path.join(d, fn)
+        try:
+            # 读句柄必须先关闭再删除：Windows 下在 with 内 os.remove 会报共享冲突。
+            with open(fp, "r", encoding="utf-8") as f:
+                raw = (f.read() or "").strip()
+            jid = int(raw) if raw else 0
+            stale = True
+            if jid:
+                j = db.get_job(jid)
+                if j:
+                    stale = str(j.get("status") or "") not in (
+                        "queued", "running", "downloading")
+                else:
+                    # job 行已不存在（历史裁剪/库重建）：给 1 小时宽限，避免把刚
+                    # 创建、DB 行尚未落下的认领误删。
+                    try:
+                        stale = time.time() - os.path.getmtime(fp) > 3600
+                    except Exception:
+                        stale = False
+            if stale:
+                os.remove(fp); n += 1
+        except Exception:
+            continue
+    return n
+
+
 def _claim_files(paths, jid, spool=None):
     """把 paths 中尚未被其它任务（含跨进程）认领的文件归本任务；返回本任务可用文件列表。"""
     got = []
     me = int(jid)
     with _CLAIM_LOCK:
+        _reclaim_stale_claims(spool)
         for p in paths or []:
             try:
                 rp = os.path.realpath(p)
@@ -453,9 +496,12 @@ def _release_claims(jid):
                 continue
             fp = os.path.join(d, fn)
             try:
+                # B-P2-10/Windows：先关闭读句柄再删除（with 内 os.remove 会共享冲突，
+                # 异常被吞后 claim 永远留着 → 后续任务无法再认领该文件）。
                 with open(fp, "r", encoding="utf-8") as f:
-                    if int((f.read() or "0").strip() or 0) == me:
-                        os.remove(fp)
+                    _owner = int((f.read() or "0").strip() or 0)
+                if _owner == me:
+                    os.remove(fp)
             except Exception:
                 pass
     except Exception:
@@ -544,6 +590,8 @@ def cleanup_spool_ttl(max_age_hours=None):
     cutoff = time.time() - hours * 3600
     with _CLAIM_LOCK:
         active = set(_CLAIMS.keys())
+        # R5C-07：先回收无主 claim，否则这些 spool 文件永远不会进入下面的清理分支。
+        _reclaim_stale_claims(spool)
     removed = 0
     for p in _all_files(spool):
         try:

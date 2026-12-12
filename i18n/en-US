@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub
 desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
-changelog = 1.0.0 initial release
+changelog = 2.33.1 security and stability fixes: hardened settings, safer deploy rollback, consistent task and plan caches
 
 [entry]
 title = SubHub

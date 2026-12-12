@@ -191,6 +191,26 @@ def test_lock_busy_note_empty_when_unmarked():
     assert tf._lock_busy_note("dir:never|marked|") == ""
 
 
+def test_plan_invalidate_clears_memory_and_disk(monkeypatch, tmp_path):
+    """F-P2-2：执行成功后预演缓存（内存 + 磁盘）必须失效。"""
+    from services import transfer as tf
+    monkeypatch.setattr(tf, "_PLAN_FILE", str(tmp_path / "plan_cache.json"))
+    monkeypatch.setattr(tf, "_PLAN_CACHE", tf.LRUDict(10))
+    monkeypatch.setattr(tf, "_PLAN_DISK", None)
+    sub = {"id": 77, "name": "某剧", "category": "日番", "media_type": "tv", "season": 1}
+    key = tf._plan_key(sub)
+    tf._plan_store(key, {"ok": True, "msg": "可补 1 集"})
+    assert tf._plan_cache_get(key) is not None
+    tf._plan_invalidate(sub)
+    assert tf._plan_cache_get(key) is None
+
+
+def test_dir_lock_key_ignores_share_code():
+    """R5C-09：同一分类+目标剧名，不同分享码必须落到同一把目标锁。"""
+    from services import transfer as tf
+    assert tf._dir_lock_key("国漫", "某剧", "share-a") == tf._dir_lock_key("国漫", "某剧", "share-b")
+
+
 def test_share_transfer_skip_message_has_note(monkeypatch):
     """抢锁失败时 job 文案带持有时长（可定位「卡在哪个目标」）。"""
     from services import transfer as tf
@@ -249,7 +269,7 @@ def test_tasks_js_poll_lifecycle():
     assert "data-job-id" in s and "_jobDrawerMine" in s           # P1-1 归属标记
     assert "_inflight" in s                                       # in-flight 守卫
     assert "__jobPollHooked" in s                                 # closeDrawer 钩子
-    assert "jobStopPoll(); return;" in s
+    assert "_jobStopPollIfMine(_myTimer)" in s                    # R5E-01 轮询只停自己这一代
 
 
 def test_organize_js_separate_timers():
@@ -261,8 +281,10 @@ def test_organize_js_separate_timers():
 
 
 def test_reap_js_reads_paged_result():
-    s = _src("static/js/pages/reap.js")
-    assert "_reapResultText" in s                                 # P1-3/P1-4
+    # R5-G-04：断言必须落在去注释源码与真实调用点上——旧写法只看未去注释源码里
+    # 是否出现函数名/接口字符串，函数定义或注释本身即可满足。
+    s = _js_code("static/js/pages/reap.js")
+    assert "_reapResultText(jid)" in s                            # P1-3/P1-4 真实调用
     assert "/api/reap/result" in s and "limit=2000" in s
     assert "reapAsync('/api/reap/scan'" in s
     assert "reapAsync('/api/reap/preview'" in s

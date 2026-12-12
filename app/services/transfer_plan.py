@@ -9,6 +9,7 @@ services.transfer as _T` 访问 facade，且跨函数调用一律走 `_T.<name>`
 
 import json
 import os
+import tempfile
 import time
 
 
@@ -60,6 +61,29 @@ def _plan_disk_bound(d, maxn):
         items.sort(key=lambda x: x[0])
         for _ts, k in items[:len(d) - maxn]:
             d.pop(k, None)
+    except Exception:
+        pass
+
+
+def _plan_disk_save(snapshot):
+    """原子落盘快照。R5C-03：每次独立 mkstemp，避免并发写共用固定 `.tmp`。"""
+    import services.transfer as _T
+    try:
+        _d = os.path.dirname(_T._PLAN_FILE) or "."
+        os.makedirs(_d, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=_d, prefix=".plan.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(snapshot, f, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, _T._PLAN_FILE)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except Exception:
+                pass
+            raise
     except Exception:
         pass
 
@@ -120,14 +144,31 @@ def _plan_store(key, res):
                 _maxd = 512
             _T._plan_disk_bound(d, _maxd)
             snapshot = dict(d)
-        try:
-            os.makedirs(os.path.dirname(_T._PLAN_FILE), exist_ok=True)
-            tmp = _T._PLAN_FILE + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(snapshot, f, ensure_ascii=False)
-            os.replace(tmp, _T._PLAN_FILE)
-        except Exception:
-            pass
+        # R5C-03：并发 _plan_store 曾共用固定 `plan_cache.json.tmp`，两写者会截断/
+        # 交叉写同一 inode（先 replace 的线程改名后另一线程仍在写）。改用独立 mkstemp。
+        _plan_disk_save(snapshot)
+    except Exception:
+        pass
+
+
+def _plan_invalidate(sub):
+    """执行成功后失效该订阅的预演缓存（内存 + 磁盘）。
+
+    F-P2-2：旧实现执行完不失效缓存，预演在 PAN_PLAN_TTL（默认 900s）内继续返回执行前
+    的「可补 N 集」，与刚完成的结果长期不一致，用户容易重复点执行。
+    """
+    import services.transfer as _T
+    try:
+        key = _plan_key(sub)
+    except Exception:
+        return
+    try:
+        with _T._PLAN_LK:
+            _T._PLAN_CACHE.pop(key, None)
+            d = _T._plan_disk_load()
+            if isinstance(d, dict) and key in d:
+                d.pop(key, None)
+                _plan_disk_save(dict(d))
     except Exception:
         pass
 

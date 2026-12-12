@@ -170,17 +170,32 @@ def _get(url, params, timeout=8):
         return r.read().decode("utf-8", "ignore")
 
 
-def send(text, title=""):
+def send(text, title="", on_done=None):
     """向所有已配置渠道发送纯文本通知，吞掉异常，返回 {ok, errors[]}。
 
     D1-P2：实际 HTTP 发送投递到后台线程，本函数立即返回（不再阻塞调用方持锁主流程）。
+    R5A-03：on_done(res) 在真正发送完成后由 worker 回调（res 为 _send_sync 的返回）；
+    alert.fire 用它把冷却记账从「入队成功」挪到「真正送达」，否则投递失败会被静默抑制一整个冷却窗。
     """
     text = (text or "").strip()
     if not text and not title:
         return {"ok": False, "errors": ["empty"]}
     if not configured():
         return {"ok": True, "sent": 0, "errors": [], "queued": False}
-    if not _enqueue(lambda: _send_sync(text, title)):
+
+    def _job():
+        res = _send_sync(text, title)
+        if on_done is not None:
+            try:
+                on_done(res)
+            except Exception as e:
+                try:
+                    log.warn("notify.on_done", _redact(e))
+                except Exception:
+                    pass
+        return res
+
+    if not _enqueue(_job):
         # R4-C P1-10：入队失败如实回 ok=False，让 alert.fire 不记冷却、下次还能重试。
         return {"ok": False, "queued": False, "errors": ["queue_full_or_worker_down"]}
     return {"ok": True, "queued": True}

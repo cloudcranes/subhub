@@ -46,17 +46,16 @@ def upload_file_par(local_path, parent_id, name="", etag="", workers=8, chunk=16
         count = 1
     if not urls:
         return False, "", "取上传地址失败：%s" % (ar.get("message") or ar.get("code"))
-    with open(local_path, "rb") as f:
-        blobs = []
-        for i in range(count):
-            f.seek(i * chunk)
-            blobs.append(f.read(min(chunk, size - i * chunk)))
-
+    # R5-D-19：逐片按需读取，不再把整个文件的所有分片预先读进内存（几十 GB 会 OOM）。
+    # 峰值内存 = workers × chunk（默认 8×16MB），而不是文件大小。
     def put(i):
         url = urls.get(str(i + 1)) or urls.get(i + 1)
         if not url:
             return i, None
-        st = pan123.requests_put(url, blobs[i])
+        with open(local_path, "rb") as f:
+            f.seek(i * chunk)
+            data = f.read(min(chunk, size - i * chunk))
+        st = pan123.requests_put(url, data)
         return i, st
 
     t0 = time.time()

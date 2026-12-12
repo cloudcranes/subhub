@@ -100,14 +100,18 @@ function int(v) {
 const STATUS_LABEL = {
   done:'完成', ok:'成功', uptodate:'已最新', running:'运行中', dry:'预演',
   stopping:'停止中', stopped:'已停止', interrupted:'已中断',
-  skip:'跳过', nosource:'无可用源', no_reuse:'无 123 哈希', no_episode:'未识别集号',
+  skip:'跳过', skipped:'跳过', cancelled:'已取消', nosource:'无可用源',
+  no_reuse:'无 123 哈希', no_episode:'未识别集号',
   noreuse:'无 123 哈希', noepisode:'未识别集号', partial:'部分完成',
   fail:'失败', error:'异常', pending:'待运行', queued:'排队中', timeout:'超时'
 };
 const STATUS_CLASS = {
   done:'b-ok', ok:'b-ok', uptodate:'b-ok', running:'b-r', dry:'b-r',
   stopping:'b-r', stopped:'b-w', interrupted:'b-x',
-  skip:'b-r', nosource:'b-w', no_reuse:'b-w', no_episode:'b-w',
+  // R5E-04：T6 起 job 会出现 skipped / cancelled（db._STAGE_BY_STATUS 已映射），
+  // 前端缺映射时徽标显示英文原文且被计入 pending。
+  skip:'b-r', skipped:'b-r', cancelled:'b-w', nosource:'b-w',
+  no_reuse:'b-w', no_episode:'b-w',
   noreuse:'b-w', noepisode:'b-w', partial:'b-w', fail:'b-x', error:'b-x', timeout:'b-x',
   pending:'b-r', queued:'b-r'
 };

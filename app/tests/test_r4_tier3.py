@@ -230,6 +230,9 @@ def test_runtime_snapshot_exposes_reap_availability(fresh_db, monkeypatch):
     assert snap["reap"]["available"] is False
     assert "MIGRATE_PY" in snap["reap"]["reason"]
 
+    # R5-D-21：available() 还会检查 python3 是否在 PATH 中（Windows 开发机通常没有），
+    # 这里打桩，保持断言只针对 MIGRATE_PY 状态。
+    monkeypatch.setattr(sreap.shutil, "which", lambda name: "/usr/bin/python3")
     monkeypatch.setattr(sreap, "MIGRATE_PY", __file__)
     snap = rt.snapshot()
     assert snap["reap"]["available"] is True
@@ -238,10 +241,22 @@ def test_runtime_snapshot_exposes_reap_availability(fresh_db, monkeypatch):
 
 def test_reap_available_reports_missing_file(monkeypatch):
     from services import reap as sreap
+    monkeypatch.setattr(sreap.shutil, "which", lambda name: "/usr/bin/python3")
     monkeypatch.setattr(sreap, "MIGRATE_PY", "/nonexistent/migrate.py")
     r = sreap.available()
     assert r["ok"] is False and "不存在" in r["reason"]
     assert "/nonexistent" not in json.dumps(r, ensure_ascii=False)  # 不回路径
+
+
+def test_reap_available_reports_missing_python3(monkeypatch, tmp_path):
+    """R5-D-21：migrate.py 在，但 PATH 中没有 python3 时不能报可用。"""
+    from services import reap as sreap
+    f = tmp_path / "migrate.py"
+    f.write_text("print('x')\n", encoding="utf-8")
+    monkeypatch.setattr(sreap, "MIGRATE_PY", str(f))
+    monkeypatch.setattr(sreap.shutil, "which", lambda name: None)
+    r = sreap.available()
+    assert r["ok"] is False and "python3" in r["reason"]
 
 
 def test_app_startup_selfcheck_present():

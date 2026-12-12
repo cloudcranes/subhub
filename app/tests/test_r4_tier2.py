@@ -40,7 +40,8 @@ def _load_build_clean():
         os.path.join(APP_DIR, "build_clean.py"),
     )
     if not path:
-        pytest.skip("找不到 build_clean.py")
+        # R5-G-11：仓库文件缺失必须失败，skip 会让 CI 在门禁文件被删/移动后仍然常绿。
+        pytest.fail("找不到 build_clean.py")
     spec = importlib.util.spec_from_file_location("build_clean_under_test", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -60,7 +61,7 @@ def _read(path):
 def _cmd(name):
     p = _first_existing(os.path.join(FPK_DIR, "cmd", name))
     if not p:
-        pytest.skip("找不到 cmd/%s" % name)
+        pytest.fail("找不到 cmd/%s" % name)
     return _read(p)
 
 
@@ -70,7 +71,7 @@ def _deploy_script():
         os.path.join(FPK_DIR, "deploy_subhub.sh"),
     )
     if not p:
-        pytest.skip("找不到 deploy_subhub.sh")
+        pytest.fail("找不到 deploy_subhub.sh")
     return _read(p)
 
 

@@ -71,28 +71,32 @@ def _mkfile(path, data=b"x"):
     return path
 
 
-def test_xunlei_claim_cross_task_exclusive(tmp_path, monkeypatch):
+def test_xunlei_claim_cross_task_exclusive(tmp_path, monkeypatch, fresh_db):
     from services import xunlei_local as xl
 
+    # R5C-07：认领会按 claim 里的 job 状态回收无主文件，因此这里必须用真实的
+    # running job 行（旧测试传裸 id 1/2，在共享库里可能命中已结束的历史 job）。
+    j1 = fresh_db.add_job("xunlei_local", "a.mkv", "running", "测试")
+    j2 = fresh_db.add_job("xunlei_local", "b.mkv", "running", "测试")
     monkeypatch.setattr(xl, "_spool", lambda: str(tmp_path))
     f1 = _mkfile(str(tmp_path / "a.mkv"))
     f2 = _mkfile(str(tmp_path / "b.mkv"))
 
-    g1 = xl._claim_files([f1, f2], 1, str(tmp_path))
+    g1 = xl._claim_files([f1, f2], j1, str(tmp_path))
     assert set(g1) == {f1, f2}, "任务1应认领全部文件"
 
     # 第二个任务不能抢到已被任务1认领的同一批文件
-    g2 = xl._claim_files([f1, f2], 2, str(tmp_path))
+    g2 = xl._claim_files([f1, f2], j2, str(tmp_path))
     assert g2 == [], "任务2不应认领任务1的文件"
 
     # files_since 对任务2应过滤掉任务1已认领的文件，避免串台
-    assert xl.files_since(str(tmp_path), 0, jid=2) == [], "files_since 不应吐出他人认领的文件"
+    assert xl.files_since(str(tmp_path), 0, jid=j2) == [], "files_since 不应吐出他人认领的文件"
 
     # 释放任务1后，任务2可正常认领
-    xl._release_claims(1)
-    g3 = xl._claim_files([f1], 2, str(tmp_path))
+    xl._release_claims(j1)
+    g3 = xl._claim_files([f1], j2, str(tmp_path))
     assert g3 == [f1], "释放后任务2应能认领"
-    xl._release_claims(2)
+    xl._release_claims(j2)
 
 
 # ───────────────────────── A-10 ─────────────────────────
