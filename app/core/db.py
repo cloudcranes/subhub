@@ -1364,6 +1364,42 @@ def _find_review_item(c, sid, raw_name, path, job_id=0):
     return dict(item) if item else None
 
 
+def get_review_item(job_id):
+    """取复核 job 关联的台账行；用于处置前对 123 实体文件真实改名。
+
+    与 list_review_items 共用同一套 job→transferred_item 关联规则；找不到返回 None。
+    """
+    try:
+        jid = int(job_id or 0)
+    except Exception:
+        jid = 0
+    if jid <= 0:
+        return None
+    with connx() as c:
+        row = c.execute("SELECT * FROM job WHERE id=?", (jid,)).fetchone()
+        if not row:
+            return None
+        j = dict(row)
+        det = _review_detail(j)
+        item = _find_review_item(
+            c, int(j.get("sid") or 0), str(det.get("raw_name") or ""),
+            str(det.get("path") or ""), job_id=jid)
+        if not item:
+            return None
+        return {
+            "job_id": jid,
+            "item_id": int(item.get("id") or 0),
+            "name": item.get("name") or "",
+            "raw_name": item.get("raw_name") or "",
+            "season": int(item.get("season") or 0),
+            "episode": int(item.get("episode") or 0),
+            "category": item.get("category") or "",
+            "cd2_path": item.get("cd2_path") or "",
+            "file_id": item.get("file_id") or "",
+            "share_hash": item.get("share_hash") or "",
+        }
+
+
 def list_review_items(limit=100):
     """待人工复核列表：review=1 的 job 明细 + 关联 transferred_item 字段。
 

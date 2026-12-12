@@ -198,7 +198,7 @@ def test_run_job_full_success(monkeypatch):
         {"ok": True, "staging_id": 77, "files": [{"name": "Movie.mkv"}]}, False))
     monkeypatch.setattr(qbt_vps, "_move_staging", lambda sid, cat, nm: "Movie")
     monkeypatch.setattr(qbt_vps.normalize, "reorganize_show",
-                        lambda cat, nm: {"ok": True})
+                        lambda cat, nm, recorder=None: {"ok": True})
     monkeypatch.setattr(qbt_vps.strm, "trigger_and_wait",
                         lambda cat, nm, timeout=60: {"ok": True})
     trashed = {}
@@ -216,7 +216,7 @@ def test_run_job_normalize_failure_reports_stage(monkeypatch):
     monkeypatch.setattr(qbt_vps, "_run_worker", lambda *a, **k: (
         {"ok": True, "staging_id": 78, "files": []}, False))
     monkeypatch.setattr(qbt_vps, "_move_staging", lambda sid, cat, nm: "Movie")
-    monkeypatch.setattr(qbt_vps.normalize, "reorganize_show", lambda cat, nm: {"ok": False})
+    monkeypatch.setattr(qbt_vps.normalize, "reorganize_show", lambda cat, nm, recorder=None: {"ok": False})
     monkeypatch.setattr(qbt_vps.strm, "trigger_and_wait", lambda cat, nm, timeout=60: {"ok": True})
     monkeypatch.setattr(qbt_vps.pan123, "trash_item", lambda it: None)
     r = qbt_vps.run_job(6, "magnet:?xt=urn:btih:z", "Movie", "电影")

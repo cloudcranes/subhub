@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub
 desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
-changelog = 2.34.0 search accuracy: 123 source allowlist, relevance ranking, season filtering, original-title fallback
+changelog = 2.34.1 rename accuracy: season from source path, real rename on review resolve, rollbackable rename manifest for auto transfers
 
 [entry]
 title = SubHub

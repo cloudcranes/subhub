@@ -47,11 +47,11 @@ def _run_xl(mp, *, picks, items, target, category="tv", ex=(), dirs=None,
     mp.setattr(T, "_cd2_list_dirs", lambda catpath, retries=0: list(dirs))
     mp.setattr(T.cd2, "create_folder", lambda *a, **k: None)
     mp.setattr(T.cd2, "list_dir", lambda path, force=False: {"files": [{"name": n, "isDirectory": False} for n in ex]})
-    mp.setattr(T, "_want_name_for", want or (lambda pn, base: None))
+    mp.setattr(T, "_want_name_for", want or (lambda pn, base, rel=None: None))
     mp.setattr(EP, "existing_fast", lambda *a, **k: set(ex_keys))
     mp.setattr(T.cd2x, "copy_files", lambda srcs, dest: ({"ok": True} if copy_ok else {"ok": False}))
     mp.setattr(T, "_wait_copy_cancelable", wait or (lambda dest, names, to, stage=None: {"ok": True}))
-    mp.setattr(T.cd2, "rename_file", rename or (lambda src, dst: True))
+    mp.setattr(T.cd2, "rename_file", rename or (lambda src, dst: {"success": True}))
     if trigger_raise:
         def _tr(cat, name):
             raise RuntimeError("boom")
@@ -71,7 +71,7 @@ def _run_ali(mp, *, picks, items, target, category="tv", ex=(), pick_dir="PID",
         return {"files": [{"name": n, "isDirectory": False} for n in ex]}
     mp.setattr(T.cd2, "list_dir", _cd2_ld)
     mp.setattr(EP, "existing_fast", lambda *a, **k: set(ex_keys))
-    mp.setattr(T, "_want_name_for", want or (lambda pn, base: None))
+    mp.setattr(T, "_want_name_for", want or (lambda pn, base, rel=None: None))
     mp.setattr(T.aliyun, "ensure_folder", lambda parts: {"ok": True, "file_id": pick_dir})
     seq = list(list_dir_seq or [])
     def _ld(parent):
@@ -81,7 +81,7 @@ def _run_ali(mp, *, picks, items, target, category="tv", ex=(), pick_dir="PID",
     mp.setattr(T.aliyun, "delete_file", lambda fid: True)
     mp.setattr(T.cd2x, "copy_files", lambda srcs, dest: ({"ok": True} if copy_ok else {"ok": False}))
     mp.setattr(T, "_wait_copy_cancelable", wait or (lambda dest, names, to, stage=None: {"ok": True}))
-    mp.setattr(T.cd2, "rename_file", rename or (lambda src, dst: True))
+    mp.setattr(T.cd2, "rename_file", rename or (lambda src, dst: {"success": True}))
     if trigger_raise:
         def _tr(cat, name):
             raise RuntimeError("boom")
@@ -143,8 +143,8 @@ def test_xl_success_rename_fallback(monkeypatch):
                 items={"a/01.mp4": _item("01.mp4", fullPath="/t/01.mp4"),
                        "a/02.mp4": _item("02.mp4", fullPath="/t/02.mp4")},
                 target="剧X",
-                want=lambda pn, base: {"01.mp4": "W1.mp4", "02.mp4": "W2.mp4"}.get(base),
-                rename=lambda src, dst: src.endswith("01.mp4"))
+                want=lambda pn, base, rel=None: {"01.mp4": "W1.mp4", "02.mp4": "W2.mp4"}.get(base),
+                rename=lambda src, dst: {"success": src.endswith("01.mp4")})
     assert r == {"ok": True, "msg": "迅雷源复制：2 项", "moved": ["W1.mp4", "02.mp4"],
                  "skipped": [], "target": "/123云盘/EMBY/tv/剧X", "done": True, "strm_failed": []}
 
@@ -193,9 +193,9 @@ def test_ali_success_rename_fallback(monkeypatch):
                  items={"a/01.mp4": _item("01.mp4", fileId="F1"),
                         "a/02.mp4": _item("02.mp4", fileId="F2")},
                  target="剧X",
-                 want=lambda pn, base: {"01.mp4": "W1.mp4", "02.mp4": "W2.mp4"}.get(base),
+                 want=lambda pn, base, rel=None: {"01.mp4": "W1.mp4", "02.mp4": "W2.mp4"}.get(base),
                  list_dir_seq=[[], _PF[:2], _PF[:2]],
-                 rename=lambda src, dst: src.endswith("01.mp4"))
+                 rename=lambda src, dst: {"success": src.endswith("01.mp4")})
     assert r == {"ok": True, "msg": "阿里云盘复制：2 项", "moved": ["W1.mp4", "02.mp4"],
                  "skipped": [], "target": "/123云盘/EMBY/tv/剧X", "done": True, "strm_failed": []}
 

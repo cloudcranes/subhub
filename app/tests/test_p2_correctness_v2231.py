@@ -97,7 +97,7 @@ def _stub_move_env(monkeypatch, *, ex_names, move_results):
     monkeypatch.setattr(normalize, "_ep_newname", lambda *a, **k: None)
     monkeypatch.setattr(normalize, "_year_of", lambda *a, **k: 2024)
     monkeypatch.setattr(normalize, "reorganize_show", lambda *a, **k: {"msg": "ok"})
-    monkeypatch.setattr(transfer, "_season_for", lambda name, base: 0)
+    monkeypatch.setattr(transfer, "_season_for", lambda *a, **k: 0)
     monkeypatch.setattr(transfer, "_ledger", lambda *a, **k: True)
     monkeypatch.setattr(transfer._strm, "_strm_count_for", lambda c, n: 0)
     monkeypatch.setattr(transfer._strm, "trigger", lambda c, n: None)

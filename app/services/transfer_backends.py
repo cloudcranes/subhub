@@ -17,9 +17,9 @@ import time
 import urllib.parse
 
 
-def _want_name_for(picked_name, base):
+def _want_name_for(picked_name, base, rel=None):
     import services.transfer as _T
-    """按剧名+文件名推算规范集名；非视频或识别不到集号返回 None。"""
+    """按剧名+文件名（含来源相对路径的季号）推算规范集名；非视频或识别不到集号返回 None。"""
     from services import normalize
     ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
     if ext not in normalize.VIDEO_EXTS:
@@ -27,7 +27,7 @@ def _want_name_for(picked_name, base):
     ep = normalize._parse_episode(base)
     if ep is None:
         return None
-    season = _T._season_for(picked_name, base)
+    season = _T._season_for(picked_name, base, rel)
     season = 0 if season is None else season
     quality = normalize._parse_quality(base)
     _title = (_T._sub_keyword({"name": picked_name, "category": ""}) or picked_name)
@@ -145,7 +145,7 @@ def _copy_scan_existing(picks, items, picked_name, ex, ex_keys, other, missing_k
         k = _eps._leaf_key(items.get(rel) or {})
         if k is not None and k in ex_keys:
             skipped.append(base + "（该集已存在）"); continue
-        want = _T._want_name_for(picked_name, base)
+        want = _T._want_name_for(picked_name, base, rel)
         if base in ex or (want and want in ex):
             skipped.append(base + "（已存在）"); continue
         if base in other:
@@ -163,7 +163,8 @@ def _copy_rename_one(tgt, base, want, logtag):
     final = want or base
     if final != base:
         try:
-            if not _T.cd2.rename_file(tgt + "/" + base, final):
+            rn = _T.cd2.rename_file(tgt + "/" + base, final)
+            if not (isinstance(rn, dict) and rn.get("success")):
                 final = base
         except Exception as _re:
             final = base

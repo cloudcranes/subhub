@@ -156,9 +156,9 @@ def test_post_save_reorganize_surfaces_failure(monkeypatch):
     seen = {}
 
     def _boom(cat, name, year=None, apply=True, template=None,
-              rename_regex=None, rename_repl=None):
+              rename_regex=None, rename_repl=None, recorder=None):
         seen.update({"cat": cat, "name": name, "template": template,
-                     "regex": rename_regex, "repl": rename_repl})
+                     "regex": rename_regex, "repl": rename_repl, "recorder": recorder})
         return {"ok": False, "msg": "磁盘满了"}
 
     monkeypatch.setattr(normalize, "reorganize_show", _boom)

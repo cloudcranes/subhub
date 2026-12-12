@@ -18,6 +18,7 @@ import time
 from core import categories, config, db, log
 from integrations import pan123
 from services import common, normalize, strm
+from services.rename_manifest import RenameManifest
 
 
 def _g(key, default=""):
@@ -459,11 +460,14 @@ def run_job(job_id, url, name, category, dry_run=False, cancel=None):
 
     detail.update({"phase": "normalize", "moved": actual_name})
     _update(jid, "规范化入库…", detail)
-    norm = normalize.reorganize_show(category, actual_name)
+    mf = RenameManifest(kind="auto_transfer", title="%s/%s" % (category, actual_name),
+                        category=category, target=actual_name, job_id=jid)
+    norm = normalize.reorganize_show(category, actual_name, recorder=mf.record)
     sres = strm.trigger_and_wait(category, actual_name)  # D-09：超时走 STRM_WAIT_TIMEOUT(默认300s)
     norm_ok = bool(norm.get("ok"))
     strm_ok = bool(sres.get("ok"))
     ok = norm_ok and strm_ok
+    mf.finish(ok=ok)
     if ok:
         # A-09/D-06：仅在完全成功后清理 staging；部分失败保留以便重试。
         try:
@@ -473,8 +477,9 @@ def run_job(job_id, url, name, category, dry_run=False, cancel=None):
             pass
     out = {"ok": ok, "normalize": norm, "strm": sres,
            "target": "/123云盘/EMBY/" + categories.rel(category).strip("/") + "/" + actual_name,
+           "manifest_id": mf.id,
            "detail": dict(detail, worker=result, normalize_ok=norm_ok,
-                          strm_ok=strm_ok)}
+                          strm_ok=strm_ok, manifest_id=mf.id)}
     if not ok:
         # A-09/D-06：文件已下载并移动入库，但 normalize/strm 部分失败→标 partial（非假成功，
         # 也不回退 CD2 重下），stage 指明失败环节。
