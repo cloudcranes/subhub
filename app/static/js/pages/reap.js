@@ -62,14 +62,36 @@ async function reapScan() {
   // P2-08: in-flight 守卫，避免连点并发两次 /api/reap/scan 交替写 #reapout
   if (window._reapScanBusy) { toast('扫描进行中，请稍候', 'warn'); return; }
   window._reapScanBusy = true;
-  try { await reapRun(() => api('/api/reap/scan', {method: 'POST', body: '{}'}), '扫描中…（本地库较小，通常数秒）'); }
+  try { await reapAsync('/api/reap/scan', {}, '扫描中…（本地库较小，通常数秒）'); }
   finally { window._reapScanBusy = false; }
 }
 async function reapPreview() {
   if (window._reapScanBusy) { toast('预演进行中，请稍候', 'warn'); return; }
   window._reapScanBusy = true;
-  try { await reapRun(() => api('/api/reap/preview', {method: 'POST', body: JSON.stringify(_reapParams())}), '预演中…'); }
+  try { await reapAsync('/api/reap/preview', _reapParams(), '预演中…'); }
   finally { window._reapScanBusy = false; }
+}
+/* R4-E P1-3/P1-4：后端把完整输出按行存内存表（GET /api/reap/result 分页），而 job.message
+   只留尾部 300 字、job.detail 只有 {ok,result_lines,error}。原来扫描/预演走 reapRun() 只回显
+   「已提交后台任务…」——结果永远不可达；执行/清空走 reapAsync() 也只取 j.message 尾部，
+   统计卡因此空白。统一改为：轮询到终态后分页拉完整结果再渲染。 */
+async function _reapResultText(jid) {
+  let off = 0, lines = [], err = '';
+  for (let i = 0; i < 40; i++) {          // 最多 40 页 × 2000 行；pending 时每次最多等 40×0.8s
+    let r = null;
+    try {
+      r = await api('/api/reap/result?job=' + encodeURIComponent(jid) + '&offset=' + off + '&limit=2000',
+                    {timeout: 20000});
+    } catch (e) { err = e.message; break; }
+    if (!r) break;
+    if (r.pending) { await new Promise(z => setTimeout(z, 800)); continue; }
+    const ls = Array.isArray(r.lines) ? r.lines : [];
+    if (r.error) err = r.error;
+    lines = lines.concat(ls);
+    off += ls.length;
+    if (!ls.length || off >= Number(r.total || 0)) break;
+  }
+  return {text: lines.join('\n'), error: err, lines: lines.length};
 }
 /* M08：清理/回收入口异步化 —— POST 拿 r.job 后轮询 GET /api/jobs/<id>，直到终态再展示结果 */
 function _pollReapJob(jid, onTick) {
@@ -103,7 +125,9 @@ async function reapAsync(url, body, loading) {
     reapOut('已提交后台任务 #' + jid + '，执行中…');
     const j = await _pollReapJob(jid, (jj) => { reapOut('后台任务 #' + jid + ' 执行中 · ' + (jj.message || '')); });
     const st = String((j && j.status) || '');
-    const out = (j && j.result && (j.result.out || j.result.error)) || (j && j.message) || '';
+    let out = '';
+    try { const rs = await _reapResultText(jid); out = rs.text || rs.error || ''; } catch (e) { out = ''; }
+    if (!out) out = (j && j.result && (j.result.out || j.result.error)) || (j && j.message) || '';
     reapOut('[' + st + '] ' + out);
     if (box) box.innerHTML = '';
     renderReapStats(out);

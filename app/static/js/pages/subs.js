@@ -387,7 +387,12 @@ async function loadSubs() {
     SUBS = _all.filter(x => int(x.archived) !== 1)
       .map(x => Object.assign({}, x, {_metaPending: true, _metaFailed: false}));
     // 选择态与当前数据对齐：剔除已删除/移入归档的 id（U3-01）
-    try { const _alive = new Set(SUBS.map(x => int(x.id))); [...SUBSEL].forEach(id => { if (!_alive.has(id)) SUBSEL.delete(id); }); } catch (e) {}
+    // R4-E P1-5：选择态对齐原先只按 SUBS（非归档）求存活集，归档区已勾选的 id 会被剔掉，
+    // 导致「批量删除 / 批量启用」在归档区漏项。存活集必须覆盖 SUBS ∪ SUBARCH。
+    try {
+      const _alive = new Set(SUBS.map(x => int(x.id)).concat(SUBARCH.map(x => int(x.id))));
+      [...SUBSEL].forEach(id => { if (!_alive.has(id)) SUBSEL.delete(id); });
+    } catch (e) {}
     try { Cache.set('subs', SUBS); Cache.set('subsArch', SUBARCH); } catch (e) {}
     renderAutoBar(auto);
     renderSubs();

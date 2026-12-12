@@ -203,6 +203,14 @@ function miniBars(bars, maxN) {
 }
 
 let _TASK_SIG = '', _TASK_PAGE = 50;   // F5-2：内容签名缓存 + 客户端分页
+/* R4-E P1-7：签名原来用 message.length，等长改写（如「转存中…」→「转存完成」同长度）
+   永远不触发重绘；改为内容摘要（djb2 + 长度），与后端 runtime.py 的 md5 摘要意图一致。 */
+function _sigHash(s) {
+  s = String(s == null ? '' : s);
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return h + ':' + s.length;
+}
 function renderTasks() {
   const list = TASKS.filter(j => {
     if (TASKFILTER === 'all') return true;
@@ -219,7 +227,7 @@ function renderTasks() {
       + (Array.isArray(_d.rename_failed) ? _d.rename_failed.length : (_d.rename_failed ? 1 : 0)) + '|'
       + (Array.isArray(_d.channels) ? _d.channels.length : 0) + '|'
       + ((Number(_d.moved) || 0) + '/' + (Number(_d.total) || 0));
-    return j.id + ':' + j.status + ':' + ((j.message || '').length) + ':' + _fp;
+    return j.id + ':' + j.status + ':' + _sigHash(j.message) + ':' + _fp;
   }).join('|');
   if (sig === _TASK_SIG) return;   // F5-2：内容无变化则跳过重绘
   _TASK_SIG = sig;
@@ -502,15 +510,35 @@ async function openJobDetail(id) {
   jobStopPoll();
   const parts = jobDrawerParts(j);
   openDrawer('任务 #' + j.id + ' · ' + parts.v.kindLabel, parts.body, {sub: '点击遮罩或按 ESC 关闭', footer: parts.footer});
+  // R4-E P1-1：给抽屉打上 job 归属标记，轮询据此判定「这个抽屉还是不是我的」，
+  // 避免 await 返回时抽屉已被换成别的任务/别的内容（跨抽屉串写）。
+  const _mask0 = document.querySelector('#drawerMask');
+  if (_mask0) _mask0.setAttribute('data-job-id', String(Number(id)));
   if (parts.active) jobStartPoll(Number(id));
+}
+/* R4-E P1-1：轮询生命周期收紧——
+   ① in-flight 守卫：原来每 2.5s 无条件发一次请求，而单请求超时 12s，最多约 5 个并发在途；
+   ② 抽屉归属：await 返回后必须复核「遮罩还在、仍带 open、data-job-id 仍是本 job」，
+      否则把结果写进用户刚换上的另一个抽屉（跨抽屉串写）；
+   ③ 关闭抽屉即停轮询（见 _hookDrawerClose），不再等到下一个 tick 才发现遮罩没了。 */
+function _jobDrawerMine(id) {
+  const mask = document.querySelector('#drawerMask');
+  if (!mask) return null;
+  if (String(mask.getAttribute('data-job-id') || '') !== String(id)) return null;
+  if (!mask.classList.contains('open')) return null;
+  return mask;
 }
 function jobStartPoll(id) {
   jobStopPoll();
+  let _inflight = false;
   _JOB_TIMER = setInterval(async () => {
-    const mask = document.querySelector('#drawerMask');
-    if (!mask || _JOB_DETAIL_ID !== id) { jobStopPoll(); return; }
+    if (_inflight) return;
+    if (!_jobDrawerMine(id) || _JOB_DETAIL_ID !== id) { jobStopPoll(); return; }
+    _inflight = true;
     try {
       const r = await api('/api/jobs/' + id, {timeout: 12000});
+      const mask = _jobDrawerMine(id);
+      if (!mask || _JOB_DETAIL_ID !== id) { jobStopPoll(); return; }   // await 期间抽屉已关/已换
       if (!r || !r.ok) return;
       let t = TASKS.find(x => Number(x.id) === id);
       if (!t) { t = { id: id, kind: r.kind, status: r.status, message: r.message, target: r.target, ts: r.ts, detail: r.result, sid: 0 }; TASKS.unshift(t); }
@@ -523,8 +551,21 @@ function jobStartPoll(id) {
       renderTaskStats(taskSummary(TASKS)); renderTasks();
       if (!parts.active) jobStopPoll();
     } catch (e) {}
+    finally { _inflight = false; }
   }, 2500);
 }
+/* R4-E P1-1：抽屉关闭/替换时立即停轮询（原来要等下一个 tick 才发现遮罩已移除）。 */
+(function _hookDrawerClose() {
+  if (typeof window === 'undefined' || typeof window.closeDrawer !== 'function') return;
+  const _orig = window.closeDrawer;
+  if (_orig.__jobPollHooked) return;
+  const _wrapped = function (immediate) {
+    try { jobStopPoll(); } catch (e) {}
+    return _orig(immediate);
+  };
+  _wrapped.__jobPollHooked = true;
+  window.closeDrawer = _wrapped;
+})();
 async function jobRetry(id) {
   const j = TASKS.find(x => Number(x.id) === Number(id));
   let sid = Number((j && j.sid) || 0);

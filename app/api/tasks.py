@@ -142,6 +142,8 @@ def handle(h, path, method, q, body):
             status=_status,
         )
         summary_rows = _collect_jobs(_since, _kind, _status)
-        h._json(200, {"jobs": jobs, "summary": _summary(summary_rows)})
+        # R4-E P1-6：/api/jobs 已过 _slim_job，/api/tasks 漏了 —— subs_batch_plan 的 detail
+        # 存了参与订阅的完整行（单行可达上百 KB），任务页一次拉 200 行会产生数 MB 响应。
+        h._json(200, {"jobs": [_slim_job(j) for j in jobs], "summary": _summary(summary_rows)})
         return True
     return False

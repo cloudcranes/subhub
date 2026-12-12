@@ -298,8 +298,75 @@ def _chan_report(cands_n, stats, qp, xt_n, ap):
     ]
 
 
-_RUN_LOCKS = LRUDict(2048)  # P2-12：sid -> Lock，有界（原无界 dict 会随订阅数增长）
+class _LockTable(LRUDict):
+    """R4-A P1-4：有界锁表，但**绝不淘汰正在被持有的锁**。
+
+    原实现直接用 LRUDict(2048)（按最久未访问淘汰）。C-1 把 dir 锁的持有时长从「主线程返回」
+    拉长到「daemon 线程真正结束」（可达数小时）后，持锁键在持有期间被淘汰的概率显著上升；
+    同 key 再 _sub_lock 会新建锁对象并 acquire 成功 → 并发保护失效（放大已知 C-P2-11）。
+    这里淘汰时跳过 `locked()` 的锁对象；全都在持有中时宁可不淘汰（内存换正确性）。
+    """
+
+    def __setitem__(self, k, v):
+        with self._lk:
+            self._d[k] = v
+            self._d.move_to_end(k)
+            while len(self._d) > self._max:
+                victim = None
+                for kk in list(self._d.keys()):
+                    lk = self._d[kk]
+                    try:
+                        if lk.locked():
+                            continue
+                    except Exception:
+                        pass
+                    victim = kk
+                    break
+                if victim is None:
+                    break
+                self._d.pop(victim, None)
+
+
+_RUN_LOCKS = _LockTable(2048)  # P2-12：sid -> Lock，有界（原无界 dict 会随订阅数增长）
 _SUBLOCKS_GUARD = threading.Lock()
+# R4-A P1-4：dir 锁持有起始时间，用于「同一目标正在转存中」时给出可操作信息
+# （持有多久 / 是否疑似 daemon 线程永久挂起），不再只回一句无法定位的 skip。
+_LOCK_HELD_AT = {}
+
+
+def _lock_stale_seconds():
+    try:
+        return max(600, int(float(str(config.g("SUBHUB_LOCK_STALE_SECONDS", 21600) or 21600))))
+    except Exception:
+        return 21600
+
+
+def _lock_mark(key):
+    with _SUBLOCKS_GUARD:
+        _LOCK_HELD_AT[key] = time.time()
+
+
+def _lock_unmark(key):
+    with _SUBLOCKS_GUARD:
+        _LOCK_HELD_AT.pop(key, None)
+
+
+def _lock_busy_note(key):
+    """锁被占用时的补充说明；超阈值时写一条 err 日志（每 key 每次 skip 各一次，不刷屏）。"""
+    with _SUBLOCKS_GUARD:
+        at = _LOCK_HELD_AT.get(key)
+    if not at:
+        return ""
+    held = int(time.time() - at)
+    if held >= _lock_stale_seconds():
+        try:
+            log.err("transfer.lock_stale",
+                    "key=%s held=%ds（后台 daemon 线程疑似永久挂起，该目标后续转存会一直 skip；重启应用可解除）"
+                    % (key, held))
+        except Exception:
+            pass
+        return "（已持有 %ds，疑似后台线程挂起；重启应用可解除）" % held
+    return "（已持有 %ds）" % held
 
 
 def _transfer_sources():
@@ -331,6 +398,16 @@ def _sub_lock(sid):
     return lk
 
 
+def _dir_lock_key(category, target_name, share_code=""):
+    """目标维度派生稳定锁键（供 _dir_lock 与持有时长标记共用）。"""
+    try:
+        key = "%s|%s|%s" % (str(category or "").strip(), str(target_name or "").strip(),
+                           str(share_code or ""))
+    except Exception:
+        key = str(category or "")
+    return "dir:" + key
+
+
 def _dir_lock(category, target_name, share_code=""):
     """按「分类 + 目标剧名」对整包/选择性转存做互斥。
 
@@ -338,12 +415,7 @@ def _dir_lock(category, target_name, share_code=""):
     不持 _sub_lock，导致对同一目标目录并发写、重复建目录、重名检查失效与重复入库。
     这里用目标维度派生一个稳定的 sid 键复用 _sub_lock 的原子 get-or-create。
     """
-    try:
-        key = "%s|%s|%s" % (str(category or "").strip(), str(target_name or "").strip(),
-                           str(share_code or ""))
-    except Exception:
-        key = str(category or "")
-    return _sub_lock("dir:" + key)
+    return _sub_lock(_dir_lock_key(category, target_name, share_code))
 
 
 def _strm_show_dir(category, name):
@@ -2050,11 +2122,14 @@ def _run_with_timeout(fn, args, limit, msg_tpl, on_timeout=None, on_finish=None)
 
 
 def _run_share_transfer(share_code, receive_code, category, target_name, apply, job_id=None):
-    _lk = _dir_lock(category, target_name, share_code)
+    _lkey = _dir_lock_key(category, target_name, share_code)
+    _lk = _sub_lock(_lkey)
     if not _lk.acquire(blocking=False):
         if job_id:
-            _final_job_status(int(job_id), "skip", "同一目标正在转存中，跳过重复提交")
+            _final_job_status(int(job_id), "skip",
+                              "同一目标正在转存中，跳过重复提交" + _lock_busy_note(_lkey))
         return
+    _lock_mark(_lkey)
     # C-1：锁的释放交给 _run_with_timeout 的 on_finish（fn 真正结束时回调），而非主线程返回即释放。
     # 否则整包转存墙钟超时后主线程先 release，daemon 子线程仍在写目标目录 → 并发保护失效。
     _rel_once = {"done": False}
@@ -2062,6 +2137,7 @@ def _run_share_transfer(share_code, receive_code, category, target_name, apply, 
     def _release():
         if not _rel_once["done"]:
             _rel_once["done"] = True
+            _lock_unmark(_lkey)
             try:
                 _lk.release()
             except Exception:
@@ -2981,17 +3057,21 @@ def _apply_best(sub, season=None, job_id=None):
 
 
 def _run_selective_transfer(share_code, receive_code, category, target_name, picks, apply, job_id=None):
-    _lk = _dir_lock(category, target_name, share_code)
+    _lkey = _dir_lock_key(category, target_name, share_code)
+    _lk = _sub_lock(_lkey)
     if not _lk.acquire(blocking=False):
         if job_id:
-            _final_job_status(int(job_id), "skip", "同一目标正在转存中，跳过重复提交")
+            _final_job_status(int(job_id), "skip",
+                              "同一目标正在转存中，跳过重复提交" + _lock_busy_note(_lkey))
         return
+    _lock_mark(_lkey)
     # C-1：锁释放交给 on_finish（fn 真正结束时回调），理由同 _run_share_transfer。
     _rel_once = {"done": False}
 
     def _release():
         if not _rel_once["done"]:
             _rel_once["done"] = True
+            _lock_unmark(_lkey)
             try:
                 _lk.release()
             except Exception:

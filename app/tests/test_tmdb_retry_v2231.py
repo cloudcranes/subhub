@@ -174,18 +174,34 @@ def test_settings_saves_http_base_and_masks_key(monkeypatch, tmp_path, fresh_db)
 
 
 def test_fp210_aired_count_uses_max_episode_number(monkeypatch):
-    """F-P2-10：季内集号有空洞（E06 缺失、E01-05+E07-12 已播）时，
-    _aired_count 应返回已播集的 max(episode_number)=12，而非计数 11。"""
+    """F-P2-10 + R4-A P1-5 合并口径：**真空洞**（E06 在 TMDB 里整集缺失）时，
+    _aired_count 返回已播集的 max(episode_number)=12，而非计数 11（否则 E12 被误判多集）。"""
     today = "2026-12-04"
     eps = []
     for n in list(range(1, 6)) + list(range(7, 13)):
         eps.append({"episode_number": n, "air_date": "2020-01-01"})
-    # E06 为未播占位
-    eps.append({"episode_number": 6, "air_date": ""})
+    # E06 整集缺失（TMDB 没有这条），不是未播占位
     monkeypatch.setattr(tmdb, "_AIR", {})
     monkeypatch.setattr(tmdb, "_get", lambda path, params: {"episodes": eps})
     val = tmdb._aired_count(4242, 1, today)
     assert val == 12
+
+
+def test_r4a_p15_aired_count_stops_at_unaired_placeholder(monkeypatch):
+    """R4-A P1-5：空洞处是**未排期占位集**（有 episode_number、无 air_date）时，
+    上界必须收缩到该占位集之前 —— 否则订阅补全会去下载未播的 E06-E09。
+
+    这与 F-P2-10「真空洞取 max 集号」并不冲突：真空洞（TMDB 无此集）取 max，
+    占位集（TMDB 有此集但未播）截断。
+    """
+    today = "2026-12-04"
+    eps = [{"episode_number": n, "air_date": "2020-01-01"} for n in range(1, 6)]
+    eps += [{"episode_number": n, "air_date": ""} for n in range(6, 10)]   # 未排期占位
+    eps.append({"episode_number": 10, "air_date": "2020-01-10"})
+    monkeypatch.setattr(tmdb, "_AIR", {})
+    monkeypatch.setattr(tmdb, "_get", lambda path, params: {"episodes": eps})
+    val = tmdb._aired_count(4243, 1, today)
+    assert val == 5
 
 
 def test_fp210_cap_unaired_no_extra_on_gap(monkeypatch):

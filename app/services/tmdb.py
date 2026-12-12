@@ -466,6 +466,18 @@ def _season_rows(data):
     return rows
 
 
+def _max_hole():
+    """应集数允许超出「已播计数」的编号空洞上限（SUBHUB_TMDB_MAX_HOLE，默认 3）。
+
+    空洞超过该阈值说明不是同一套编号（高编号特番 / 分季连续编号），此时退回「已播计数」，
+    避免把 E100 这种特番当成应集数上界。
+    """
+    try:
+        return max(0, int(float(str(config.g("SUBHUB_TMDB_MAX_HOLE", 3) or 3))))
+    except Exception:
+        return 3
+
+
 def _aired_count(tv_id, season_number, today):
     """该季已播集数（按逐集 air_date 统计）；取不到明细时返回 None。
 
@@ -489,24 +501,41 @@ def _aired_count(tv_id, season_number, today):
     if not eps:
         _AIR[ck] = (None, time.time())
         return None
-    aired = 0
-    max_ep = 0
+    aired_nums = set()
+    unaired_nums = set()
     for e in eps:
+        try:
+            _en = int(e.get("episode_number") or 0)
+        except Exception:
+            _en = 0
+        if _en <= 0:
+            continue
         ad = str(e.get("air_date") or "").strip()[:10]
-        # 空 air_date 多为 TMDB 尚未定档的占位集（如新一季批量入库但未排期），
+        # 空 air_date / 未来 air_date 多为 TMDB 尚未定档的占位集（如新一季批量入库但未排期），
         # 不计入已播；只有明确带播出日期且不晚于今天才算已播。
         if ad and ad <= today:
-            aired += 1
-            try:
-                _en = int(e.get("episode_number") or 0)
-            except Exception:
-                _en = 0
-            if _en > max_ep:
-                max_ep = _en
-    # F-P2-10：应集数取下界应取「已播集的 max(episode_number)」而非已播计数，
-    # 否则季内有集号空洞（E06 缺失、E01-05+E07-E12 已播）时 aired=11 → 期望 1..11
-    # → E12 被误判「多集」。max_ep 有效时用它，否则退回计数。
-    _val = max_ep if max_ep > 0 else aired
+            aired_nums.add(_en)
+        else:
+            unaired_nums.add(_en)
+    aired = len(aired_nums)
+    # R4-A P1-5 与 F-P2-10 的口径合并（两条修复目标曾互斥）：
+    #   · F-P2-10：季内有编号空洞（E06 整集缺失、E01-05+E07-E12 已播）时，用「已播计数」会把
+    #     应集数算成 11 → E12 被误判「多集」；上界要取已播集的最大集号（12）。
+    #   · A-P1-5：空洞处若是**未排期占位集**（有 episode_number、无/未来 air_date），上界必须
+    #     收缩到该占位集之前（E01-05 已播 + E06-E09 占位 + E10 已播 → 应集数 5），
+    #     否则订阅补全会去下载未播的 E06-E09。
+    #   · 高编号特番 / 分季连续编号（E01-E12 + E100）会让最大集号严重高估，
+    #     此时空洞数远超阈值，退回「已播计数」。
+    upper = max(aired_nums) if aired_nums else 0
+    if unaired_nums:
+        _first_unaired = min(unaired_nums)
+        if _first_unaired <= upper:
+            upper = _first_unaired - 1
+    _val = upper
+    if _val - aired > _max_hole():
+        _val = aired
+    if _val <= 0:
+        _val = aired
     _AIR[ck] = (_val, time.time())
     return _val
 

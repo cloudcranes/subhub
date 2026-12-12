@@ -1,5 +1,10 @@
 /* organize.js — 123 /EMBY 库级 TMDB 审计与整理 */
-const ORG = { audit: null, cat: '', q: '', onlyIssues: true, sel: new Set(), job: 0, timer: 0, pollGen: 0, loadGen: 0 };
+const ORG = { audit: null, cat: '', q: '', onlyIssues: true, sel: new Set(), job: 0, auditTimer: 0, applyTimer: 0, pollGen: 0, applyGen: 0, loadGen: 0 };
+/* R4-E P1-2：审计轮询与整理轮询原本共用 ORG.timer —— 后启动的一方会 clearInterval 掉另一方，
+   表现为「整理完成没有 toast / 列表不刷新」或「审计结果不再轮询」。拆成两个独立句柄，各自只停自己。 */
+function orgStopAuditPoll() { if (ORG.auditTimer) { clearInterval(ORG.auditTimer); ORG.auditTimer = 0; } }
+function orgStopApplyPoll() { if (ORG.applyTimer) { clearInterval(ORG.applyTimer); ORG.applyTimer = 0; } }
+function orgStopPolls() { orgStopAuditPoll(); orgStopApplyPoll(); }
 
 function orgExport(e) {
   if (e) e.preventDefault();
@@ -120,20 +125,20 @@ async function loadOrganize(refresh) {
 }
 
 function orgPoll(jid) {
-  if (ORG.timer) clearInterval(ORG.timer);
+  orgStopAuditPoll();
   if (!jid) return;
   // P2-26：每轮建新 timer 即作废旧轮次。旧 tick 在 await 返回后若发现代次已变，
-  // 不得 clearInterval(ORG.timer)（会误停新一轮轮询）也不得用旧响应驱动渲染。
+  // 不得停掉新一轮轮询（现在只停自己这一路）也不得用旧响应驱动渲染。
   const _gen = ++ORG.pollGen;
   const box = $('#orgJob');
   if (box) box.innerHTML = `<span class="small">审计任务 #${jid} 运行中…</span>`;
-  ORG.timer = setInterval(async () => {
+  ORG.auditTimer = setInterval(async () => {
     try {
       const r = await api('/api/jobs/' + jid, { timeout: 12000 });
       if (_gen !== ORG.pollGen) return;   // 已被新一轮取代
       if (!r || !r.ok) return;
       if (r.status === 'running' || r.status === 'queued') return;
-      clearInterval(ORG.timer); ORG.timer = 0;
+      orgStopAuditPoll();   // 只停自己，不误杀整理轮询
       if (box) box.innerHTML = `<span class="small">${esc(r.message || '审计结束')}</span>`;
       ORG.audit = null;
       await loadOrganize(false);
@@ -197,17 +202,19 @@ async function orgApply() {
 
 function orgPollApply(jid) {
   if (!jid) return;
-  // Phase5：定时器挂到 ORG.timer，切换/重入时清理，避免叠加；每 tick 有 in-flight 守卫。
-  if (ORG.timer) { clearInterval(ORG.timer); ORG.timer = null; }
+  // Phase5：独立 timer 句柄（不再与审计轮询共用），重入时只清自己；每 tick 有 in-flight 守卫。
+  orgStopApplyPoll();
   let _inflight = false;
-  ORG.timer = setInterval(async () => {
+  const _agen = ++ORG.applyGen;
+  ORG.applyTimer = setInterval(async () => {
     if (_inflight) return;
     _inflight = true;
     try {
       const r = await api('/api/jobs/' + jid, { timeout: 12000 });
+      if (_agen !== ORG.applyGen) return;   // 已被新一轮取代
       if (!r || !r.ok) return;
       if (r.status === 'running' || r.status === 'queued') return;
-      clearInterval(ORG.timer); ORG.timer = null;
+      orgStopApplyPoll();
       toast(r.message || '整理结束', r.status === 'done' ? 'ok' : 'err');
       ORG.audit = null; ORG.sel.clear();
       await loadOrganize(false);
