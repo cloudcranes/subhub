@@ -42,6 +42,48 @@ NONVIDEO_EXTS = {
 }
 _EXT_RE = re.compile(r"\.([a-z]{2,5})(?=[\s\]\)]|$)", re.I)
 
+# 搜索词里的显式季标：「第3季 / 第三季 / S03 / Season 3」。
+# \b 在中文与字母相邻时不可靠，故用前后 lookaround。
+_SEASON_Q_RE = re.compile(
+    r"(?:第\s*([0-9一二三四五六七八九十]+)\s*季)"
+    r"|(?i:(?<![a-z0-9])s0?(\d{1,2})(?![0-9]))"
+    r"|(?i:(?<![a-z0-9])season\s*0?(\d{1,2})(?![0-9]))")
+_CN_SEASON = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+              "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def clean_query(query):
+    s = re.sub(r"[《》]", "", str(query or "")).strip()
+    return re.sub(r"\s+", " ", s)
+
+
+def _season_num(raw):
+    if raw in _CN_SEASON:
+        return _CN_SEASON[raw]
+    try:
+        return int(raw)
+    except Exception:
+        return 0
+
+
+def parse_season_query(query):
+    """把「剧名 第3季 / 剧名 S03」拆成 (剧名, 季号)；无显式季标返回 (剧名, 0)。
+
+    只有显式季标才拆分，避免把「三体2」这类以数字结尾的标题误当季号。
+    """
+    q = clean_query(query)
+    m = _SEASON_Q_RE.search(q)
+    if not m:
+        return q, 0
+    season = _season_num(next((x for x in m.groups() if x), ""))
+    if season <= 0:
+        return q, 0
+    base = clean_query((q[:m.start()] + " " + q[m.end():]).strip())
+    base = re.sub(r"[\s,，、+/|·:：;；\-—_]+$", "", base).strip()
+    if not base:
+        return q, 0
+    return base, season
+
 
 def _min_size_mb():
     try:
@@ -88,10 +130,11 @@ def _sources():
 
 
 def _timeout():
+    # 20s：教父冷启动要登录/PoW/搜索/详情，8s 会让服务重启后的首次磁力搜索误报 timeout。
     try:
-        return max(3, min(30, int(float(config.g("MAGNET_SEARCH_TIMEOUT", "8")))))
+        return max(3, min(30, int(float(config.g("MAGNET_SEARCH_TIMEOUT", "20")))))
     except Exception:
-        return 8
+        return 20
 
 
 def _get(url, timeout=None):
@@ -138,7 +181,7 @@ def _clean_title(s):
 
 
 def _item(title, magnet, info_hash, size_bytes=0, seeders=0, leechers=0,
-          source="", category="", pub_date="", files=None):
+          source="", category="", pub_date="", files=None, show=""):
     m = _MAGNET_RE.match(str(magnet or "").strip())
     h = str(info_hash or "").strip().lower()
     if not m:
@@ -149,6 +192,7 @@ def _item(title, magnet, info_hash, size_bytes=0, seeders=0, leechers=0,
         return None
     return {
         "title": _clean_title(title),
+        "show": _clean_title(show),
         "magnet": str(magnet).strip(),
         "info_hash": h,
         "size_bytes": _size_bytes(size_bytes),
@@ -229,7 +273,7 @@ def _fetch_jiaofu(q, season=0):
         sz = row.get("size_bytes") or _size_bytes(row.get("size"))
         out.append(_item(row.get("title") or "", row.get("magnet") or "", "",
                          size_bytes=sz, source="jiaofu", category="教父",
-                         files=row.get("files") or []))
+                         files=row.get("files") or [], show=row.get("show") or ""))
     return [x for x in out if x]
 
 
@@ -259,7 +303,7 @@ def search(query, limit=20, sources=None, season=0):
 
     season>0 时传给支持按季过滤的源（目前只有教父），避免把别的季的磁力混进来。
     """
-    q = str(query or "").strip()
+    q = clean_query(query)
     if not q:
         return {"ok": False, "error": "q required", "items": [], "sources": [], "errors": []}
     if not enabled():
@@ -322,7 +366,7 @@ def search(query, limit=20, sources=None, season=0):
     )[:limit]
     # F-P2-13：部分源失败或结果为空时，不写缓存（避免把失败态冻结 300s），并标 partial。
     partial = bool(errors) or not items
-    out = {"ok": True, "query": q, "count": len(items), "items": items,
+    out = {"ok": True, "query": q, "season": season, "count": len(items), "items": items,
            "min_size_mb": min_mb, "partial": partial,
            "sources": source_stats, "errors": errors, "cached": False}
     if not partial:

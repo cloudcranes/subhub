@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub
 desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
-changelog = 2.33.2 R5 fixes: hardened local path keys, terminal-state guard, movie subscriptions, safer deploy sync and rollback
+changelog = 2.34.0 search accuracy: 123 source allowlist, relevance ranking, season filtering, original-title fallback
 
 [entry]
 title = SubHub

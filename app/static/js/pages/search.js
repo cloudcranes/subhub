@@ -111,12 +111,19 @@ async function searchDirect(btn) {
   if (btn) setBusy(btn, true, '搜索中…');
   try { await search123(kw); } finally { if (btn) setBusy(btn, false); }
 }
-function tmdbSearch123(i) {
+async function tmdbSearch123(i) {
   const c = TMCAND[i]; if (!c) return;
   TMPICK = i;
   const kw = c.title || c.original_title || ($('#q') ? $('#q').value : '') || '';
+  const alt = (c.original_title && c.original_title !== kw) ? c.original_title : '';
   const qi = $('#q'); if (qi) qi.value = kw;
-  search123(kw);
+  const found = await search123(kw);
+  // 中文名无结果时用原名/外文名再搜一次（资源常以原名命名）。
+  if (found === false && alt) {
+    if (qi) qi.value = alt;
+    toast('中文名无结果，换用原名再搜', '');
+    await search123(alt);
+  }
 }
 function tmdbSub(i, btn) {
   const c = TMCAND[i]; if (!c) return;
@@ -133,14 +140,16 @@ function tmdbSub(i, btn) {
 }
 async function search123(kw) {
   kw = (kw || '').trim();
-  if (!kw) return;
+  if (!kw) return null;
   const my = ++SEARCH_REQ;
   if (SEARCH_CTRL) SEARCH_CTRL.abort();
   const ctrl = new AbortController(); SEARCH_CTRL = ctrl;
   try {
     const r = await api('/api/search?kw=' + encodeURIComponent(kw), {signal: ctrl.signal, timeout: 30000});
-    if (my !== SEARCH_REQ) return;
-    SEARCH_KW = kw;
+    if (my !== SEARCH_REQ) return null;
+    // 后端会去掉书名号/压缩空白，以其返回的 keyword 为准做排序与高亮。
+    const ckw = (r && r.keyword) || kw;
+    SEARCH_KW = ckw;
     // v2.29.0：保存源状态，供 renderSearch 渲染 #searchSrcNote
     SEARCH_SRC = {
       sources: (r && r.sources) || [],
@@ -148,23 +157,27 @@ async function search123(kw) {
       source_error: !!(r && r.source_error),
       pansou: (r && r.pansou) || null,
     };
-    SEARCH = rankResults((r && r.links) || [], kw);
+    SEARCH = rankResults((r && r.links) || [], ckw);
     renderSearch();
     if (SEARCH_SRC.source_error) {
       const e0 = (SEARCH_SRC.errors && SEARCH_SRC.errors[0]) || {};
       const em = (e0.source ? e0.source + ': ' : '') + (e0.error || '');
       toast('源站异常：' + clip(em, 100), 'err');
-    } else if (SEARCH_SRC.errors.length) {
+      return null;   // 源站异常别触发别名重试，否则只是再失败一次
+    }
+    if (SEARCH_SRC.errors.length) {
       const e0 = SEARCH_SRC.errors[0] || {};
       const em = (e0.source ? e0.source + ': ' : '') + (e0.error || '');
       toast('部分源异常：' + clip(em, 100), 'warn');
     } else {
       toast(SEARCH.length ? `找到 ${SEARCH.length} 条 123 分享` : '没有找到相关分享', SEARCH.length ? 'ok' : '');
     }
+    return SEARCH.length > 0;
   } catch (e) {
-    if (e.name === 'AbortError') return;
-    if (my !== SEARCH_REQ) return;
+    if (e.name === 'AbortError') return null;
+    if (my !== SEARCH_REQ) return null;
     toast('搜索失败：' + e.message, 'err');
+    return null;
   }
 }
 async function guessCat(name) {
@@ -212,7 +225,9 @@ async function doTransfer(l, picks, btn) {
 function magnetCard(m, i) {
   const t = m.title || '未命名磁力资源';
   const ext = m.ext || '';
-  const meta = [m.source || '磁力', m.size_text || '', (m.seeders != null ? String(m.seeders) + ' 做种' : ''), ext].filter(Boolean).join(' · ');
+  // 教父逐集磁力的标题常是裸文件名（01.mkv）；补上所属剧名，避免同屏无法辨认。
+  const show = (m.show && !String(t).includes(m.show)) ? m.show : '';
+  const meta = [m.source || '磁力', show, m.size_text || '', (m.seeders != null ? String(m.seeders) + ' 做种' : ''), ext].filter(Boolean).join(' · ');
   const susp = !!m.suspicious;
   const warnTag = susp ? `<div class="small" style="color:#f5b544">⚠ ${m.video === false ? '疑似非视频' : '文件过小'}${m.size_text ? '（' + esc(m.size_text) + '）' : ''}，谨慎提交</div>` : '';
   return `<div class="srcard"${susp ? ' style="opacity:.6"' : ''}>
@@ -386,14 +401,32 @@ async function manualShare(btn) {
 })();
 
 /* ── v2.14.0 搜索增强：排序 / 高亮 / 一键建订阅 ── */
+function _kwTokens(kw) {
+  return String(kw || '').toLowerCase().split(/[\s,，、+/|·:：;；\-—_()（）\[\]【】]+/).filter(Boolean);
+}
 function _kwScore(l, kw) {
-  const t = (l.title || l.note || '').toLowerCase(), k = (kw || '').toLowerCase(), d = (l.desc || '').toLowerCase();
+  const k = String(kw || '').toLowerCase().trim();
+  const t = String(l.title || l.note || '').toLowerCase();
+  const n = String(l.note || '').toLowerCase();
+  const d = String(l.desc || '').toLowerCase();
   let sc = 0;
-  if (k && t.includes(k)) sc += 10;
-  if (k && d.includes(k)) sc += 3;
+  // 标题全等优先于包含；多词查询再按分词覆盖率加分（「片名 4K」这类）。
+  if (k && t === k) sc += 40;
+  else if (k && t.includes(k)) sc += 20;
+  if (k && n && n !== t && n.includes(k)) sc += 8;
+  if (k && d.includes(k)) sc += 4;
+  const toks = _kwTokens(kw);
+  if (toks.length > 1) {
+    for (let i = 0; i < toks.length; i++) {
+      const tok = toks[i];
+      if (t.includes(tok)) sc += 6;
+      else if (n.includes(tok)) sc += 3;
+      else if (d.includes(tok)) sc += 1;
+    }
+  }
   if (l.shareCode) sc += 1;
   if (l.image) sc += 1;
-  sc += Math.min(5, (l.desc || '').length / 40);
+  sc += Math.min(5, String(l.desc || '').length / 40);
   return sc;
 }
 function rankResults(links, kw) {
