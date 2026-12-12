@@ -206,3 +206,26 @@ B-P2-2/5/6/12、C-P2-10/11/13/15/16/17/18/19/22/23/25、F-P2-2/3/12、D-P2-3/4/6
 - 本轮（audit-20261213，去重 P0×6 / P1×41 / P2×108）五个梯队全部落地并推送：T1 `26162ef`、T2 `dee2d13`、T3 `e6e2bc6`、T4 `bf661c2`、T5 `8489565`（报告同步 `74749be` / `2bc9403` / `950e8b1` / `16ed077` / 本次）。
 - 剩余未修项集中在 P2（多为已知取舍 / 架构级）与 §8 已知暂缓项；`MIGRATE_PY` 仍未在 live 配置（reap 通道整体不可用，已由第三梯队加启动自检 + `/api/runtime` + 前端告警条暴露），第四梯队守卫已修完，具备随时启用的条件。
 - live 未改动（本轮只改代码与报告，部署需另行执行）。
+
+### 9.7 第六梯队（剩余 P1，已修，commit `213da17`，全量 1332 passed / node OK / build CHECK OK）
+
+| 编号 | 修复 | 关键实现 |
+|---|---|---|
+| R4-C-04 | 取消落在收尾最后一段被吞成 done | `downloader.py`：新增 `_set_if_downloading()`（SQL 条件写 `WHERE id=? AND status='downloading'` + 回读判定生效），收尾 done 写入改走它；条件未命中时 `log.warn("downloader.done_skipped")` 并按实际状态返回，不再把已取消任务复活成 done |
+| R4-C-07 | 孤儿线程仍存活但超 2×上限时 `_ORPHAN` 被按时间强制清除 → 同订阅双跑 | `transfer.py`：强制清除条件收紧为 `_dead or (_oth is None and _expired)`；线程存活且超期时保留标记、让出本次运行并 `log.err("transfer.orphan_alive")`，fail 文案改为「上一次运行的孤儿线程仍在执行（已超 2× 上限）…如需强制解除请重启应用」 |
+| R4-C-09 | 停止请求落在收尾窗口被 `clear_cancel` 静默吞掉（无返回值、无日志） | `clear_cancel` / `clear_cancel_job` 返回「清除时是否已置位」，丢弃时 `log.warn("transfer.cancel_late")`；worker finally 与 share/selective 两个 impl finally 命中时写 `db.add_notif("warn", …)` 留痕。终态仍以实际结果为准（转存已完成时不改写终态，避免把已完成的搬运标成 stopped） |
+| R4-C-11 | `status="skipped"`/`"cancelled"` 不在状态机映射与终态集合内 | `db.py`：`_STAGE_BY_STATUS["cancelled"]="skipped"`；`_TERMINAL_STAGES` 加 `skipped`；`_TERMINAL_STATUSES` 加 `skipped`/`cancelled` → `set_job_stage` 不再把已跳过/已取消 job 拉回中间态，`cleanup_orphan_runs` / 裁剪口径一致 |
+| R4-F P1-12 | `PAN_TRANSFER_SOURCES` 默认值两处口径相反 | `api/downloads.py`：`_download_source_allowed` 默认由 `"123,xunlei"` 改为 `"123"`（空值回退同样只放行 123），与 `core/config._DEFAULTS` / `services.transfer._transfer_sources` 对齐（R1 起迅雷链路已废弃） |
+
+回归测试：新增 `app/tests/test_r4_tier6.py`（13 项：状态机常量与 `set_job_stage` 拒改、条件写只命中 downloading 行、孤儿存活让出且不清标记、`clear_cancel*` 返回置位状态、下载侧白名单默认与显式配置）；`tests/test_p1_correctness_v2231.py::_patch_dl` 补 `_set_if_downloading` 桩（假 store 推进状态，与真实条件写等价）。
+
+### 9.8 判定不改的剩余项（记录理由）
+
+- **R4-C-10**（`db.update_job` 无终态守卫 + `common.update_job` 默认 running + `detail or {}` 覆盖）：`detail=None` 不再清空已在 T1 修；「终态守卫下沉到 `db.update_job`」与已知暂缓项 C-P2-19 同源——`update_job` 有 30+ 调用点用于正常状态推进，下沉守卫会与 `set_job_stage`、重试/重跑链路语义冲突，需先统一「谁能覆盖终态」的契约（建议单独一轮设计）。
+- **R4-F P1-3 / P1-4**（`ranking._ep_num` 无年份过滤、`_se_ep` 的 `(0,e)` 与 S00 特别篇不可区分）：需先统一「季号未知」与「S00 特别篇」的表示，并同步 `eps_from_filename` / `substat` / `guards` 等多处消费端，属口径改造，会改变既有台账键。
+- **R4-F P1-5 / P1-6**（123 原生路径父目录季号丢失、三后端目标目录解析规则不一致）：需把 `_leaf_key` 与三后端目录解析收敛为同一函数，牵动去重键与台账，回归面覆盖全部转存链路。
+- **R4-F P1-7 / P1-8**（`guards.cross_dir_dupes` 跨季同名误去重、`reorganize_show` 收集阶段仍用宽松列举）：与 F-3/F-2 同源，需先把「严格列举」下沉为共享工具并补跨季用例。
+- **R4-F P1-9**（`library_audit` 从不检查 `last_list_truncated()`）：修法明确，但需同时改 audit 消费端语义（截断 → 「未知」而非「缺集」），否则会产生新的误判；留待与 `library_apply` 一起改。
+- **R4-F P1-10**（`strm.trigger_and_wait` 的 `before` 采样晚于自动 webhook → 恒判失败并白等 300s）：需与 a_task 触发时序一起设计（区分「自动 webhook 已生成」与「本次未生成」）；当前保留 `STRM_WAIT_TIMEOUT` 可调 + `partial/retry` 标记。
+- **R4-D P1-10**（产物不含 `migrate.py`）：已复核改判——live 未配置 `MIGRATE_PY`，reap 通道整体不可用（T3 已加启动自检 + `/api/runtime` + 前端告警条）；把 migrate.py 纳入产物会同时引入 root 代码执行面，维持「显式配置才启用」。
+- **其余 P2（108 条）**：多为已知取舍 / 架构级 / 需更大改造，判定不改（见 §8 与各维度报告）。
