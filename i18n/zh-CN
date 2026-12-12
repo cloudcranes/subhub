@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub 统一订阅
 desc = 影视统一订阅控制台：MoviePilot(PT/BT) + 网盘(搜索/转存) + CloudDrive2 + SmartStrm + 飞牛影视 一体化编排
-changelog = 2.33.1 安全与稳定性修复：设置面收紧、部署回滚加固、任务与预演缓存一致性
+changelog = 2.33.2 R5 修复上线：本地路径键收紧、终态写保护、电影订阅整片转存、部署同步与回滚加固
 
 [entry]
 title = SubHub 统一订阅
