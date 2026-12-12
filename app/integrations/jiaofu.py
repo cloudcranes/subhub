@@ -646,10 +646,14 @@ def _pick_shows(shows, kw, season, n_show):
         if season > 0 and sn and sn != season:
             continue
         score = 0
+        nt = _norm_key(title)
+        if key and nt == key:
+            score += 6
+        elif key and nt.startswith(key):
+            # 同名续作/外传（七龙珠Z / 七龙珠超）仍保留，但排在精确同名之后。
+            score += 3
         if season > 0 and sn == season:
             score += 10
-        if key and _norm_key(title) == key:
-            score += 1
         scored.append((score, sn, sh))
     if season > 0 and any(s >= 10 for s, _, _ in scored):
         # 已有明确命中该季的 show 时，丢弃不带季号的（多半是别的季/合集）。
@@ -698,12 +702,29 @@ def search_magnets(keyword, limit=50, season=0):
             ih = _ih(mag)
             if not mag or not ih or ih in seen:
                 continue
+            # 同一 show 可能混放多季（尤其站内没按季拆条的剧）：行内能解析出季号
+            # 且全部不等于目标季时才丢弃；解析不出季号的行保留，避免误杀。
+            if season > 0:
+                seen_s, has_target = False, False
+                _texts = [row.get("title"), row.get("filename")]
+                _texts += [f.get("name") for f in (row.get("files") or []) if isinstance(f, dict)]
+                for _t in _texts:
+                    _sn = _show_season(_t, kw)
+                    if not _sn:
+                        continue
+                    seen_s = True
+                    if _sn == season:
+                        has_target = True
+                        break
+                if seen_s and not has_target:
+                    continue
             seen.add(ih)
             title = row.get("title") or ((show.get("title") or "") + (" %02d" % (n + 1)))
             out.append({"title": title, "magnet": mag, "size": row.get("size") or "",
                         "size_bytes": int(row.get("size_bytes") or 0),
                         "filename": row.get("filename") or "",
                         "files": row.get("files") or [],
+                        "show": show.get("title") or "",
                         "source": "jiaofu", "category": "教父"})
             if len(out) >= cap:
                 _magnet_log("search_magnets kw=%s out=%d" % (kw, len(out)))
