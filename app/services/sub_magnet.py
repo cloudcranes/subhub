@@ -285,7 +285,7 @@ def plan_for_sub(sub, apply=False):
                 continue
             if h:
                 # 幂等台账：同一订阅在冷却窗口内提交过的 info_hash 不再重投，
-                # 否则 aria2 会回 "InfoHash ... is already registered"，
+                # 否则本机 qBittorrent 会判为种子已存在（重复投递无意义），
                 # 被当成硬失败后 fail_count 单调上升，进入永久失败循环。
                 _seen_led, _led_st = db.magnet_seen(sid, h, retry_h)
                 if _seen_led:
@@ -538,7 +538,7 @@ def apply_for_sub(sub, job_id=None):
                 pass
             break
         elif r and r.get("skipped"):
-            # 幂等跳过（aria2 "InfoHash ... is already registered" 等）：不算失败，
+            # 幂等跳过（本机 qBittorrent 已有同种子等）：不算失败，
             # 不推进 fail_count，只记 skipped，避免订阅进入永久退避。
             skipped += 1
             if _h:

@@ -1025,7 +1025,7 @@ if __name__ == "__main__":
         if not _token_value():
             print("[security] WARNING: 未配置访问令牌（SUBHUB_TOKEN / access_token.txt），非回环写请求将被拒绝。", flush=True)
     # FIX-P0-1/D1-P1-4：先绑定端口、再降权限、最后才启动任何后台线程。
-    # 原实现把 _scheduler/downloader/xunlei 等线程在 setuid/setgid 之前启动，
+    # 原实现把 _scheduler/downloader 等线程在 setuid/setgid 之前启动，
     # 降权后这些已运行线程无法再变更属主上下文，且 setuid 前创建的线程仍持有 root
     # 能力——与"运行期降权"的意图相悖。这里调整为「绑定 → 降权 → 起线程」。
     srv = _TcpHTTPServer((_bind, int(PORT)), H)

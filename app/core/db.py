@@ -239,7 +239,7 @@ def cleanup_orphan_runs():
                         except Exception:
                             _alive_owner = False
                 else:
-                    # D-07：sid=0 的后台下载任务（迅雷/磁力/CD2）没有订阅租约，改用 job.owner 判定。
+                    # D-07：sid=0 的后台任务（本机 qBittorrent 磁力/CD2）没有订阅租约，改用 job.owner 判定。
                     # 只有记录归属进程已退出时才处理；仍存活的其它进程任务保持 running（reattach）。
                     if _jowner:
                         try:

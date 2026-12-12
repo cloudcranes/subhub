@@ -84,7 +84,7 @@ def fail_job(job_id, message, detail=None, fallback=None, coerce_int=False):
     """写任务失败并返回失败结果字典。
 
     fallback=None 时不包含 fallback 键；
-    fallback=True/False 时按传入值写入（qbt_vps 旧行为）。
+    fallback=True/False 时按传入值写入（历史 qbt 链路旧行为，现由本机 qBittorrent 链路复用）。
     """
     out = {"ok": False, "error": str(message), "detail": detail or {}}
     if fallback is not None:
