@@ -93,8 +93,12 @@ def _last_run_ts(sub):
         return 0
 
 
-def is_due(sub, now_ts=None):
-    """返回 (due:bool, reason:str)。优先 cron，其次 interval_hours。"""
+def is_due(sub, now_ts=None, interval=None):
+    """返回 (due:bool, reason:str)。优先 cron，其次 interval_hours。
+
+    interval 为调度方给的有效间隔覆盖（如完成态降频）；None 时取 sub["interval_hours"]。
+    cron 是用户显式排程，不受覆盖影响。
+    """
     now_ts = time.time() if now_ts is None else now_ts
     cron = (sub.get("cron") or "").strip()
     if cron and cron_valid(cron):
@@ -110,7 +114,7 @@ def is_due(sub, now_ts=None):
             return False, "cron 已运行"
         return True, "cron 命中"
     try:
-        interval = int(sub.get("interval_hours", 3) or 3)
+        interval = int(interval if interval is not None else (sub.get("interval_hours", 3) or 3))
     except Exception:
         interval = 3
     last = _last_run_ts(sub)

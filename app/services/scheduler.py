@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from core import config, db, quota, log
 from core.state import AUTO_STATE, HERE
-from services import transfer, schedule, guards
+from services import transfer, schedule, guards, substat
 
 try:
     _MAX = max(1, int(config.g("SCHED_MAX_WORKERS", "3") or 3))
@@ -38,6 +38,46 @@ def _tick_seconds():
         return max(10, int(config.g("SCHED_TICK_SECONDS", "60") or 60))
     except Exception:
         return 60
+
+
+def _done_interval():
+    """完成态降频后的最小间隔（小时），可用 SUB_DONE_INTERVAL_HOURS 覆盖。"""
+    try:
+        return max(1, int(config.g("SUB_DONE_INTERVAL_HOURS", "12") or 12))
+    except Exception:
+        return 12
+
+
+# completion_key -> last_run：completion 缓存 TTL 只有 120s，而调度每 60s 一轮。
+# 若每次都依赖缓存命中，降频会时灵时不灵；按 last_run 记住已确认的完成态，
+# 直到该订阅再跑一轮（last_run 变化）或名称/分类/季号被改（key 变化）才重新判定。
+_DONE_MEMO = {}
+
+
+def _effective_interval(sub):
+    """已播集齐但仍有未播（或库内多集）时拉长有效间隔，避免每轮空转。
+
+    只读 completion 缓存，不触发 TMDB/盘面扫描；缓存未命中且无记忆时用原周期。
+    真完结（future=0 且 extra=0）不降频：下一轮成功运行后会自动归档。
+    """
+    try:
+        base = int(sub.get("interval_hours", 3) or 3)
+    except Exception:
+        base = 3
+    lr = str(sub.get("last_run") or "")
+    try:
+        ck = substat.completion_key(sub)
+        if _DONE_MEMO.get(ck) == lr:
+            return max(base, _done_interval())
+        c = substat.get_cached_completion(ck) or {}
+        if c.get("complete") and (int(c.get("future") or 0) > 0 or int(c.get("extra") or 0) > 0):
+            if len(_DONE_MEMO) > 4096:
+                _DONE_MEMO.clear()
+            _DONE_MEMO[ck] = lr
+            return max(base, _done_interval())
+    except Exception:
+        pass
+    return base
 
 
 def refresh_workers():
@@ -178,7 +218,7 @@ def _scheduler():
                                     continue
                             except Exception:
                                 pass
-                        due, _reason = schedule.is_due(s, now)
+                        due, _reason = schedule.is_due(s, now, interval=_effective_interval(s))
                         if due:
                             _submit(s["id"])
                     except Exception as e:
