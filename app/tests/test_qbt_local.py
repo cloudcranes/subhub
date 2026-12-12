@@ -23,6 +23,8 @@ MAGNET = "magnet:?xt=urn:btih:" + HASH
 PLAN = {"show": "Show", "year": "2025", "season": 2, "episode": 5,
         "quality": "1080p", "ext": "mkv", "target_name": "Show.S02E05.mkv"}
 
+_REAL_QBT_CLIENT = qbt_local._QbtClient
+
 
 # ---------------------------------------------------------------- 环境/工具
 def _env(monkeypatch, tmp_path, **over):
@@ -216,7 +218,9 @@ def _http_error(url, code=404):
 
 
 def _use_real(monkeypatch, opener):
-    real = qbt_local._QbtClient
+    # 原始类必须在模块级保存：同一用例多次调用时，qbt_local._QbtClient 已被上一次
+    # 装上的 lambda 替换，再从模块属性取会重复传 opener（TypeError）。
+    real = _REAL_QBT_CLIENT
     monkeypatch.setattr(qbt_local, "_QbtClient",
                         lambda *a, **k: real(*a, opener=opener, **k))
 

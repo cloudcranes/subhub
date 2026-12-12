@@ -35,7 +35,9 @@ def _quiet_legacy_modules(monkeypatch):
     try:
         from services import xunlei_local as xl
         from services import xunlei_trash as xt
-    except ModuleNotFoundError:
+    except ImportError:
+        # 模块已删除：`from services import x` 可能抛 ModuleNotFoundError，也可能因
+        # sys.modules 里残留同名条目而抛 ImportError: cannot import name ... from 'services'
         return
     monkeypatch.setattr(xl, "status", lambda: {"ok": True})
     monkeypatch.setattr(xl, "tasks", lambda: {"ok": True, "tasks": []})
@@ -130,7 +132,9 @@ def test_settings_masks_qbt_local_pass(monkeypatch):
 
 
 # ---------------------------------------------------------------- B9
-def test_settings_qbt_local_url_local_only(monkeypatch, tmp_path):
+def test_settings_qbt_local_url_local_only(fresh_db, monkeypatch, tmp_path):
+    # fresh_db：POST 放行路径会调 db.add_job("settings_save", ...) 记审计行，
+    # 前序用例若删过库会抛 sqlite3.OperationalError: no such table: job
     monkeypatch.setitem(config.ENV, "QBT_LOCAL_URL", "http://192.168.1.170:8079")
     h = _H(addr=("192.168.1.50", 5555))
     _post(monkeypatch, tmp_path, "QBT_LOCAL_URL", "http://192.168.1.170:8079", h=h)

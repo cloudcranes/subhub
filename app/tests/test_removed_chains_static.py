@@ -46,7 +46,9 @@ def _quiet_legacy_modules(monkeypatch):
     try:
         from services import xunlei_local as xl
         from services import xunlei_trash as xt
-    except ModuleNotFoundError:
+    except ImportError:
+        # 模块已删除：`from services import x` 可能抛 ModuleNotFoundError，也可能因
+        # sys.modules 里残留同名条目而抛 ImportError: cannot import name ... from 'services'
         return
     monkeypatch.setattr(xl, "status", lambda: {"ok": True})
     monkeypatch.setattr(xl, "tasks", lambda: {"ok": True, "tasks": []})
