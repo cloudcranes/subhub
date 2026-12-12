@@ -442,6 +442,10 @@ _MGMT_PREFIXES = ("/api/settings", "/api/app/restart", "/api/cloudstatus", "/api
 # 扫 123 目录 + TMDB（打上游配额），cancel 会按 job id 改任意任务状态（无归属校验）。
 # 因此把二者移出免令牌白名单，改由常规令牌/本地回环校验保护（登录浏览器带
 # subhub_token Cookie 仍可用；纯 LAN 无令牌写请求被拒）。
+# 免鉴权的只读探针：/api/health 只回 ok/db/uptime/version，无敏感信息。
+# R4-P0-1 把 unix 网关也纳入令牌校验后，应用中心/网关经 app.sock 探活会拿到 401 而误判
+# 服务异常，故显式豁免（仅 GET，不影响其它 /api/* 读闸）。
+_PUBLIC_API_PATHS = frozenset({"/api/health"})
 _READONLY_POST_PATHS = frozenset()
 
 
@@ -728,8 +732,9 @@ class H(BaseHTTPRequestHandler):
                 return self._file("index.html", "text/html")
             if method == "GET" and path.startswith("/static/"):
                 return self._file(path[len("/static/"):], None)
-            if _need and path.startswith("/api/") and not _req_authed(_ca, self.headers, _tok, _qtok,
-                                                                     allow_query=False, unix=_unix):
+            if _need and path.startswith("/api/") and path not in _PUBLIC_API_PATHS \
+                    and not _req_authed(_ca, self.headers, _tok, _qtok,
+                                        allow_query=False, unix=_unix):
                 return self._json(401, {"ok": False, "error": "unauthorized", "reqid": reqid})
             for grp in _API_GROUPS:
                 if grp.handle(self, path, method, q, body):

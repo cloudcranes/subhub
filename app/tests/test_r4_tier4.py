@@ -426,6 +426,16 @@ def test_mgmt_allowed_unix_needs_token():
     assert appmod._mgmt_allowed(("", ""), {"X-SubHub-Token": "tk"}, "tk", unix=True) is True
 
 
+def test_health_is_public_read_probe():
+    """R4-P0-1 收紧 unix 网关后，/api/health 必须仍免鉴权（应用中心/网关经 app.sock 探活）。"""
+    import app as appmod
+    assert "/api/health" in appmod._PUBLIC_API_PATHS
+    src = open(os.path.join(APP_DIR, "app.py"), encoding="utf-8").read()
+    assert 'path not in _PUBLIC_API_PATHS' in src
+    # 只豁免 health，其它 /api/* 读路径仍走 _req_authed
+    assert appmod._PUBLIC_API_PATHS == frozenset({"/api/health"})
+
+
 def test_app_source_uses_unix_gate_and_hmac():
     src = open(os.path.join(APP_DIR, "app.py"), encoding="utf-8").read()
     assert "import hmac" in src

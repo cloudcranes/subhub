@@ -11,4 +11,4 @@
 - `api/runtime.py:health()` 与 `services/xunlei_trash.py` 的 UA 都从这里取。
 """
 
-VERSION = "2.33.0"
+VERSION = "2.33.1"
