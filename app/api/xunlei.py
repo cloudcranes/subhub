@@ -1,15 +1,18 @@
-"""迅雷本机下载 API：本机迅雷 App（SVIP）任务提交、进度与导入 123。
+"""磁力下载 API：本机 qBittorrent（services.qbt_local）是唯一磁力后端。
 
-M-04：任务提交改为有界线程池 + 按 URL/任务键去重 + 可取消（/api/xunlei/stop）。
-M-01：名称留空时用 xunlei_local.guess_name 兜底，不再调用缺失函数导致 500。
-M-02：/api/xunlei/import 仅允许导入 spool 目录内的真实路径（realpath 前缀校验）。
+只保留三个入口：
+- `POST /api/xunlei/magnet`：提交 magnet（任务类型 `magnet`，mode=qbt_local）；
+- `POST /api/xunlei/stop`、`POST /api/xunlei/cancel`：按 job_id 取消运行中的磁力任务。
+
+迅雷本机下载 / CD2 离线 / 回收站清洗及其任务类型已删除，对应路由不再处理，
+落到 app 层 404。历史任务行不迁移，页面按「其他任务」兜底显示。
 """
-import os
-import threading
 import concurrent.futures
+import threading
+import urllib.parse
 
 from core import config, db
-from services import xunlei_local, cd2_offline, xunlei_trash, magnet_download, aria2_vps
+from services import magnet_download, qbt_local
 
 _POOL = None
 _POOL_LOCK = threading.Lock()
@@ -17,26 +20,15 @@ _POOL_LOCK = threading.Lock()
 _ACTIVE = {}
 _ACTIVE_LOCK = threading.Lock()
 
+DISABLED_MSG = "磁力下载链路未启用（QBT_LOCAL_ENABLED=0）；请先在设置中启用本机 qBittorrent"
+
 
 def _workers():
     try:
-        n = int(config.g("SUBHUB_XUNLEI_WORKERS", "2") or 2)
+        n = int(config.g("SUBHUB_MAGNET_WORKERS", "2") or 2)
     except Exception:
         n = 2
     return max(1, min(8, n))
-
-
-def _local_download_enabled():
-    """NAS 迅雷下载到本地 → CD2 上传 123 的总开关；默认关闭。"""
-    return str(config.g("XUNLEI_LOCAL_DOWNLOAD_ENABLED", "0") or "0").strip() == "1"
-
-
-def _cd2_offline_enabled():
-    """Phase8：迅雷云盘 CD2 离线路径开关；默认停用（CD2_OFFLINE_ENABLED=0）。"""
-    return str(config.g("CD2_OFFLINE_ENABLED", "0") or "0").strip() == "1"
-
-
-_CD2_DISABLED_MSG = "迅雷云盘 CD2 离线路径已停用（CD2_OFFLINE_ENABLED=0）"
 
 
 def _pool():
@@ -44,7 +36,7 @@ def _pool():
     with _POOL_LOCK:
         if _POOL is None:
             _POOL = concurrent.futures.ThreadPoolExecutor(
-                max_workers=_workers(), thread_name_prefix="xunlei")
+                max_workers=_workers(), thread_name_prefix="magnet")
         return _POOL
 
 
@@ -61,6 +53,15 @@ def _ok(h, **kw):
     d = {"ok": True}
     d.update(kw)
     return _json(h, 200, d)
+
+
+def _magnet_name(url):
+    """名称留空时用 magnet 的 dn（显示名）兜底。"""
+    try:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(str(url or "")).query)
+    except Exception:
+        return ""
+    return str((qs.get("dn") or [""])[0] or "").strip()
 
 
 def _launch(kind, target, dedup_key, runner):
@@ -101,7 +102,15 @@ def _launch(kind, target, dedup_key, runner):
             ok = bool(payload.get("ok"))
             stopped = bool(payload.get("stopped") or payload.get("cancelled"))
             # D-04：用户主动停止的任务写 stopped，而非 fail，避免污染 jobs_failed 统计。
-            status = "stopped" if stopped else ("done" if ok else "fail")
+            if stopped:
+                status = "stopped"
+            elif ok:
+                status = "done"
+            elif payload.get("skipped"):
+                # 已在 qBittorrent 队列里：幂等跳过，不是失败。
+                status = "skipped"
+            else:
+                status = "fail"
             msg = payload.get("msg") or payload.get("error") or (
                 "已停止" if stopped else ("完成" if ok else "失败"))
             db.update_job(jid, status, str(msg)[:480], payload)
@@ -136,32 +145,6 @@ def _find_event(job_id):
 
 
 def handle(h, path, method, q, body):
-    if path == "/api/xunlei/status" and method == "GET":
-        return _ok(h, **xunlei_local.status())
-    if path == "/api/xunlei/tasks" and method == "GET":
-        r = xunlei_local.tasks()
-        return _json(h, 200, r) if not r.get("ok") else _ok(h, tasks=r.get("tasks") or [])
-    if path == "/api/xunlei/download" and method == "POST":
-        if not _local_download_enabled():
-            return _err(h, 403, "NAS迅雷下载到本地链路已禁用，请使用 VPS qBittorrent 磁力下载")
-        body = body or {}
-        url = str(body.get("url") or "").strip()
-        if not url:
-            return _err(h, 400, "缺少 url")
-        # M-01：名称留空时用 guess_name 兜底，最后再兜底默认名，避免空名触发 500。
-        name = (str(body.get("name") or "").strip() or xunlei_local.guess_name(url) or "xunlei_download")
-        name = str(name).strip() or "xunlei_download"
-        category = str(body.get("category") or "动画电影").strip()
-        mode = str(body.get("mode") or "local").strip()
-        dry = bool(body.get("dry_run"))
-
-        def runner(jid, ev):
-            return xunlei_local.run_job(jid, url, name, category, dry_run=dry, cancel=ev.is_set)
-
-        # M-04：同一 URL 的重复提交复用同一任务，避免无界并发。
-        jid, reused = _launch("xunlei_dl", (name or url), "url:" + url, runner)
-        return _ok(h, job_id=jid, name=name, category=category, mode=mode,
-                   dry_run=dry, reused=reused)
     if path == "/api/xunlei/magnet" and method == "POST":
         body = body or {}
         url = str(body.get("url") or "").strip()
@@ -170,87 +153,24 @@ def handle(h, path, method, q, body):
             return _err(h, 400, "不支持 ed2k 链接，请提供 magnet 链接")
         if not url.lower().startswith("magnet:?"):
             return _err(h, 400, "只支持 magnet 链接")
-        name = (str(body.get("name") or "").strip() or xunlei_local.guess_name(url) or "磁力下载")
+        # 未启用或配置缺失：返回可读错误，不建必然失败的任务。
+        if not qbt_local.enabled():
+            return _err(h, 503, DISABLED_MSG)
+        missing = qbt_local.check_required_config()
+        if missing:
+            return _err(h, 503, "本机 qBittorrent 配置缺失：%s；请在设置页或 .env 中补齐后重试"
+                        % "、".join(missing))
+        name = (str(body.get("name") or "").strip() or _magnet_name(url) or "磁力下载")
         name = str(name).strip() or "磁力下载"
         category = str(body.get("category") or "动画电影").strip()
         dry = bool(body.get("dry_run"))
-        local_enabled = _local_download_enabled()
-        qbt_enabled = str(config.g("QBT_VPS_ENABLED", "1") or "1").strip() == "1"
-        # v2.27.0：aria2 与 qbt 同属 VPS 链路，但优先级更高（magnet_download 内先判）。
-        aria2_enabled = aria2_vps.enabled()
-        cd2_enabled = _cd2_offline_enabled()
-        # Phase8：所有链路全关时不建任务，直接返回可读错误（避免建出必然失败的 job）。
-        if not local_enabled and not qbt_enabled and not aria2_enabled and not cd2_enabled:
-            return _err(h, 503, "磁力下载链路不可用：VPS qBittorrent/aria2 均未启用"
-                                "（QBT_VPS_ENABLED=0、ARIA2_VPS_ENABLED=0），且%s" % _CD2_DISABLED_MSG)
 
         def runner(jid, ev):
             return magnet_download.run_job(jid, url, name, category, dry_run=dry, cancel=ev.is_set)
 
-        # 默认走 VPS qBittorrent（下载 + 直传 123）；需要本机迅雷时由 magnet_download 内部按开关编排。
-        jid, reused = _launch("xunlei_magnet", name, "magnet:" + url, runner)
-        if local_enabled:
-            mode = "nas_xunlei_then_cd2" if cd2_enabled else "nas_xunlei"
-        elif aria2_enabled:
-            # 默认优先 VPS aria2，其次 qBittorrent；aria2 失败不回退 CD2，故 mode 不出现 _then_cd2。
-            mode = "aria2_vps"
-        elif qbt_enabled:
-            mode = "qbt_vps_then_cd2" if cd2_enabled else "qbt_vps"
-        else:
-            mode = "cd2_offline"
+        jid, reused = _launch("magnet", name, "magnet:" + url, runner)
         return _ok(h, job_id=jid, name=name, category=category,
-                   dry_run=dry, reused=reused, mode=mode)
-    if path == "/api/xunlei/offline" and method == "POST":
-        # Phase8：显式 CD2 离线路由同样受 CD2_OFFLINE_ENABLED 约束。
-        if not _cd2_offline_enabled():
-            return _err(h, 403, "%s，请使用 VPS qBittorrent 磁力下载" % _CD2_DISABLED_MSG)
-        body = body or {}
-        url = str(body.get("url") or "").strip()
-        if not url:
-            return _err(h, 400, "缺少 url")
-        name = (str(body.get("name") or "").strip() or xunlei_local.guess_name(url) or "CD2离线下载")
-        name = str(name).strip() or "CD2离线下载"
-        category = str(body.get("category") or "动画电影").strip()
-        dry = bool(body.get("dry_run"))
-
-        def runner(jid, ev):
-            return cd2_offline.run_job(jid, url, name, category, dry_run=dry, cancel=ev.is_set)
-
-        jid, reused = _launch("xunlei_offline", name, "offline:" + url, runner)
-        return _ok(h, job_id=jid, name=name, category=category,
-                   dry_run=dry, reused=reused, mode="cd2_offline")
-    if path == "/api/xunlei/import" and method == "POST":
-        if not _local_download_enabled():
-            return _err(h, 403, "NAS迅雷本地导入链路已禁用，请使用 VPS qBittorrent 磁力下载")
-        body = body or {}
-        p = str(body.get("path") or "").strip()
-        if not p:
-            return _err(h, 400, "缺少 path")
-        # M-02：必须位于迅雷 spool 目录内（realpath 归一后前缀校验），杜绝任意路径导入。
-        real = xunlei_local.resolve_spool_path(p)
-        if not real:
-            return _err(h, 403, "只允许导入迅雷 spool 目录内的文件")
-        category = str(body.get("category") or "动画电影").strip()
-        name = str(body.get("name") or os.path.basename(real.rstrip("/"))).strip()
-
-        def runner(jid, ev):
-            return xunlei_local.import_to_123(real, category=category, name=name)
-
-        jid, reused = _launch("xunlei_import", name, "", runner)
-        return _ok(h, job_id=jid, reused=reused)
-    if path == "/api/xunlei/trash" and method == "GET":
-        return _json(h, 200, xunlei_trash.stats())
-    if path == "/api/xunlei/trash/clear" and method == "POST":
-        body = body or {}
-        if not bool(body.get("confirm")):
-            return _err(h, 400, "清空回收站需要 confirm=true")
-        r = xunlei_trash.clear(dry_run=bool(body.get("dry_run")))
-        try:
-            db.add_job("xunlei_trash_clean", "xunlei", "done" if r.get("ok") else "fail",
-                       str(r.get("message") or r.get("error") or "")[:480])
-        except Exception:
-            pass
-        return _json(h, 200, r)
+                   dry_run=dry, reused=reused, mode="qbt_local")
     if path in ("/api/xunlei/stop", "/api/xunlei/cancel") and method == "POST":
         body = body or {}
         jid = body.get("job_id")

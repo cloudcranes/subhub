@@ -169,40 +169,14 @@ def test_reap_scan_get_not_handled(fresh_db):
     assert reap.handle(h, "/api/reap/scan", "GET", {}, {}) is False
 
 
-# ─────────────────────────── A-35 qbt_vps 路径/自检 ───────────────────────────
-def test_qbt_abs_path_rejects_relative(monkeypatch):
-    from services import qbt_vps
-    from core import config
-    # ENV（.env/默认）优先于 os.environ，直接改 ENV 确保命中相对路径分支
-    monkeypatch.setitem(config.ENV, "QBT_VPS_DOWNLOAD_ROOT", "relative/root")
-    monkeypatch.setenv("QBT_VPS_DOWNLOAD_ROOT", "relative/root")
-    with pytest.raises(RuntimeError):
-        qbt_vps._abs_path("QBT_VPS_DOWNLOAD_ROOT", "/opt/qbt/downloads")
-
-
-def test_qbt_default_roots_consistent(monkeypatch):
-    from services import qbt_vps
-    monkeypatch.delenv("QBT_VPS_DOWNLOAD_ROOT", raising=False)
-    monkeypatch.delenv("QBT_VPS_QBT_SAVE_ROOT", raising=False)
-    script = qbt_vps._worker_remote_script(7, "magnet:?xt=urn:btih:x&dn=A B", "名称", "EMBY/_subhub_qbt/7")
-    assert script.count("/opt/qbt/downloads") >= 2
-    assert "/downloads " not in script.replace("/opt/qbt/downloads", "")
-
-
-def test_qbt_test_ssh_timeout(monkeypatch):
-    from services import qbt_vps
-    # R2（task-60）：外连凭据默认已置空，需要连 SSH 的用例显式给出配置。
-    from core import config
-    monkeypatch.setitem(config.ENV, "QBT_VPS_SSH_HOST", "1.2.3.4")
-    monkeypatch.setitem(config.ENV, "QBT_VPS_SSH_USER", "root")
-    monkeypatch.setitem(config.ENV, "QBT_VPS_SSH_KEY", "/k/id_rsa")
-
-    def _boom(*a, **kw):
-        raise subprocess.TimeoutExpired(cmd="ssh", timeout=1)
-
-    monkeypatch.setattr(qbt_vps.subprocess, "run", _boom)
-    r = qbt_vps.test_ssh(timeout=1)
-    assert r["ok"] is False and r.get("timeout") is True and "超时" in r["error"]
+# ─────────────────────────── A-35 本机 qBittorrent 无 SSH 部署 ───────────────────────────
+def test_qbt_local_has_no_ssh_deployment():
+    """原 VPS qbt_vps 的 SSH + 远端 worker 部署已删除：本机链路只走 WebUI HTTP。"""
+    from services import qbt_local
+    src = open(qbt_local.__file__, encoding="utf-8").read().lower()
+    for tok in ("subprocess", "paramiko", "ssh"):
+        assert tok not in src, "qbt_local 仍含 %s" % tok
+    assert "/api/v2/auth/login" in src
 
 
 # ─────────────────────────── A-37 xunlei 拒绝 ed2k ───────────────────────────

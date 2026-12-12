@@ -25,8 +25,7 @@ def _read(rel):
 # (报告编号, 文件, 必须存在的片段)
 _WIRING = [
     # 40 任务类型图标不再用 emoji（无 emoji 字体的系统会显示豆腐块）
-    ("#40", "static/js/pages/tasks.js", "xunlei_magnet:{ label: '磁力下载', icon: '⇊'"),
-    ("#40", "static/js/pages/tasks.js", "xunlei_trash_clean:{ label: '回收站清洗', icon: '⌫'"),
+    ("#40", "static/js/pages/tasks.js", "magnet:       { label: '磁力下载', icon: '⇊'"),
     ("#40", "static/js/pages/tasks.js", "cloud_delete: { label: '云删除',   icon: '⌦'"),
     ("#40", "static/js/pages/tasks.js", "category_paths:{ label: '分类路径', icon: '▤'"),
     # 41 同一状态同色
@@ -179,7 +178,7 @@ const out = {};
   const icons = run(t, "Object.keys(TASK_KIND_META).map(function(k){return TASK_KIND_META[k].icon;})");
   assert.ok(icons.every(i => !/[\u{1F000}-\u{1FAFF}]/u.test(i)), '仍有彩色 emoji：' + icons.join(''));
   assert.ok(['🧲', '🧹', '🗑', '📁'].every(e => icons.indexOf(e) < 0));
-  assert.deepStrictEqual(J(run(t, "[TASK_KIND_META.xunlei_magnet.icon, TASK_KIND_META.cloud_delete.icon,"
+  assert.deepStrictEqual(J(run(t, "[TASK_KIND_META.magnet.icon, TASK_KIND_META.cloud_delete.icon,"
                                  + " TASK_KIND_META.category_paths.icon]")), ['⇊', '⌦', '▤']);
   out.icons = 'ok';
 

@@ -1,4 +1,4 @@
-"""task-84 / v2.28.0：磁力链路前端文案改为 教父 + aria2-pro 的静态断言。
+"""task-84 / v2.28.0：磁力链路前端文案静态断言（已改为本机 qBittorrent）。
 
 仅做前端源码断言与 node --check，不依赖后端/浏览器。
 """
@@ -31,15 +31,16 @@ def _settings():
 
 
 # ---------------- index.html ----------------
-def test_index_uses_jiaofu_and_aria2():
+def test_index_uses_jiaofu_and_qbt_local():
     s = _index()
     assert "教父" in s
-    assert "aria2-pro" in s
-    # 旧的 BT4G / Nyaa 源名不再出现在用户可见文案
+    assert "本机 qBittorrent" in s
+    # 旧的 BT4G / Nyaa 源名与 aria2 链路不再出现在用户可见文案
     assert "BT4G" not in s
     assert "Nyaa" not in s
+    assert "aria2" not in s.lower()
     assert "磁力搜索：片名 / 关键词（教父）" in s
-    assert "magnet / ed2k：VPS aria2-pro 下载" in s
+    assert "magnet：本机 qBittorrent 下载 → 转移专用目录 → CD2 上传 123" in s
 
 
 # ---------------- search.js ----------------
@@ -47,27 +48,26 @@ def test_search_empty_state_jiaofu():
     assert "没有找到教父磁力结果。换个关键词，或直接在教父站内检索。" in _search()
 
 
-def test_search_source_head_aria2():
+def test_search_source_head_qbt_local():
     s = _search()
-    assert "磁力 → VPS aria2-pro（优先）" in s
-    # 源头部不再出现 qBittorrent / BT4G / Nyaa
+    assert "磁力 → 本机 qBittorrent" in s
     head = [ln for ln in s.splitlines() if "源健康" in ln][0]
-    assert "qBittorrent" not in head and "BT4G" not in head and "Nyaa" not in head
+    assert "aria2" not in head and "BT4G" not in head and "Nyaa" not in head
 
 
 def test_search_no_legacy_terms():
     s = _search()
-    assert "qBittorrent" not in s
+    assert "aria2" not in s.lower()
     assert "BT4G" not in s
     assert "Nyaa" not in s
 
 
-def test_search_download_dialog_aria2():
+def test_search_download_dialog_qbt_local():
     s = _search()
-    assert "磁力下载（VPS aria2-pro）" in s
-    assert "在 VPS 上用 aria2-pro 下载 magnet" in s
-    assert "仍要提交到 aria2-pro 下载" in s
-    assert "VPS aria2-pro → 123 自动入库" in s
+    assert "磁力下载（本机 qBittorrent）" in s
+    assert "交给 NAS 本机 qBittorrent 下载" in s
+    assert "仍要提交到本机 qBittorrent 下载" in s
+    assert "本机 qBittorrent → 转移专用目录 → CD2 上传 123" in s
 
 
 # ---------------- settings.js ----------------
@@ -81,13 +81,13 @@ def test_settings_magnet_sources_desc_jiaofu():
     assert "solidtorrents,bt4g,nyaa" not in line
 
 
-def test_settings_xunlei_desc_aria2_and_qbt_legacy():
+def test_settings_qbt_local_desc():
     s = _settings()
-    xl = [ln for ln in s.splitlines() if "XUNLEI_LOCAL_DOWNLOAD_ENABLED" in ln][0]
-    assert "aria2-pro（优先）" in xl
-    # QBT 设置区保留但标注旧分支
-    assert "旧分支" in s
-    assert "VPS aria2-pro 磁力下载（优先）" in s
+    line = [ln for ln in s.splitlines() if "QBT_LOCAL_TRANSFER_DIR" in ln][0]
+    assert "转移专用目录" in line and "CD2" in line
+    assert "aria2" not in s.lower()
+    assert "旧分支" not in s
+    assert "QBT_VPS" not in s
 
 
 # ---------------- node --check ----------------

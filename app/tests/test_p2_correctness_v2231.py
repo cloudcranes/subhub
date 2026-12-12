@@ -274,18 +274,13 @@ def test_a19_none_ids_means_all(fresh_db, monkeypatch):
     assert set(h.obj["started"]) == {1000, 1001}
 
 
-# ───────────────────── A-36：fastlocal 关闭文案 & 死配置说明 ─────────────────
-def test_a36_fastlocal_disabled_message(monkeypatch):
+# ───────────────────── A-36：fastlocal 移除后的下载入口边界 ─────────────────
+def test_a36_fastlocal_route_removed():
+    """A-36：/api/downloads/fastlocal 随本机迅雷链路删除，不再被任何开关重新打开。"""
     from api import downloads
-    monkeypatch.setattr(downloads.config, "g",
-                        lambda k, d=None: "0" if k == "XUNLEI_LOCAL_DOWNLOAD_ENABLED" else d)
+    assert not hasattr(downloads, "_local_upload_allowed")
     h = _H()
-    ret = downloads.handle(h, "/api/downloads/fastlocal", "POST", {}, {})
-    assert ret is True
-    assert h.code == 403
-    assert h.obj["error"] == "NAS 本地上传已禁用，请使用 VPS qBittorrent 磁力下载"
-    # SUBHUB_FASTLOCAL_ROOTS 仅在开关开启时有效（文档/注释已标注为死配置）
-    assert "XUNLEI_LOCAL_DOWNLOAD_ENABLED=1" in (downloads._local_upload_allowed.__doc__ or "")
+    assert downloads.handle(h, "/api/downloads/fastlocal", "POST", {}, {}) is False
 
 
 def test_cp28_success_state_write_failure_does_not_mark_error(fresh_db, monkeypatch):

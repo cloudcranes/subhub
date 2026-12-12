@@ -13,7 +13,7 @@ from core.state import HERE, STATIC, PORT, AUTO
 from services.scheduler import _scheduler
 from api import overview, subs, search, cloud, cd2api, tasks, settings, dashboard, feiniu, downloads, review, runtime, xunlei, library
 from api import reap as reap_api
-from services import downloader, xunlei_trash
+from services import downloader
 
 # D4-P2：/__auth 登录失败限速（内存滑动窗口，按来源 IP）。
 # 5 分钟内失败 >10 次则拒绝该 IP 的后续登录尝试（429），成功即清零。
@@ -443,7 +443,7 @@ def _provided_token(headers, query_token="", allow_query=True):
 
 # 管理/敏感接口前缀（匹配模块或子路径）
 _MGMT_PREFIXES = ("/api/settings", "/api/app/restart", "/api/cloudstatus", "/api/auto", "/api/sources",
-                  "/api/xunlei/trash", "/api/cd2", "/api/reap", "/api/cloud")
+                  "/api/cd2", "/api/reap", "/api/cloud")
 
 # 只读预演用的 POST 路径白名单：这里只放「真正无副作用」的路径。
 # Phase4：batch/plan 与 batch/plan/cancel 并非只读——batch/plan 会写 DB job 并异步
@@ -932,17 +932,17 @@ def _serve_unix():
 
 
 def _runtime_cleanup_loop():
-    """D-06/D-22/D-23：启动后周期性清理运行时残留：qbt 暂存孤儿目录、CD2 中转槽、
-    spool 陈旧文件。无论对应下载开关是否启用都执行（历史 spool 也需回收），
+    """D-06/D-22/D-23：启动后周期性清理运行时残留：本机 qB 临时下载目录里的孤儿
+    job_<id> 目录、CD2 中转槽。无论对应下载开关是否启用都执行（历史残留也需回收），
     首次延迟以避开启动期网络/配置初始化，之后每 6 小时一次。"""
     time.sleep(120)
     while True:
         try:
-            from services import qbt_vps as _qbt
-            _qbt.cleanup_staging_ttl()
+            from services import qbt_local as _qbt
+            _qbt.cleanup_temp_ttl()
         except Exception as e:
             try:
-                log.err("app.cleanup.qbt_staging", e)
+                log.err("app.cleanup.qbt_temp", e)
             except Exception:
                 pass
         try:
@@ -951,14 +951,6 @@ def _runtime_cleanup_loop():
         except Exception as e:
             try:
                 log.err("app.cleanup.cd2_root", e)
-            except Exception:
-                pass
-        try:
-            from services import xunlei_local as _xl
-            _xl.cleanup_spool_ttl()
-        except Exception as e:
-            try:
-                log.err("app.cleanup.spool", e)
             except Exception:
                 pass
         time.sleep(6 * 3600)
@@ -1082,7 +1074,6 @@ if __name__ == "__main__":
     _legacy_dl = str(config.g("SUBHUB_ENABLE_LEGACY_DOWNLOADER", "0") or "0").strip().lower() in ("1", "true", "yes", "on")
     if _legacy_dl:
         downloader.start()
-    xunlei_trash.start()
     threading.Thread(target=_serve_unix, daemon=True).start()
     print("subhub on %s:%d (AUTO=%s, token=%s, auth=%s)" % (_bind, PORT, AUTO, "on" if _token_value() else "off", "required" if _auth_required() else "off"), flush=True)
     try:

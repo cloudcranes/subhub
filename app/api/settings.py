@@ -176,23 +176,13 @@ _ENV_RANGES = {
     "SUBHUB_RUN_WORKERS": (1, 64),
     "SUBHUB_RUN_QUEUE": (0, 4096),
     "SUB_CYCLE_HOURS": (1, 168),
-    "XUNLEI_TRASH_THRESHOLD_GB": (1, 100000),
-    "XUNLEI_TRASH_INTERVAL_H": (1, 168),
     "MAGNET_SEARCH_TIMEOUT": (1, 60),
-    "XUNLEI_LOCAL_MIN_MBPS": (0, 1000),
-    "XUNLEI_LOCAL_SLOW_SEC": (0, 86400),
-    "XUNLEI_LOCAL_EXPECT_SEC": (0, 86400),
-    # D-10：PAN123_OFFLINE_TIMEOUT / PAN123_OFFLINE_POLL 已随 123 原生离线下线删除。
-    "QBT_VPS_SSH_PORT": (1, 65535),
-    "QBT_VPS_TIMEOUT": (60, 604800),
-    "QBT_VPS_STALL": (60, 604800),
-    "QBT_VPS_POLL": (2, 300),
-    # v2.27.0：VPS aria2-pro 磁力链路
-    "ARIA2_VPS_SSH_PORT": (1, 65535),
-    "ARIA2_VPS_TIMEOUT": (60, 604800),
-    "ARIA2_VPS_POLL": (1, 300),
-    # v2.30.2：CD2 复制上传超时（秒）
-    "ARIA2_VPS_CD2_TIMEOUT": (30, 86400),
+    # 本机 qBittorrent 磁力链路（唯一磁力后端）
+    "QBT_LOCAL_TIMEOUT": (60, 604800),
+    "QBT_LOCAL_STALL": (60, 604800),
+    "QBT_LOCAL_POLL": (2, 300),
+    "QBT_LOCAL_META_TIMEOUT": (10, 3600),
+    "QBT_LOCAL_TEMP_TTL_HOURS": (1, 8760),
     # R4：此前只存在于代码 config.g fallback、POST 会被静默忽略的运行参数
     "SUBHUB_BATCH_PLAN_WAIT": (3, 10),
     "SUBHUB_META_WARM_INTERVAL": (60, 86400),
@@ -214,8 +204,7 @@ _RESTART_REQUIRED_KEYS = frozenset({"PORT", "SUBHUB_BIND", "MIGRATE_PY", "CD2_TO
 #   MIGRATE_PY 决定 services/reap.py 以 root 身份执行哪个 python 文件（= 任意 root 代码执行）；
 #   PORT / SUBHUB_BIND 决定监听面。
 #   R5 SEC-R5-01/02：JIAOFU_COOKIE_FILE 决定 root 以何处为落盘目标（jiaofu._LoginFileLock
-#   对 dirname 建目录并写 .lock/.login.json，登录成功还会 os.replace 覆盖 cookie JSON），
-#   XUNLEI_CD2_MOUNT / XUNLEI_SPOOL 决定本机复制写入的根与 fastlocal 允许根。
+#   对 dirname 建目录并写 .lock/.login.json，登录成功还会 os.replace 覆盖 cookie JSON）。
 # 它们一旦可被远程改写，R3-P0-3 的「API 侧 _deploy_path_allowed + migrate 侧
 # _guard_deploy_path」双层白名单即被击穿（STRM_ROOT=/etc → deploy:spool:<src>:/etc/x 两层都放行）。
 # 注意 /etc 本身是合法绝对路径，只加 _ENV_ABS_PATHS 挡不住，必须限制「谁能改」。
@@ -225,11 +214,14 @@ _LOCAL_ONLY_KEYS = frozenset({"STRM_ROOT", "MIGRATE_PY", "PORT", "SUBHUB_BIND",
                               # R5-G-06：关掉它会让 unix 网关路径不再验令牌（B4-P0-1），
                               # 与其它安全开关同口径，仅回环直连可改。
                               "SUBHUB_UNIX_REQUIRE_TOKEN",
-                              "JIAOFU_COOKIE_FILE", "XUNLEI_CD2_MOUNT", "XUNLEI_SPOOL",
+                              "JIAOFU_COOKIE_FILE",
                               # SEC-R5-09：URL 型键决定服务端出站目标，任意令牌持有者改成
                               # http://127.0.0.1:xxx/内网地址即可发起已认证 SSRF，改为仅回环可改。
-                              "TMDB_API_BASE", "ARIA2_VPS_RPC_URL", "QBT_VPS_QBT_URL",
-                              "ARIA2_VPS_CD2_BASE"})
+                              "TMDB_API_BASE",
+                              # 本机 qBittorrent：URL 决定出站目标，目录决定文件读写落点，
+                              # 同样只允许回环直连修改。
+                              "QBT_LOCAL_URL", "QBT_LOCAL_SAVE_DIR",
+                              "QBT_LOCAL_DOWNLOAD_DIR", "QBT_LOCAL_TRANSFER_DIR"})
 # 路径形态校验走 _ENV_CHECKS（STRM_ROOT / MIGRATE_PY = _chk_abs_path_opt，见下方登记）；
 # 「谁能改」走 _LOCAL_ONLY_KEYS，两者是正交的两道门。
 
@@ -245,18 +237,11 @@ def _num_ok(v, lo, hi):
 
 
 # R3：保存期语义校验。命中即拒绝并给明确中文错误，绝不静默丢弃。
-_ENV_FLAGS = ("SUBHUB_ENABLE_LEGACY_DOWNLOADER", "CD2_OFFLINE_ENABLED",
-              "SUBHUB_REQUIRE_AUTH", "SUBHUB_TRUST_LAN_WRITES", "XUNLEI_TRASH_AUTO",
-              "ARIA2_VPS_ENABLED", "JIAOFU_LOGIN_DISABLED")
-_ENV_ABS_PATHS = ("QBT_VPS_WORKER", "QBT_VPS_DOWNLOAD_ROOT", "QBT_VPS_QBT_SAVE_ROOT",
-                  # v2.27.0：VPS aria2-pro 链路的远端路径必须是绝对路径
-                  "ARIA2_VPS_SSH_KEY", "ARIA2_VPS_RPC_SECRET_FILE",
-                  "ARIA2_VPS_DOWNLOAD_ROOT", "ARIA2_VPS_WORKER",
-                  # v2.30.2：CD2 复制目标根目录（123 云盘路径）
-                  "ARIA2_VPS_CD2_ROOT",
-                  # v2.30.2：CD2 容器内下载挂载路径（本地文件在 CD2 侧的前缀）
-                  "ARIA2_VPS_CD2_LOCAL_ROOT")
-_ENV_REL_PATHS = ("QBT_VPS_STAGING",)
+_ENV_FLAGS = ("SUBHUB_ENABLE_LEGACY_DOWNLOADER", "SUBHUB_REQUIRE_AUTH",
+              "SUBHUB_TRUST_LAN_WRITES", "QBT_LOCAL_ENABLED", "JIAOFU_LOGIN_DISABLED")
+# 本机 qBittorrent 的三个目录键必须是绝对路径（转移目录允许留空 = 未启用）。
+_ENV_ABS_PATHS = ("QBT_LOCAL_SAVE_DIR", "QBT_LOCAL_DOWNLOAD_DIR", "QBT_LOCAL_TRANSFER_DIR")
+_ENV_REL_PATHS = ()
 
 
 def _has_bad_char(s):
@@ -349,43 +334,13 @@ for _k in _ENV_ABS_PATHS:
     _ENV_CHECKS[_k] = _chk_abs_path
 for _k in _ENV_REL_PATHS:
     _ENV_CHECKS[_k] = _chk_rel_path
-_ENV_CHECKS["QBT_VPS_QBT_URL"] = _chk_http_url
-_ENV_CHECKS["QBT_VPS_SSH_HOST"] = _chk_host
+# 转移目录默认留空（未启用）；非空时必须是绝对路径。
+_ENV_CHECKS["QBT_LOCAL_TRANSFER_DIR"] = _chk_abs_path_opt
+_ENV_CHECKS["QBT_LOCAL_URL"] = _chk_http_url
 _ENV_CHECKS["SUBHUB_BIND"] = _chk_host
 # v2.25.2：TMDB API 地址必须是 http(s) URL（允许 http 以便临时绕开出站 HTTPS 抖动）
 _ENV_CHECKS["TMDB_API_BASE"] = _chk_http_url
-# v2.27.0：VPS aria2-pro 链路（主机/URL 语义校验，路径类由 _ENV_ABS_PATHS 统一处理）
-_ENV_CHECKS["ARIA2_VPS_SSH_HOST"] = _chk_host
-_ENV_CHECKS["ARIA2_VPS_RPC_URL"] = _chk_http_url
-_ENV_CHECKS["ARIA2_VPS_CD2_BASE"] = _chk_http_url
 
-
-def _chk_upload_mode(key, sv):
-    """v2.30.2：上传方式只允许 cd2 / pan123（留空 = 用默认 cd2）。"""
-    v = str(sv or "").strip().lower()
-    if v in ("", "cd2", "pan123"):
-        return None
-    return "字段 %s 只能是 cd2 或 pan123" % key
-
-
-_ENV_CHECKS["ARIA2_VPS_UPLOAD_MODE"] = _chk_upload_mode
-
-
-def _chk_user(key, sv):
-    """B-1：SSH 用户名只允许字母/数字/下划线/点/连字符，且首字符不能是 - 或 .（防 ssh argv 注入）；
-    留空表示用默认。"""
-    if not sv:
-        return None
-    if _has_bad_char(sv) or not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]{0,31}$", sv):
-        return "字段 %s 必须为合法用户名（字母/数字/下划线开头，仅含字母数字._-，≤32 字符）" % key
-    return None
-
-
-# B-1：SSH 用户名与私钥路径此前完全不受校验。
-_ENV_CHECKS["QBT_VPS_SSH_USER"] = _chk_user
-_ENV_CHECKS["ARIA2_VPS_SSH_USER"] = _chk_user
-# SSH 私钥路径（qbt 侧此前未纳入绝对路径校验；aria2 侧已在 _ENV_ABS_PATHS）
-_ENV_CHECKS["QBT_VPS_SSH_KEY"] = _chk_abs_path_opt
 # v2.28.1：教父 Cookie 文件（允许留空，非空必须是绝对路径）
 _ENV_CHECKS["JIAOFU_COOKIE_FILE"] = _chk_abs_path_opt
 # v2.29.0：PanSou 排除源列表
@@ -575,10 +530,6 @@ def handle(h, path, method, q, body):
             rng = _ENV_RANGES.get(str(k))
             if rng and not _num_ok(sv, rng[0], rng[1]):
                 h._json(200, {"ok": False, "error": "字段 %s 越界(%s-%s)" % (k, rng[0], rng[1])}); return True
-            if str(k) == "XUNLEI_TRASH_AUTO" and sv not in ("0", "1"):
-                h._json(200, {"ok": False, "error": "字段 XUNLEI_TRASH_AUTO 只能是 0 或 1"}); return True
-            if str(k) == "CD2_OFFLINE_ENABLED" and sv not in ("0", "1"):
-                h._json(200, {"ok": False, "error": "字段 CD2_OFFLINE_ENABLED 只能是 0 或 1"}); return True
             # R3：路径/URL/主机/开关语义校验，命中即拒绝（不静默丢弃）
             _err = _env_check_error(str(k), sv)
             if _err:

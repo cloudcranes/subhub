@@ -4,10 +4,11 @@
 收敛为一份快照，前端通过 subhub:runtime 事件广播消费。仅新增只读端点，不改既有契约；
 /api/pan/progress 端点保留兼容。
 
-D-15：counts 聚合 transfer.get_progress()（pan_run 真实运行）与 xunlei_* 活动 job
-（kind 前缀 xunlei 且 status=running），stopping 统一统计 pan_sub.last_status='stopping'
-与 job.status='stopping'；D-16：额外输出 jobs_sig（最近 job 的 id:status:stage:msg 版本签名），
-前端据此在 counts 不变但 status/message 变化时也能轻量刷新任务列表。
+D-15：counts 聚合 transfer.get_progress()（pan_run 真实运行）与 job 表的 running 计数
+（db.job_status_counts()，覆盖 magnet 等后台 job），stopping 统一统计
+pan_sub.last_status='stopping' 与 job.status='stopping'；D-16：额外输出 jobs_sig
+（最近 job 的 id:status:stage:msg 版本签名），前端据此在 counts 不变但 status/message
+变化时也能轻量刷新任务列表。
 """
 
 import time
@@ -17,8 +18,6 @@ from core import db
 from services import transfer
 
 _START_TS = time.time()
-
-_XUNLEI_KIND_PREFIX = "xunlei"
 
 
 def _opt_int(v):
@@ -43,19 +42,6 @@ def _pan_running():
     except Exception:
         return 0
     return sum(1 for v in prog.values() if (v or {}).get("running"))
-
-
-def _xunlei_active():
-    """xunlei_* 活动 job 数：kind 前缀 xunlei 且 status=running。"""
-    try:
-        rows = db.list_jobs(200, status="running")
-    except Exception:
-        return 0
-    n = 0
-    for j in rows or []:
-        if str((j or {}).get("kind") or "").startswith(_XUNLEI_KIND_PREFIX):
-            n += 1
-    return n
 
 
 def _stopping_count():
@@ -85,15 +71,15 @@ def _stopping_count():
 def _counts():
     """job/progress 聚合 → {running, queued, stopping}（pending 计入 queued）。
 
-    running 取 job 计数与（pan 真实运行 + xunlei 活动）两者较大值，
-    避免 job 行未及时刷新时漏计，同时不重复叠加同一批任务。
+    running 取 job 计数与 pan 真实运行数两者较大值，避免 job 行未及时刷新时漏计，
+    同时不重复叠加同一批任务。
     """
     try:
         c = db.job_status_counts() or {}
     except Exception:
         c = {}
     job_running = _opt_int(c.get("running"))
-    agg_running = _pan_running() + _xunlei_active()
+    agg_running = _pan_running()
     running = job_running if job_running >= agg_running else agg_running
     return {
         "running": running,

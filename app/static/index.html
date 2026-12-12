@@ -67,7 +67,7 @@
 
     <main id="main">
       <section id="dash" class="show">
-        <div class="section-head"><div><p class="small">123 云盘优先 · VPS aria2-pro 磁力补充（迅雷云盘链路已停用）</p></div><span id="dashstamp" class="small"></span></div>
+        <div class="section-head"><div><p class="small">123 云盘优先 · 磁力由本机 qBittorrent 下载，CD2 上传 123</p></div><span id="dashstamp" class="small"></span></div>
         <div class="kpi-grid" id="dashgrid"></div>
         <details class="card obs mt-3" id="obsDetails">
           <summary><h2>运行可观测</h2><span class="small">本次启动以来 · 展开查看</span></summary>
@@ -157,7 +157,7 @@
             <input id="mq" placeholder="磁力搜索：片名 / 关键词（教父）" class="grow" aria-label="磁力搜索关键词" onkeydown="if(event.key==='Enter')searchMagnet()">
             <button class="act" id="magnetBtn" onclick="searchMagnet(this)">搜索磁力</button>
           </div>
-          <div class="small mt-2">磁力结果在 VPS 上用 aria2-pro 下载并直传 123 云盘；成功后自动移动到对应分类并生成 strm，不占用家庭宽带。</div>
+          <div class="small mt-2">磁力结果交给 NAS 本机 qBittorrent 下载到临时目录，完成后移入转移专用目录，由 CD2 上传 123 云盘；随后自动规范化并生成 strm。</div>
         </div>
         <div id="magnetres"></div>
         <div class="card mt-3">
@@ -166,7 +166,7 @@
             <select id="mcat" class="grow-sm" aria-label="手动分享分类"></select>
             <button class="ghost" id="mshareBtn" onclick="manualShare(this)">解析分享</button>
           </div>
-          <div class="small mt-2">123 分享：预览/转存，不自动建订阅；magnet / ed2k：VPS aria2-pro 下载 → 直传 123 → 自动入库。</div>
+          <div class="small mt-2">123 分享：预览/转存，不自动建订阅；magnet：本机 qBittorrent 下载 → 转移专用目录 → CD2 上传 123 → 自动入库。</div>
         </div>
         <div id="searchres"></div>
 

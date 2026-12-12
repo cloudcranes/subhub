@@ -8,7 +8,7 @@
 - 这里是**唯一**需要手改的地方；
 - `build_clean.py --check` 会断言 `manifest` 与 `index.html` 的版本与本文件一致，
   不一致直接拒绝打包（PROBLEM → CHECK FAILED）；
-- `api/runtime.py:health()` 与 `services/xunlei_trash.py` 的 UA 都从这里取。
+- `api/runtime.py:health()` 的版本从这里取。
 """
 
 VERSION = "2.34.3"

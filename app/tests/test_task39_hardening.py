@@ -255,66 +255,25 @@ def test_mgmt_path_and_trusted_proxy_xff(monkeypatch):
                                       {"X-Forwarded-For": "8.8.8.8"}) is False
 
 
-# ── A-02 每任务文件认领隔离 ─────────────────────────────────────────────────
-def test_claim_files_isolation():
-    from services import xunlei_local as xl
-    xl._CLAIMS.clear()
-    p = "/spool/a.mp4"
-    assert xl._claim_files([p], 1) == [p]
-    assert xl._claim_files([p], 2) == []      # 已被 1 认领
-    assert xl._claim_files([p], 1) == [p]     # 自己可重复认领
-    xl._release_claims(1)
-    assert xl._claim_files([p], 2) == [p]     # 释放后 2 可认领
-    xl._release_claims(2)
-    xl._CLAIMS.clear()
-
-
-# ── A-23 spool 清理 ─────────────────────────────────────────────────────────
-def test_cleanup_task_files_only_under_spool(tmp_path):
-    from services import xunlei_local as xl
-    spool = tmp_path / "spool"
-    sub = spool / "taskdir"
-    sub.mkdir(parents=True)
-    inside = sub / "a.mp4"
-    inside.write_text("x")
-    outside = tmp_path / "keep.mp4"
-    outside.write_text("y")
-    removed = xl.cleanup_task_files([str(inside), str(outside)], str(spool))
-    assert removed == 1
-    assert not inside.exists()
-    assert outside.exists()          # spool 外文件绝不删除
-    assert not sub.exists()          # 空目录被清理
-
-
-def test_cleanup_spool_ttl(tmp_path, monkeypatch):
-    from services import xunlei_local as xl
-    monkeypatch.setattr(xl, "_spool", lambda: str(tmp_path))
-    old = tmp_path / "old.mp4"
-    new = tmp_path / "new.mp4"
-    old.write_text("o")
-    new.write_text("n")
-    os.utime(str(old), (1000, 1000))  # 远古 mtime
-    removed = xl.cleanup_spool_ttl(1)
-    assert removed == 1
-    assert not old.exists()
-    assert new.exists()
-
-
-# ── A-03 import_to_123 总 ok 语义（M-03 验收补充） ──────────────────────────
-def test_import_to_123_strm_fail_not_ok(tmp_path, monkeypatch):
-    from services import xunlei_local as xl
-    from services import fast123, normalize, strm
-    from core import categories
-    cat = categories.CATEGORIES[0]
-    f = tmp_path / "x.mp4"
-    f.write_text("x")
-    monkeypatch.setattr(fast123, "save_local", lambda *a, **k: {"ok": True, "target": "t"})
-    monkeypatch.setattr(normalize, "reorganize_show", lambda *a, **k: {"ok": True})
-    monkeypatch.setattr(strm, "trigger_and_wait", lambda *a, **k: {"ok": False, "error": "未增长"})
-    out = xl.import_to_123(str(f), cat, "x")
-    assert out["ok"] is False
-    assert out["stage"] == "strm"
-    assert "strm" in out["error"]
+# ── A-02/A-23/A-03：原迅雷 spool 认领/清理/入库用例随 xunlei_local 删除 ──────
+# 本机 qBittorrent 链路的等价边界在 tests/test_qbt_local.py：
+#   - 临时目录只清理 <QBT_LOCAL_DOWNLOAD_DIR>/job_*（不碰用户其它种子）；
+#   - 移动失败保留源文件与种子（F12），越界路径由 _inside/_safe_rel 拦住。
+def test_qbt_temp_dir_cleanup_stays_inside_root(tmp_path, monkeypatch):
+    from core import config
+    from services import qbt_local
+    root = tmp_path / "dl"
+    root.mkdir()
+    victim = root / "job_42"
+    victim.mkdir()
+    keep = tmp_path / "outside"
+    keep.mkdir()
+    monkeypatch.setitem(config.ENV, "QBT_LOCAL_DOWNLOAD_DIR", str(root))
+    monkeypatch.setattr(qbt_local, "_job_active", lambda jid: False)
+    os.utime(str(victim), (1000, 1000))
+    assert qbt_local.cleanup_temp_ttl(1) == 1
+    assert not victim.exists()
+    assert keep.exists(), "下载根目录之外的文件绝不清理"
 
 
 # ── A-05/D-01：敏感设置接口仅回环/unix 可访问，局域网私网与公网一律 403 ──
