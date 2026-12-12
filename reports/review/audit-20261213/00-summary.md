@@ -185,6 +185,24 @@ B-P2-2/5/6/12、C-P2-10/11/13/15/16/17/18/19/22/23/25、F-P2-2/3/12、D-P2-3/4/6
 
 **部署影响**：下次上线后，fnOS 网关用户首次访问需在登录页输入一次令牌（取自 live `access_token.txt`）；`SUBHUB_UNIX_REQUIRE_TOKEN=0` 可临时回退。`MIGRATE_PY` 仍未配置（`/api/reap/*` 继续返回不可用 + 前端告警条），**守卫已修完，现在补 `MIGRATE_PY` 不再放大 P0-2/P0-3**。
 
-### 9.5 后续梯队（待办）
+### 9.5 第五梯队（前端 + 其余 P1，已修，commit `8489565`，全量 1319 passed / node OK / build CHECK OK）
 
-第五梯队（前端与其余 P1/P2，§6 第 14-15 条）：`tasks.js` `jobStartPoll` 跨抽屉串写/关闭抽屉不停轮询/无 in-flight 守卫、`organize.js` 与 `loadOrganize` 共用 `ORG.timer` 互相误杀、`reap.js` 扫描/预演结果不可达（从不调用 `/api/reap/result`）、`reap.js` 执行输出只显示尾部 300 字符、`subs.js:390` 选择态对齐丢弃归档 id、`/api/tasks` 未过 `_slim_job`、`tasks.js:216-224` 签名用 `message.length` 与后端 md5 摘要意图相反；以及各维度剩余 P2（多数为已知取舍，需逐条判断何时收口）。
+| 编号 | 修复 | 关键实现 |
+|---|---|---|
+| R4-E P1-1 | 任务抽屉轮询跨抽屉串写 / 关闭抽屉不停轮询 / 无 in-flight 守卫 | `tasks.js`：`openJobDetail` 给 `#drawerMask` 打 `data-job-id`；新增 `_jobDrawerMine(id)`；`jobStartPoll` 加 `_inflight` 守卫、await 前后各校验一次抽屉归属；新增 `_hookDrawerClose()` 包裹 `window.closeDrawer` 立即 `jobStopPoll()` |
+| R4-E P1-2 | 审计轮询与整理轮询共用 `ORG.timer` 互相误杀 | `organize.js`：`ORG.timer` → `auditTimer` / `applyTimer` + `pollGen` / `applyGen`；新增 `orgStopAuditPoll` / `orgStopApplyPoll` / `orgStopPolls`；tick 内按代次丢弃过期回调 |
+| R4-E P1-3 | 扫描/预演结果不可达（前端从不调用 `/api/reap/result`） | `reap.js`：新增 `_reapResultText(jid)`（`/api/reap/result?job&offset&limit=2000` 分页累积，pending 时 800ms 重试，最多 40 页）；`reapScan` / `reapPreview` 改走 `reapAsync` |
+| R4-E P1-4 | 执行/清空只显示 message 尾部 300 字符、统计卡空白 | `reapAsync` 轮询结束后改取分页完整结果，取不到才回落 `result.out` / `message` |
+| R4-E P1-5 | 选择态对齐丢弃归档 id → 归档批量删除/启用漏项 | `subs.js:390`：存活集改为 `SUBS ∪ SUBARCH` |
+| R4-E P1-6 | `/api/tasks` 未过 `_slim_job`（任务页数 MB 响应） | `api/tasks.py`：`/api/tasks` 回包改为 `[_slim_job(j) for j in jobs]`（与 `/api/jobs` 对齐） |
+| R4-E P1-7 | 签名用 `message.length`，等长 message 改写永不重绘 | `tasks.js`：新增 `_sigHash()`（djb2 + 长度），签名改内容摘要，与后端 `runtime.py` md5 意图一致 |
+| R4-A P1-4 | dir 锁在 daemon 线程永久挂起时永不释放 + 持锁键被 LRU 淘汰致并发保护失效 | `services/transfer.py`：新增 `_LockTable(LRUDict)`（淘汰时跳过 `locked()` 的锁对象，全持有则不淘汰）；新增 `_LOCK_HELD_AT` / `_lock_mark` / `_lock_unmark` / `_lock_busy_note`（skip 文案带持有时长，超 `SUBHUB_LOCK_STALE_SECONDS`（默认 6h，下限 600s）写 `transfer.lock_stale` err 日志并提示「重启应用可解除」）；`_run_share_transfer` / `_run_selective_transfer` 改用 `_dir_lock_key` + 标记/摘除 |
+| R4-A P1-5 | tmdb `max_ep` 口径把「未排期占位集」重新算进应集数（与 F-P2-10 互斥） | `services/tmdb.py`：`_aired_count` 改为分别收集已播/未播集号——真空洞（TMDB 无此集）取已播最大集号（F-P2-10 意图），空洞处若是未排期占位集则截断到该集之前（A-P1-5），空洞数超 `SUBHUB_TMDB_MAX_HOLE`（默认 3）退回已播计数（防高编号特番） |
+
+回归测试：新增 `app/tests/test_r4_tier5.py`（20 项：tmdb 六种季形态、`_LockTable` 不淘汰持锁键、skip 文案带时长与陈旧告警、`/api/tasks` 瘦身且轻 detail 原样、四个前端文件的源码结构守卫）；`app/tests/test_tmdb_retry_v2231.py::test_fp210_aired_count_uses_max_episode_number` 按合并口径改写（原用例把 E06 造为**未播占位**却断言 12，现拆成「真空洞→12」与新增「占位集→5」两条）。
+
+### 9.6 收口说明
+
+- 本轮（audit-20261213，去重 P0×6 / P1×41 / P2×108）五个梯队全部落地并推送：T1 `26162ef`、T2 `dee2d13`、T3 `e6e2bc6`、T4 `bf661c2`、T5 `8489565`（报告同步 `74749be` / `2bc9403` / `950e8b1` / `16ed077` / 本次）。
+- 剩余未修项集中在 P2（多为已知取舍 / 架构级）与 §8 已知暂缓项；`MIGRATE_PY` 仍未在 live 配置（reap 通道整体不可用，已由第三梯队加启动自检 + `/api/runtime` + 前端告警条暴露），第四梯队守卫已修完，具备随时启用的条件。
+- live 未改动（本轮只改代码与报告，部署需另行执行）。
