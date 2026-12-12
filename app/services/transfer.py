@@ -30,6 +30,7 @@ from services import substat as _substat
 # A-21：这三个基础工具下沉到 services/naming.py，normalize/transfer 只单向依赖 naming，解除双向依赖。
 from services.naming import _sub_keyword, _cd2_list_dirs, _cd2_list_dirs2, _cs_folder_items
 from services import cd2x
+from services.rename_manifest import RenameManifest
 from services.clouds import registry as _clouds
 from core.cache import LRUDict
 
@@ -1939,15 +1940,21 @@ def _enrich_links(links, limit=6):
     return out
 
 
-def _season_for(picked_name, base, rel=None):
-    """优先使用文件名/相对路径中的显式季号；无显式季号才跟随目标剧名。"""
+def _season_for(picked_name, base, rel=None, default=None):
+    """季号来源：文件名 → 来源相对路径 → 目标剧名 → 订阅季号 → 1。
+
+    来源相对路径必须参与判定：`Show/Season 3/01.mkv` 这类目录里的季号只存在于 rel，
+    只看文件名会把只有裸集号的 S3 包误判成 S01。default 供调用方传入订阅自带的季号。
+    """
     from services import normalize
     try:
-        for probe in (base or "", rel or ""):
-            if re.search(r"(?i)(?:^|[^a-z])S\d{1,2}(?:[^0-9]|$)", probe or "") or \
-               re.search(r"第\s*[一二三四五六七八九十\d]+\s*季", probe or ""):
-                return normalize._parse_season(probe)
-        return normalize._parse_season(picked_name)
+        for probe in (base or "", rel or "", picked_name or ""):
+            s = normalize._season_or_none(probe)
+            if s is not None:
+                return s
+        # 订阅 season=0 表示「不限季/全季」，不是特别篇，不能当季号用。
+        d = int(default or 0)
+        return d if d > 0 else 1
     except Exception:
         return 1
 
@@ -2321,14 +2328,14 @@ def _move_picks_from_tmp(tmp_path, category, target_name, picks, apply, needed_b
     ex = {f.get("name") for f in tr.get("files", [])}
     _title = (_sub_keyword({"name": picked_name, "category": category}) or picked_name)
     _title = re.sub(r"\s*[（(]\s*\d{4}\s*[)）]\s*$", "", _title).strip() or _title
-    def _want_name(base):
+    def _want_name(base, rel=None):
         ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
         if ext not in normalize.VIDEO_EXTS:
             return None
         ep = normalize._parse_episode(base)
         if ep is None:
             return None
-        season = _season_for(picked_name, base)
+        season = _season_for(picked_name, base, rel)
         season = 0 if season is None else season
         quality = normalize._parse_quality(base)
         try:
@@ -2342,6 +2349,8 @@ def _move_picks_from_tmp(tmp_path, category, target_name, picks, apply, needed_b
             db.set_job_stage(_j0, "organizing")
         except Exception:
             pass
+    _mf = RenameManifest(kind="auto_transfer", title="%s/%s" % (cat, picked_name),
+                         category=cat, target=picked_name, job_id=_j0)
     other = guards.cross_dir_dupes(category, picked_name, bases)
     # 集级去重：库内文件都躺在 Season N/ 子目录且已规范化为「剧名 (年) - SxxExx [画质].mkv」，
     # 而 ex 只取目标目录顶层名字 —— 于是「同一集再来一次」永远不命中，搬进去再规范化后
@@ -2360,7 +2369,7 @@ def _move_picks_from_tmp(tmp_path, category, target_name, picks, apply, needed_b
     for rel in picks:
         base = rel.split("/")[-1]
         src = tmp_path + "/" + rel
-        want = _want_name(base)
+        want = _want_name(base, rel)
         try:
             _k = _eps_mod._leaf_key({"name": want or base})
         except Exception:
@@ -2373,16 +2382,30 @@ def _move_picks_from_tmp(tmp_path, category, target_name, picks, apply, needed_b
             skipped.append(base + "（其它分类已存在）"); continue
         mv = cd2.move_file([src], tgt_path)
         if mv.get("status") == "0" and mv.get("success") is not False:
-            moved.append(base); ex.add(base)
+            # 先把来源路径里的季号写进文件名，再做目录级 reorganize：
+            # 裸集号文件搬进剧目录后只剩剧名作线索，会丢掉 `Season 3/` 这类季号。
+            final = base
+            if want and want != base:
+                try:
+                    rn = cd2.rename_file(tgt_path + "/" + base, want)
+                    if isinstance(rn, dict) and rn.get("success"):
+                        final = want
+                        _mf.record("rename_path",
+                                   old_path=tgt_path + "/" + base,
+                                   new_path=tgt_path + "/" + want)
+                except Exception:
+                    pass
+            moved.append(final); ex.add(final); ex.add(base)
             if want:
                 ex.add(want)
-            _mv_meta.append((base, want or base))
+            _mv_meta.append((base, final))
         else:
             skipped.append(base + "（移动失败：" + str(mv.get("errmsg") or mv.get("error") or "") + "）")
     ep_desc = ""
     try:
         _yp = normalize._year_of(picked_name, " ".join(bases))
-        _rr = normalize.reorganize_show(category, picked_name, year=_yp, apply=True)
+        _rr = normalize.reorganize_show(category, picked_name, year=_yp, apply=True,
+                                        recorder=_mf.record)
         ep_desc = _rr.get("msg") or ""
     except Exception as e:
         ep_desc = "集名规范化异常:" + str(e)
@@ -2418,9 +2441,11 @@ def _move_picks_from_tmp(tmp_path, category, target_name, picks, apply, needed_b
     _msg = "选择性转存：移动 %d 项%s；%s；%s" % (
         len(moved), ("，跳过 %d 项" % len(skipped)) if skipped else "",
         ep_desc or "集名未变", strm_msg)
+    _mf.finish(ok=_ok)
     _res = {"ok": _ok, "msg": _msg,
             "moved": moved, "skipped": skipped, "target": tgt_path, "trigger": trigger,
-            "moved_count": len(moved), "failed_count": len(_failed)}
+            "moved_count": len(moved), "failed_count": len(_failed),
+            "manifest_id": _mf.id}
     if not _ok:
         _res["stage"] = "move"
         _res["msg"] = "选择性转存失败：0 项成功，%d 项移动失败" % len(_failed)
@@ -2640,11 +2665,12 @@ def _default_target_name(picks):
     return nm
 
 
-def _post_save_reorganize(category, picked_name, bases, sub, moved):
+def _post_save_reorganize(category, picked_name, bases, sub, moved, recorder=None):
     """123 转存后的命名整理。返回 (rename_failed, rzo)。
 
     失败必须暴露给上层：旧实现 `except Exception: pass` 让「转存成功但文件名永远不标准」
     完全无痕。moved 为空时（没有真正落盘的文件）整理失败属正常，不算失败。
+    recorder 用于把 reorganize 的移动/改名写进 manifest，支持事后回滚。
     """
     from services import normalize as _nz
     _sub = sub or {}
@@ -2653,7 +2679,8 @@ def _post_save_reorganize(category, picked_name, bases, sub, moved):
         _rzo = _nz.reorganize_show(category, picked_name, year=_yp, apply=True,
                                    template=_sub.get("ep_template") or None,
                                    rename_regex=_sub.get("rename_regex") or None,
-                                   rename_repl=_sub.get("rename_repl")) or {}
+                                   rename_repl=_sub.get("rename_repl"),
+                                   recorder=recorder) or {}
     except Exception as e:
         _rzo = {"ok": False, "msg": "命名整理异常：%s" % e}
     if moved and not _rzo.get("ok"):
@@ -2717,7 +2744,7 @@ def _save_pan123_group(t, picks, category, target_name):
     _title = (_sub_keyword({"name": picked_name, "category": category}) or picked_name)
     _title = re.sub(r"\s*[（(]\s*\d{4}\s*[)）]\s*$", "", _title).strip() or _title
 
-    def _want_name(base):
+    def _want_name(base, rel=None):
         # F-P1-1：电影不做集号改名（否则《007》《12怒汉》会被当成 S00E07/S01E12）。
         if _is_movie_sub(_sub):
             return None
@@ -2727,7 +2754,7 @@ def _save_pan123_group(t, picks, category, target_name):
         ep = normalize._parse_episode(base)
         if ep is None:
             return None
-        season = _season_for(picked_name, base)
+        season = _season_for(picked_name, base, rel, _sub.get("season"))
         season = 0 if season is None else season
         quality = normalize._parse_quality(base)
         try:
@@ -2742,6 +2769,8 @@ def _save_pan123_group(t, picks, category, target_name):
             db.set_job_stage(_j1, "organizing")
         except Exception:
             pass
+    _mf = RenameManifest(kind="auto_transfer", title="%s/%s" % (cat, picked_name),
+                         category=cat, target=picked_name, job_id=_j1)
     other = guards.cross_dir_dupes(category, picked_name, bases)
     moved, moved_labels, skipped = [], [], []
     pick_keys = set(); _sv_meta = []
@@ -2753,7 +2782,7 @@ def _save_pan123_group(t, picks, category, target_name):
             break
         base = rel.split("/")[-1]
         it = items.get(rel) or {}
-        want = _want_name(base)
+        want = _want_name(base, rel)
         _k = None
         try:
             _k = episodes._leaf_key({"name": want or base})
@@ -2773,7 +2802,9 @@ def _save_pan123_group(t, picks, category, target_name):
         final = want or base
         if final and final != base:
             try:
-                if not pan123.rename(fid, final):
+                if pan123.rename(fid, final):
+                    _mf.record("rename", file_id=fid, old=base, new=final)
+                else:
                     final = base
             except Exception:
                 final = base
@@ -2796,10 +2827,13 @@ def _save_pan123_group(t, picks, category, target_name):
         except Exception:
             pass
     if is_cancelled():
+        _mf.finish(ok=False)
         return {"ok": False, "stopped": True,
                 "msg": "已按请求停止（已转存 %d 项，未触发 strm）" % len(moved),
-                "moved": moved, "skipped": skipped, "target": catpath + "/" + picked_name}
-    rename_failed, _rzo = _post_save_reorganize(category, picked_name, bases, _sub, moved)
+                "moved": moved, "skipped": skipped, "target": catpath + "/" + picked_name,
+                "manifest_id": _mf.id}
+    rename_failed, _rzo = _post_save_reorganize(category, picked_name, bases, _sub, moved,
+                                                recorder=_mf.record)
     # 阶段 A：整理完成后落账（以整理后的目录名为准，避免记录已被改名的中间名）
     if _sv_meta:
         try:
@@ -2822,7 +2856,9 @@ def _save_pan123_group(t, picks, category, target_name):
     coverage_after = [episodes._label(k) for k in sorted(actual_after)]
     coverage_missing = [episodes._label(k) for k in sorted(pick_keys - actual_after)]
     if is_cancelled():
-        return {"ok": True, "stopped": True, "msg": "已按请求停止（未触发 strm）", "moved": moved, "skipped": skipped, "done": True}
+        _mf.finish(ok=False)
+        return {"ok": True, "stopped": True, "msg": "已按请求停止（未触发 strm）", "moved": moved, "skipped": skipped, "done": True,
+                "manifest_id": _mf.id}
     strm_res = None
     strm_failed = []
     try:
@@ -2854,6 +2890,7 @@ def _save_pan123_group(t, picks, category, target_name):
     _msg = "单文件直转：移动 %d 项%s；%s" % (len(moved), ("，跳过 %d 项" % len(skipped)) if skipped else "", strm_msg)
     if rename_failed:
         _msg += "；命名整理失败：" + "；".join(rename_failed[:3])
+    _mf.finish(ok=_ok_save)
     return {"ok": _ok_save,
             "msg": _msg,
             "moved": moved, "moved_labels": moved_labels, "skipped": skipped,
@@ -2861,7 +2898,8 @@ def _save_pan123_group(t, picks, category, target_name):
             "rename_failed": rename_failed,
             "coverage_after": coverage_after, "coverage_missing": coverage_missing,
             "target_episode_count": len(coverage_after),
-            "target": catpath + "/" + picked_name, "trigger": trigger}
+            "target": catpath + "/" + picked_name, "trigger": trigger,
+            "manifest_id": _mf.id}
 
 
 # A-32 Phase C：网盘后端层（xl / ali / quark + copy 辅助 + fallback）迁出到

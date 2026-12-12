@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub 统一订阅
 desc = 影视统一订阅控制台：MoviePilot(PT/BT) + 网盘(搜索/转存) + CloudDrive2 + SmartStrm + 飞牛影视 一体化编排
-changelog = 2.34.0 搜索准确度：123 来源放行、相关性排序、磁力季号过滤、原名兜底
+changelog = 2.34.1 重命名准确度：季号取自来源路径、复核保存时真实改名、自动转存留改名清单可回滚
 
 [entry]
 title = SubHub 统一订阅

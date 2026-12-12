@@ -19,6 +19,7 @@ from core import config, db, log
 from services import common
 from core import categories
 from services import fast123, normalize, strm
+from services.rename_manifest import RenameManifest
 
 BASE = os.environ.get("XUNLEI_LOCAL_BASE") or "http://127.0.0.1:2345/webman/3rdparty/pan-xunlei-com/index.cgi"
 DEFAULT_SPOOL = "/vol2/@team/Downloads/action/xunlei"
@@ -785,9 +786,11 @@ def import_to_123(local_path, category, name=None):
                     "error": res.get("error") or "本地文件上传 123 失败",
                     "upload": res, "mount": mount}
         res = mount
+    mf = RenameManifest(kind="auto_transfer", title="%s/%s" % (cat, nm),
+                        category=cat, target=nm)
     norm = {}
     try:
-        norm = normalize.reorganize_show(cat, nm)
+        norm = normalize.reorganize_show(cat, nm, recorder=mf.record)
     except Exception as e:
         norm = {"ok": False, "error": str(e)}
     sres = {}
@@ -797,9 +800,10 @@ def import_to_123(local_path, category, name=None):
         sres = {"ok": False, "error": str(e)}
     norm_ok = bool(norm.get("ok"))
     strm_ok = bool(sres.get("ok"))
+    mf.finish(ok=norm_ok and strm_ok)
     display_target = "/123云盘/" + target + (("/" + os.path.basename(local_path)) if is_file else "")
     out = {"ok": norm_ok and strm_ok, "upload": res, "normalize": norm, "strm": sres,
-           "target": display_target}
+           "target": display_target, "manifest_id": mf.id}
     if not norm_ok:
         out["stage"] = "normalize"
         out["error"] = "规范化失败：%s" % (norm.get("error") or norm.get("msg") or "未知错误")

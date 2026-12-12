@@ -160,6 +160,37 @@ def _record(manifest, op, **kw):
     return rec
 
 
+def begin_manifest(kind="library_apply", title="", items=None, extra=None):
+    """新建一份可回滚 manifest（库整理与自动转存共用同一目录/回滚器）。"""
+    mid, man = _new_manifest(items or [])
+    man["kind"] = str(kind or "library_apply")
+    if title:
+        man["title"] = str(title)
+    if isinstance(extra, dict):
+        man.update(extra)
+    try:
+        _atomic_json(_manifest_path(mid), man)
+    except Exception as e:
+        # 留痕失败不能反过来打断转存；后续 record 仍会尝试写。
+        log.err("library.apply.manifest.begin", e, mid)
+    return mid, man
+
+
+def record_op(manifest, op, **kw):
+    """向 manifest 追加一条操作；调用方负责在结束时 finish_manifest。"""
+    return _record(manifest, op, **kw)
+
+
+def finish_manifest(manifest, ok=True, status=None):
+    """收尾：正常 done，否则 partial；随后可被回滚。"""
+    if not isinstance(manifest, dict):
+        return
+    manifest["status"] = status or ("done" if ok else "partial")
+    manifest["finished_at"] = _now()
+    _flush_manifest(manifest, force=True)
+    _MANIFEST_LAST.pop(manifest.get("id"), None)
+
+
 def _cat_id(cat, pan=None):
     p = pan or pan123
     emby = config.g("EMBY_CID", "6543013")
@@ -584,6 +615,20 @@ def _rollback_locked(path, man, pan=None):
                     restored += 1
                 else:
                     errors.append("恢复目录名失败：%s" % op.get("file_id"))
+            elif typ == "rename_path":
+                # CD2 侧改名（无 123 file_id）只能按当前路径回退；先由后面的
+                # move/rename 逆操作把文件送回 new_path，再改回 old_path 的名字。
+                from integrations import cd2
+                new_path = str(op.get("new_path") or "")
+                old_name = os.path.basename(str(op.get("old_path") or ""))
+                if new_path and old_name:
+                    r = cd2.rename_file(new_path, old_name)
+                    if isinstance(r, dict) and r.get("success"):
+                        restored += 1
+                    else:
+                        errors.append("恢复文件名失败：%s" % new_path)
+                else:
+                    skipped.append({"op": op, "reason": "缺少路径，无法恢复文件名"})
             elif typ == "trash":
                 skipped.append({"op": op, "reason": "回收站目录需手动恢复"})
             elif typ == "trash_file":

@@ -757,7 +757,7 @@ async function openReviewEditor(id) {
   const footer = `<button class="act" onclick="submitReview(${Number(id)})">保存并完成</button>
     <button class="ghost" onclick="dismissReview(${Number(id)})">保留原样</button>
     <button class="ghost" data-close="1">取消</button>`;
-  openDrawer('复核任务 #' + id, body, {sub: '修改集号/名称/路径后保存，将写回台账并标记完成', footer: footer});
+  openDrawer('复核任务 #' + id, body, {sub: '名称变更会先重命名 123 文件；成功后写回台账并标记完成', footer: footer});
 }
 async function submitReview(id) {
   const season = document.getElementById('rvSeason');
@@ -769,14 +769,14 @@ async function submitReview(id) {
   if (episode && episode.value !== '') payload.episode = Number(episode.value);
   if (name && name.value.trim() !== '') payload.name = name.value.trim();
   if (path && path.value.trim() !== '') payload.path = path.value.trim();
-  if (!(await confirmDialog('将按修改写回台账并标记该任务为已完成，继续？', {confirmText: '保存', danger: true}))) return;
+  if (!(await confirmDialog('名称有变更时会先重命名 123 文件，再写回台账并完成复核，继续？', {confirmText: '保存', danger: true}))) return;
   // D5-P2-21：in-flight 守卫，避免重复提交复核
   window._reviewBusy = window._reviewBusy || new Set();
   if (window._reviewBusy.has(Number(id))) return;
   window._reviewBusy.add(Number(id));
   try {
     const r = await api('/api/review/resolve', {method: 'POST', body: JSON.stringify(payload), timeout: 15000});
-    if (r && r.ok) { toast('已保存并完成复核', 'ok'); closeDrawer(); await loadTasks(true); }
+    if (r && r.ok) { toast(r.renamed ? ('已重命名（' + (r.via || '123') + '）并完成复核') : '已保存并完成复核', 'ok'); closeDrawer(); await loadTasks(true); }
     else toast('保存失败：' + ((r && r.error) || '未知错误'), 'err');
   } catch (e) { toast('保存失败：' + e.message, 'err'); }
   finally { window._reviewBusy.delete(Number(id)); }
