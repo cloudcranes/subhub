@@ -38,10 +38,15 @@ def _top_name(tree):
 
 
 def _download_source_allowed(key):
-    raw = str(config.g("PAN_TRANSFER_SOURCES", "123,xunlei") or "").strip()
+    """R4-F P1-12：默认口径与 core/config.py `_DEFAULTS` / services.transfer._transfer_sources 对齐。
+
+    R1 起迅雷云盘链路已废弃，默认只允许 123。此前这里默认 "123,xunlei"，与转存侧相反：
+    .env 丢失或该键留空时，下载入口会把已废弃的迅雷源当成允许来源（转存侧却拒绝）。
+    """
+    raw = str(config.g("PAN_TRANSFER_SOURCES", "123") or "").strip()
     allow = [x.strip().lower() for x in re.split(r"[,;]", raw) if x.strip()]
     if not allow:
-        allow = ["123", "xunlei"]
+        allow = ["123"]
     return str(key or "").strip().lower() in allow
 
 

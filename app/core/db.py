@@ -889,6 +889,9 @@ _STAGE_BY_STATUS = {
     "nosource": "failed",
     "skip": "skipped",
     "skipped": "skipped",
+    # R4-C-11：download_task 侧用 cancelled（services/magnet_download.py、sub_magnet.py 会写
+    # job.status="skipped"），此前 cancelled 未映射 → stage 兜底 failed，与 status 语义相反。
+    "cancelled": "skipped",
     "pending": "queued",
     "queued": "queued",
     "manual_review": "manual_review",
@@ -1223,8 +1226,11 @@ def list_items(limit=100, sid=0):
 # ── 阶段 A：job.stage / 人工复核 ────────────────────────────────────────
 # D1-P2（P2-4）：终态 stage 集合。已进入终态的 job 不允许孤儿线程/迟到 worker
 # 再把 stage 改回 organizing 等中间态，避免 status 与 stage 不一致污染统计。
-_TERMINAL_STAGES = ("done", "failed")
-_TERMINAL_STATUSES = ("done", "fail", "skip", "stopped", "timeout", "interrupted", "orphaned")
+# R4-C-11：skipped/cancelled 此前不在终态集合里 → set_job_stage 可把已跳过/已取消的 job
+# 改回 organizing 等中间态，cleanup_orphan_runs 也不认它们。一并纳入终态。
+_TERMINAL_STAGES = ("done", "failed", "skipped")
+_TERMINAL_STATUSES = ("done", "fail", "skip", "skipped", "cancelled",
+                      "stopped", "timeout", "interrupted", "orphaned")
 
 
 def set_job_stage(jid, stage):

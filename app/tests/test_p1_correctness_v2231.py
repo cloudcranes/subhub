@@ -140,7 +140,11 @@ def _patch_dl(monkeypatch):
     from services import downloader as dl
     store = {}
     monkeypatch.setattr(dl, "_set", lambda tid, **kv: store.update(kv))
-    monkeypatch.setattr(dl, "_one", lambda tid: {"status": "downloading"})
+    # R4-C-04：收尾写 done 走条件写（仅 downloading 生效）。桩里把状态一并推进到目标值，
+    # 与真实 SQL 条件写「命中即生效」等价。
+    monkeypatch.setattr(dl, "_set_if_downloading",
+                        lambda tid, **kv: (store.update(kv), 1)[1])
+    monkeypatch.setattr(dl, "_one", lambda tid: {"status": store.get("status") or "downloading"})
     monkeypatch.setattr(dl, "_dl_touch", lambda tid: None)
     monkeypatch.setattr(dl, "_get_session", lambda: requests.Session())
     monkeypatch.setattr(dl, "speed_limit_bps", lambda: 0)

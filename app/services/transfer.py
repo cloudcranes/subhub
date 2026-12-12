@@ -219,19 +219,39 @@ def request_cancel_job(jid):
 
 
 def clear_cancel(sid):
+    """清除订阅取消位。返回 True 表示「清除时取消位已被置位」——即有停止请求落在收尾窗口里。
+
+    R4-C-09：原先无论是否置位都静默 pop，用户看到「停止无效」且没有任何日志。返回置位
+    状态让收尾方能留痕（写 notif / 日志），不再无声吞掉。
+    """
     k = _tok_sid(sid)
     with _CANCEL_LOCK:
         ev = _CANCEL.pop(k, None)
+        was_set = bool(ev is not None and ev.is_set())
         if ev is not None:
             ev.clear()
+    if was_set:
+        try:
+            log.warn("transfer.cancel_late", "sid=%s 收尾时丢弃了一个未处理的停止请求" % sid)
+        except Exception:
+            pass
+    return was_set
 
 
 def clear_cancel_job(jid):
+    """清除 job 取消位。返回 True 表示清除时取消位已被置位（R4-C-09，同 clear_cancel）。"""
     k = _tok_job(jid)
     with _CANCEL_LOCK:
         ev = _CANCEL.pop(k, None)
+        was_set = bool(ev is not None and ev.is_set())
         if ev is not None:
             ev.clear()
+    if was_set:
+        try:
+            log.warn("transfer.cancel_late", "jid=%s 收尾时丢弃了一个未处理的停止请求" % jid)
+        except Exception:
+            pass
+    return was_set
 
 
 def is_cancelled(key=None):
@@ -1450,6 +1470,7 @@ def _run_pan(sid, apply, job_id=None):
     # 订阅并发双跑；孤儿线程结束后会自行移除标记。陈旧标记按 2×上限清理。
     _nowt = time.time()
     _limit0 = run_max_seconds()
+    _orphan_alive = False
     with _ORPHAN_LOCK:
         _ots = _ORPHAN.get(sid)
         if _ots is not None:
@@ -1457,17 +1478,35 @@ def _run_pan(sid, apply, job_id=None):
             # 也应立即清理标记，不再白等最多 2×上限、也不再把 job 误写 fail。
             _oth = _ORPHAN_THREAD.get(sid)
             _dead = (_oth is not None and not _oth.is_alive())
-            if _dead or (_nowt - _ots) > 2 * _limit0:
+            _expired = (_nowt - _ots) > 2 * _limit0
+            if _dead or (_oth is None and _expired):
                 _ORPHAN.pop(sid, None)
                 _LEASE_KEEP.pop(sid, None)
                 _COOLDOWN.pop(sid, None)
                 _ORPHAN_THREAD.pop(sid, None)
                 _ots = None
+            elif _expired:
+                # R4-C-07：孤儿线程仍存活但已超 2×上限 —— 绝不按时间强制清除。
+                # 超时后主线程已释放 _sub_lock，若此刻清掉 _ORPHAN / _LEASE_KEEP，
+                # 而 claim_pan_sub_run 允许同 owner 重入 → 同一订阅两个线程同时转存、
+                # 双写台账与目标目录。保持让出本次运行（走下方 fail 分支）。
+                _orphan_alive = True
+                _tflog("[orphan_alive] sid=%s 孤儿线程仍存活且已超 2×上限(%.0fs)，本次让出；"
+                       "如需强制解除请重启应用" % (sid, _nowt - _ots))
+                try:
+                    log.err("transfer.orphan_alive",
+                            "sid=%s age=%.0fs thread_alive=1" % (sid, _nowt - _ots))
+                except Exception:
+                    pass
     if _ots is not None:
         # A-02/D-08：孤儿仍在收尾（冷却中），写 job fail 说明原因，而非静默 False。
         _cd = _cooldown_left(sid)
         lk.release()
-        _fail_prebuilt_job(job_id, "上一次运行正在收尾（冷却约 %ds），请稍后重试" % int(_cd))
+        if _orphan_alive:
+            _fail_prebuilt_job(job_id, "上一次运行的孤儿线程仍在执行（已超 2× 上限），"
+                                       "为避免同一订阅并发双跑本次让出；如需强制解除请重启应用")
+        else:
+            _fail_prebuilt_job(job_id, "上一次运行正在收尾（冷却约 %ds），请稍后重试" % int(_cd))
         return False
     owner = db.current_owner()
     try:
@@ -1591,7 +1630,16 @@ def _run_pan(sid, apply, job_id=None):
                         # D1-P2-5：先清取消位，再摘除孤儿标记，避免「摘除后新任务已启动、
                         # 本线程随后 clear_cancel 误清新任务取消位」的窗口。
                         try:
-                            clear_cancel(sid)
+                            if clear_cancel(sid):
+                                # R4-C-09：停止请求落在 worker 收尾窗口 → 任务已实际跑完，
+                                # 终态以实际结果为准，但必须留痕（否则用户只看到「停止无效」）。
+                                _box["late_cancel"] = True
+                                try:
+                                    db.add_notif("warn", "停止请求到达时任务已在收尾，结果以实际为准 · %s"
+                                                 % (sub.get("name") or ""), kind="pan_run",
+                                                 target=sub.get("name") or "")
+                                except Exception:
+                                    pass
                         except Exception:
                             pass
                         # A-02/D-08：无论 keep 与否都清除孤儿标记，否则超时一次后
@@ -2197,7 +2245,14 @@ def _run_share_transfer_impl(share_code, receive_code, category, target_name, ap
     except Exception as e:
         _final_job_status(jid, "error", str(e))
     finally:
-        clear_cancel_job(int(jid))
+        if clear_cancel_job(int(jid)):
+            # R4-C-09：停止请求落在收尾窗口（最后一次 is_cancelled() 之后、清理之前），
+            # 转存已实际结束 → 终态以实际结果为准，但留痕让用户知道「停止」为何无效。
+            try:
+                db.add_notif("warn", "停止请求到达时转存已在收尾，结果以实际为准（job %s）" % jid,
+                             kind="pan_transfer", target=str(jid))
+            except Exception:
+                pass
 
 
 def _cd2_existing(tgt):
@@ -3130,4 +3185,11 @@ def _run_selective_transfer_impl(share_code, receive_code, category, target_name
     except Exception as e:
         _final_job_status(jid, "error", str(e))
     finally:
-        clear_cancel_job(int(jid))
+        if clear_cancel_job(int(jid)):
+            # R4-C-09：停止请求落在收尾窗口（最后一次 is_cancelled() 之后、清理之前），
+            # 转存已实际结束 → 终态以实际结果为准，但留痕让用户知道「停止」为何无效。
+            try:
+                db.add_notif("warn", "停止请求到达时转存已在收尾，结果以实际为准（job %s）" % jid,
+                             kind="pan_transfer", target=str(jid))
+            except Exception:
+                pass

@@ -156,6 +156,29 @@ def _set(tid, **kv):
     _exec("UPDATE download_task SET %s WHERE id=?" % sets, list(kv.values()) + [tid])
 
 
+def _set_if_downloading(tid, **kv):
+    """R4-C-04：只有任务仍处 downloading 时才允许写入，返回是否生效（1/0）。
+
+    收尾段的取消复查（`_st_post`）与最终 `_set(status="done")` 之间存在窗口：用户在此
+    窗口点「停止」→ control() 已写 cancelled 并删分片，worker 随后把 status 覆盖成 done，
+    取消被吞成「完成」。这里用 SQL 条件写 `WHERE id=? AND status='downloading'` 关闭该窗口。
+
+    生效与否通过回读判定：`_exec` 只返回 lastrowid，不给 rowcount；写入后若状态没变成
+    目标值，说明条件未命中（任务已被取消 / 被 watchdog 复位 / 行已不存在）。
+    """
+    if not kv:
+        return 0
+    kv["updated"] = _now()
+    sets = ",".join("%s=?" % k for k in kv)
+    _exec("UPDATE download_task SET %s WHERE id=? AND status='downloading'" % sets,
+          list(kv.values()) + [tid])
+    cur = _one(tid) or {}
+    want = str(kv.get("status") or "")
+    if want and str(cur.get("status") or "") != want:
+        return 0
+    return 1
+
+
 def _claim_dl(tid):
     """A-04：DB 原子 CAS 抢占下载任务——仅当仍为 queued 时改为 downloading，并写入
     run_owner/run_started_at。多进程同时调度同一任务时只有抢到者返回 True，其余放弃，
@@ -964,7 +987,15 @@ def _download_file(tid, url, path, total):
         _set(tid, speed=0, eta=0)
         return "cancelled"
     sz = os.path.getsize(path) if os.path.isfile(path) else 0
-    _set(tid, status="done", downloaded=sz, speed=0, eta=0, msg="完成（%s）" % _human(sz))
+    if not _set_if_downloading(tid, status="done", downloaded=sz, speed=0, eta=0,
+                               msg="完成（%s）" % _human(sz)):
+        # R4-C-04：写 done 前任务已不在 downloading（用户取消 / watchdog 复位），
+        # 不得把已取消任务复活成 done。保留现状并留痕，由调用方按实际状态收尾。
+        _cur = _one(tid) or {}
+        log.warn("downloader.done_skipped",
+                 "tid=%s status=%s（任务已不在 downloading，done 写入被丢弃）"
+                 % (tid, _cur.get("status")))
+        return str(_cur.get("status") or "unknown")
     return "done"
 
 
