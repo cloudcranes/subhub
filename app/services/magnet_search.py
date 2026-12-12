@@ -130,10 +130,11 @@ def _sources():
 
 
 def _timeout():
+    # 20s：教父冷启动要登录/PoW/搜索/详情，8s 会让服务重启后的首次磁力搜索误报 timeout。
     try:
-        return max(3, min(30, int(float(config.g("MAGNET_SEARCH_TIMEOUT", "8")))))
+        return max(3, min(30, int(float(config.g("MAGNET_SEARCH_TIMEOUT", "20")))))
     except Exception:
-        return 8
+        return 20
 
 
 def _get(url, timeout=None):
