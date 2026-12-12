@@ -762,22 +762,23 @@ def audit_library(category=None, refresh=False, limit=0, offset=0, scan_fn=None,
     off = max(0, int(offset or 0))
     lim = max(0, int(limit or 0))
     page = entries[off:off + lim] if lim else entries[off:]
-    data = {
+    # R5C-04：limit/offset 只用于本次返回的分页；落盘/缓存始终保存完整 entries。
+    # 旧实现把分页后的 items 写进 library_audit.json，而 summary/total 仍是全量，
+    # 之后所有 GET 都只能看到这一页且无法翻页（事实性丢失，只能重扫恢复）。
+    full = {
         "ok": True,
         "version": 1,
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "category": category or "",
         "summary": _summary(entries),
         "total": total,
-        "page_count": len(page),
-        "offset": off,
-        "limit": lim,
-        "items": page,
+        "items": entries,
     }
+    data = dict(full, page_count=len(page), offset=off, limit=lim, items=page)
     if save and not scan_fn:
-        _atomic_json(AUDIT_FILE, data)
+        _atomic_json(AUDIT_FILE, full)
         with _LOCK:
-            _CACHE = {"at": time.time(), "data": data}
+            _CACHE = {"at": time.time(), "data": full}
     return data
 
 
@@ -793,10 +794,9 @@ _AUDIT_JOB = {"jid": 0, "started": 0.0}
 _AUDIT_JOB_LK = threading.Lock()
 
 
-def audit_running():
-    """是否有审计任务在跑；返回 (bool, job_id)。超时（>4h）视为僵死不再阻塞。"""
-    with _AUDIT_JOB_LK:
-        jid, t0 = int(_AUDIT_JOB.get("jid") or 0), float(_AUDIT_JOB.get("started") or 0)
+def _audit_running_locked():
+    """调用方须持有 _AUDIT_JOB_LK；逻辑与 audit_running 相同。"""
+    jid, t0 = int(_AUDIT_JOB.get("jid") or 0), float(_AUDIT_JOB.get("started") or 0)
     if not jid:
         return False, 0
     if time.time() - t0 > 4 * 3600:
@@ -810,6 +810,12 @@ def audit_running():
     return False, 0
 
 
+def audit_running():
+    """是否有审计任务在跑；返回 (bool, job_id)。超时（>4h）视为僵死不再阻塞。"""
+    with _AUDIT_JOB_LK:
+        return _audit_running_locked()
+
+
 def start_audit_job(category="", refresh=True, limit=0, offset=0):
     """启动一次全量审计。
 
@@ -817,11 +823,13 @@ def start_audit_job(category="", refresh=True, limit=0, offset=0):
     此前每打开一次媒体库页（`data/library_audit.json` 为空时）都会再起一个，
     线上曾出现 2748/2749 两个任务并发扫同一批目录，既慢又浪费上游配额。
     """
-    running, jid = audit_running()
-    if running:
-        return jid
-    jid = db.add_job("library_audit", category or "全库", "running", "媒体库审计中…")
+    # R5C-05：判定「没有在跑」→ 建 job → 登记必须同一临界区。旧实现先 audit_running()
+    # 再 add_job，两个并发请求都看到「未在跑」→ 同时起两个全量审计（线上曾 2748/2749）。
     with _AUDIT_JOB_LK:
+        running, jid = _audit_running_locked()
+        if running:
+            return jid
+        jid = db.add_job("library_audit", category or "全库", "running", "媒体库审计中…")
         _AUDIT_JOB["jid"] = int(jid)
         _AUDIT_JOB["started"] = time.time()
     def _run():

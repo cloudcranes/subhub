@@ -1437,7 +1437,8 @@ echo "=== deploy done %(ts)s ==="
 #     api_tokens.json 到调用方指定的 out + chmod 0644）、dbexport（整库 con.backup() 到任意
 #     out + chmod 0644）、lsconfig（枚举 CD2 配置目录）—— 一律永久禁用；
 #   · _CD2_WRITE_OPS：对云盘有破坏/搬运效果的 op，必须显式 --apply。
-_CD2_READONLY_OPS = ("mounts", "cloudapis", "list", "space", "tasks", "detail", "url")
+# 只读 op 白名单在 api/reap.py::_cd2_payload_allowed 维护；此处旧常量 _CD2_READONLY_OPS
+# 全文件无引用（R5-G-13），已删除，避免误以为只读门控在本文件。
 _CD2_WRITE_OPS = ("share", "copy", "rename", "delete", "move")
 _CD2_DISABLED_OPS = ("exportcfg", "lsconfig", "dbexport")
 
@@ -1703,10 +1704,21 @@ def cmd_spool_copy(args):
         except Exception as e:
             fails.append({"src": src, "error": str(e)})
     elif os.path.isdir(src):
+        dst_real = os.path.realpath(dst)
         for root_dir, _dirs, files in os.walk(src):
             rel = os.path.relpath(root_dir, src)
             out_dir = dst if rel == "." else os.path.join(dst, rel)
-            os.makedirs(out_dir, exist_ok=True)
+            try:
+                os.makedirs(out_dir, exist_ok=True)
+                # SEC-R5-07：O_NOFOLLOW 只保护最终分量。若 dst 子树里预置了指向外部的
+                # 目录符号链接，makedirs/file 写入会跟随它把 root 写出去。这里对每个
+                # 输出目录做 realpath 前缀校验（静态链接可挡；竞态窗口仍需 dirfd，见报告）。
+                _ro = os.path.realpath(out_dir)
+                if _ro != dst_real and not _ro.startswith(dst_real + os.sep):
+                    raise OSError("目标子目录逃逸（符号链接）：%s" % out_dir)
+            except Exception as e:
+                fails.append({"src": rel, "error": str(e)})
+                continue
             try:
                 os.chmod(out_dir, 0o755)   # B4-P0-3
             except Exception:
@@ -1933,5 +1945,16 @@ def main():
     {"scan":cmd_scan,"reap":cmd_reap,"upload":cmd_upload,"verify":cmd_verify,
      "purge-trash":cmd_purge_trash,"strm":cmd_strm}[args.cmd](args)
 
+def _exit_code(rc):
+    """R5-D-03：只有整数返回值才是退出码。
+
+    cmd_* 约定「0 成功 / 1 拒绝或失败 / 2、3 参数或守卫错误 / 4 NO_SUB」；
+    但 cmd_scan、cmd_strm 返回的是结果 dict，cmd_reap 等返回 None——这些一律按 0 处理。
+    """
+    return rc if isinstance(rc, int) and not isinstance(rc, bool) else 0
+
+
 if __name__ == "__main__":
-    main()
+    # R5-D-03：旧实现只调 main()，cmd_* 的返回值被丢弃，退出码恒为 0；
+    # services/reap.py 以 rc==0 判 ok，于是路径越界/拒绝/失败都被写成 job done、ok=true。
+    sys.exit(_exit_code(main()))

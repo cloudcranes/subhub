@@ -86,8 +86,11 @@ def _h_sub_plan(h, path, method, q, body, mg):
     except Exception as e:
         plan_ = {"ok": False, "msg": str(e)}
     try:
-        existing = plan_.get("existing") if isinstance(plan_.get("existing"), list) else None
-        plan_.update(_T.substat.describe(sub_, existing_labels=existing))
+        # F-P2-8：preparing 时立即返回即可。describe 不读缓存，会在请求线程内同步查
+        # TMDB + 扫 STRM_ROOT/123 目录，抵消「非阻塞聚合候选」的设计并放大限流风险。
+        if not plan_.get("preparing"):
+            existing = plan_.get("existing") if isinstance(plan_.get("existing"), list) else None
+            plan_.update(_T.substat.describe(sub_, existing_labels=existing))
     except Exception:
         # best-effort：预览响应补充完成度失败仅影响展示，保留基础 plan 不抛。
         pass

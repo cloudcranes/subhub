@@ -4,7 +4,6 @@ const ORG = { audit: null, cat: '', q: '', onlyIssues: true, sel: new Set(), job
    表现为「整理完成没有 toast / 列表不刷新」或「审计结果不再轮询」。拆成两个独立句柄，各自只停自己。 */
 function orgStopAuditPoll() { if (ORG.auditTimer) { clearInterval(ORG.auditTimer); ORG.auditTimer = 0; } }
 function orgStopApplyPoll() { if (ORG.applyTimer) { clearInterval(ORG.applyTimer); ORG.applyTimer = 0; } }
-function orgStopPolls() { orgStopAuditPoll(); orgStopApplyPoll(); }
 
 function orgExport(e) {
   if (e) e.preventDefault();

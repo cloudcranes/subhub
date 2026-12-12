@@ -156,11 +156,18 @@ def snapshot():
         _ra = _reap.available() or {}
     except Exception:
         _ra = {"ok": False, "reason": "reap 模块不可用"}
+    # R5E-02：运行态签名补 progress 摘要。jobs_sig 只看 job 行（status/stage/message），
+    # 转存运行期只改 progress 不改 message，任务页行内进度条与「已运行 X」会一直不动。
+    progress_sig = "|".join(
+        "%s:%s/%s:%s" % (k, rec["moved"], rec["total"], rec["phase"])
+        for k, rec in progress.items() if rec.get("running")
+    )
     return {
         "ok": True,
         "ts": int(time.time()),
         "counts": _counts(),
         "jobs_sig": _jobs_sig(),
+        "progress_sig": progress_sig,
         "running": running,
         "progress": progress,
         "reap": {"available": bool(_ra.get("ok")), "reason": str(_ra.get("reason") or "")},
@@ -195,7 +202,10 @@ def health():
 
 def handle(h, path, method, q, body):
     if path == "/api/health" and method == "GET":
-        h._json(200 if health().get("ok") else 503, health())
+        # R5A-05：只调一次 health()。旧实现调用两次：两轮 DB 探测，且状态码与响应体
+        # 可能来自不同结果，互相矛盾。
+        _r = health()
+        h._json(200 if _r.get("ok") else 503, _r)
         return True
     if path == "/api/runtime" and method == "GET":
         h._json(200, snapshot())

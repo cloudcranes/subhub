@@ -1,5 +1,6 @@
 """设置 / 自动调度开关 / 应用重启 API。"""
 
+import hmac
 import ipaddress
 import os
 import re
@@ -115,6 +116,10 @@ def _is_loopback_tcp(h):
 
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
+# R5-D-09：GET /api/settings 除 config.ENV 外还回显这两个只读展示键（分类/EMBY 目录 ID），
+# 整表回写的客户端会把它们一起 POST 回来；它们不是可写配置，明确放行而不是报「未知键」。
+_DISPLAY_ONLY_KEYS = frozenset({"CATEGORY_CID", "EMBY_CID"})
+
 
 def _clean_env_value(k, v):
     """A-33：拒绝可注入 .env 的控制字符（换行/NUL）。返回安全字符串。"""
@@ -208,12 +213,23 @@ _RESTART_REQUIRED_KEYS = frozenset({"PORT", "SUBHUB_BIND", "MIGRATE_PY", "CD2_TO
 #   STRM_ROOT 同时是 api/reap.py spool_roots 与 tools/migrate.py allow_roots 的来源；
 #   MIGRATE_PY 决定 services/reap.py 以 root 身份执行哪个 python 文件（= 任意 root 代码执行）；
 #   PORT / SUBHUB_BIND 决定监听面。
+#   R5 SEC-R5-01/02：JIAOFU_COOKIE_FILE 决定 root 以何处为落盘目标（jiaofu._LoginFileLock
+#   对 dirname 建目录并写 .lock/.login.json，登录成功还会 os.replace 覆盖 cookie JSON），
+#   XUNLEI_CD2_MOUNT / XUNLEI_SPOOL 决定本机复制写入的根与 fastlocal 允许根。
 # 它们一旦可被远程改写，R3-P0-3 的「API 侧 _deploy_path_allowed + migrate 侧
 # _guard_deploy_path」双层白名单即被击穿（STRM_ROOT=/etc → deploy:spool:<src>:/etc/x 两层都放行）。
 # 注意 /etc 本身是合法绝对路径，只加 _ENV_ABS_PATHS 挡不住，必须限制「谁能改」。
 # 因此：值有变化时只允许回环 TCP 直连修改（unix 网关不算本机）；值未变化则放行，
 # 以免设置页整表回写时把其它字段的保存一起拒掉。
-_LOCAL_ONLY_KEYS = frozenset({"STRM_ROOT", "MIGRATE_PY", "PORT", "SUBHUB_BIND"})
+_LOCAL_ONLY_KEYS = frozenset({"STRM_ROOT", "MIGRATE_PY", "PORT", "SUBHUB_BIND",
+                              # R5-G-06：关掉它会让 unix 网关路径不再验令牌（B4-P0-1），
+                              # 与其它安全开关同口径，仅回环直连可改。
+                              "SUBHUB_UNIX_REQUIRE_TOKEN",
+                              "JIAOFU_COOKIE_FILE", "XUNLEI_CD2_MOUNT", "XUNLEI_SPOOL",
+                              # SEC-R5-09：URL 型键决定服务端出站目标，任意令牌持有者改成
+                              # http://127.0.0.1:xxx/内网地址即可发起已认证 SSRF，改为仅回环可改。
+                              "TMDB_API_BASE", "ARIA2_VPS_RPC_URL", "QBT_VPS_QBT_URL",
+                              "ARIA2_VPS_CD2_BASE"})
 # 路径形态校验走 _ENV_CHECKS（STRM_ROOT / MIGRATE_PY = _chk_abs_path_opt，见下方登记）；
 # 「谁能改」走 _LOCAL_ONLY_KEYS，两者是正交的两道门。
 
@@ -446,7 +462,8 @@ def handle(h, path, method, q, body):
                                or str(_hdrs.get("Authorization", "")).replace("Bearer ", "") or "").strip()
             except Exception:
                 provided = ""
-        if not (cur and provided and provided == cur):
+        # SEC-R5-05：令牌比较必须恒定时间（与 app._token_eq 口径一致）。
+        if not (cur and provided and hmac.compare_digest(provided, cur)):
             h._json(403, {"ok": False, "error": "reset 需要提供当前访问令牌作为二次确认（body.token）"})
             return True
         tok, src = accesstoken.reset()
@@ -535,8 +552,13 @@ def handle(h, path, method, q, body):
         envfile = os.environ.get("SUBHUB_ENV") or os.path.join(HERE, ".env")
         # A-17：ENV schema 校验（仅标量、长度受限、关键数值在范围内）
         changed = {}
+        unknown = []
         for k, v in (body or {}).items():
             if k not in config.ENV:
+                # R5-D-09：未登记的键不再静默丢弃（调用方会误以为已保存）。
+                # 只读展示键（CATEGORY_CID/EMBY_CID）属整表回写噪声，跳过不报错。
+                if k not in _DISPLAY_ONLY_KEYS:
+                    unknown.append(str(k))
                 continue
             if v is None:
                 continue
@@ -571,6 +593,10 @@ def handle(h, path, method, q, body):
                                            "如需调整请改 .env 后重启）" % k})
                     return True
             changed[str(k)] = sv
+        if unknown:
+            h._json(200, {"ok": False, "error": "未知配置键：%s（未登记，已拒绝保存）"
+                          % ", ".join(unknown[:8])})
+            return True
         _prev_env = dict(config.ENV)
         _prev_os = {kk: os.environ.get(kk) for kk in changed}
         _prev_text = None
@@ -709,9 +735,43 @@ def handle(h, path, method, q, body):
             except Exception:
                 pass
             _restart_log = os.path.join(_log_dir, "subhub-restart.log")
+            # R5-D-10：旧实现固定 sleep 1/2 且不检查 stop/start 结果；start 失败时服务停在
+            # 停机态而接口已回 ok。改为：等端口释放（最多 30s）→ start → 等端口监听（最多
+            # 30s），全过程写 subhub-restart.log。
+            import shlex
+            try:
+                _port = int(str(config.g("PORT", "8788") or "8788").strip().strip("'\""))
+            except Exception:
+                _port = 8788
+            if not (1 <= _port <= 65535):
+                _port = 8788
+            _lg_path = shlex.quote(_restart_log)
+            _script = (
+                "sleep 1\n"
+                "appcenter-cli stop subhub >>{lg} 2>&1\n"
+                "i=0\n"
+                "while [ $i -lt 30 ]; do\n"
+                "  if ! (exec 3<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null; then break; fi\n"
+                "  i=$((i+1)); sleep 1\n"
+                "done\n"
+                "[ $i -ge 30 ] && echo \"[$(date '+%F %T')] stop 后端口 {port} 仍被占用\" >>{lg}\n"
+                "appcenter-cli start subhub >>{lg} 2>&1\n"
+                "rc=$?\n"
+                "echo \"[$(date '+%F %T')] start rc=$rc\" >>{lg}\n"
+                "[ $rc -eq 0 ] || exit 1\n"
+                "j=0\n"
+                "while [ $j -lt 30 ]; do\n"
+                "  if (exec 3<>/dev/tcp/127.0.0.1/{port}) 2>/dev/null; then\n"
+                "    echo \"[$(date '+%F %T')] health ok\" >>{lg}; exit 0\n"
+                "  fi\n"
+                "  j=$((j+1)); sleep 1\n"
+                "done\n"
+                "echo \"[$(date '+%F %T')] start 后端口 {port} 未监听（健康检查失败）\" >>{lg}\n"
+                "exit 1\n"
+            ).format(lg=_lg_path, port=_port)
             with open(_restart_log, "ab") as _lg:
                 subprocess.Popen(
-                    ["setsid", "sh", "-c", "sleep 1; appcenter-cli stop subhub; sleep 2; appcenter-cli start subhub"],
+                    ["setsid", "bash", "-c", _script],
                     stdout=_lg, stderr=subprocess.STDOUT, start_new_session=True)
             # D4-P2：重启属敏感操作，成功触发后记审计（操作者 IP）。
             try:

@@ -1,5 +1,6 @@
 """subhub 配置：从同目录 .env 读取（密钥全部运行时取，不硬编码）。"""
 import os
+import re
 import threading as _threading
 _RELOAD_LOCK = _threading.RLock()
 
@@ -80,6 +81,18 @@ _DEFAULTS = {
     "SUBHUB_META_WARM_INTERVAL": "600",
     "STRM_WAIT_TIMEOUT": "300",
     "SUBHUB_SOCK_TIMEOUT": "30",
+    # R5-D-09：这两个键此前只存在于代码读取、不在 _DEFAULTS，POST /api/settings 因
+    # 「k not in config.ENV」静默丢弃，设置页/新装环境根本没有入口。补进默认值（空）
+    # 后可在设置页填写（均属 _LOCAL_ONLY_KEYS，仅回环可改）。
+    "MIGRATE_PY": "",
+    "STRM_ROOT": "",
+    # R5-G-06：这三个键此前只经 config.g 的 fallback 读取，不在 _DEFAULTS，
+    # 设置页无法保存（POST 现在会明确拒绝未知键）。登记后可在 .env 显式覆盖。
+    # SUBHUB_UNIX_REQUIRE_TOKEN 是安全开关（unix 网关是否也验令牌），默认保持 1；
+    # 它同时列入 api/settings._LOCAL_ONLY_KEYS，只有回环直连能改。
+    "SUBHUB_UNIX_REQUIRE_TOKEN": "1",
+    "SUBHUB_TMDB_MAX_HOLE": "3",
+    "SUBHUB_LOCK_STALE_SECONDS": "21600",
     # 监听地址：默认仍只绑回环；需要局域网访问时可在设置页改为 0.0.0.0（改后需重启应用）。
     "SUBHUB_BIND": "127.0.0.1",
     # 安全默认：除本机回环/unix 外，访问 /api/* 需要访问令牌。
@@ -107,6 +120,27 @@ _DEFAULTS = {
     "ALERT_SUB_FAILS": "3",
 }
 
+def _strip_inline_comment(s):
+    """R5-D-07：剥掉引号之外、前面是空白的行尾注释（`PORT=8788 # 主端口`）。
+
+    只在 # 前有空白（或值以 # 开头）时截断，保留 `PASS=a#b` 这类值内 #；
+    引号内的 # 一律不剥。deploy_subhub.sh / cmd/main 早已剥注释，这一处此前不一致，
+    导致 `SUBHUB_BIND=0.0.0.0 # LAN` 原样进 bind() 直接启动失败。
+    """
+    q = ""
+    for i, ch in enumerate(s):
+        if q:
+            if ch == q:
+                q = ""
+            continue
+        if ch in ("'", '"'):
+            q = ch
+            continue
+        if ch == "#" and (i == 0 or s[i - 1].isspace()):
+            return s[:i].rstrip()
+    return s
+
+
 def _load(path):
     d = {}
     try:
@@ -123,12 +157,20 @@ def _load(path):
                         continue
                 k, v = line.split("=", 1)
                 k = k.strip()
-                v = v.strip()
+                v = _strip_inline_comment(v.strip()).strip()
                 if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
                     v = v[1:-1]
                 d[k] = v
     except FileNotFoundError:
         pass
+    except (OSError, UnicodeDecodeError):
+        # R5-D-08：非 UTF-8（Windows/GBK 保存）或不可读（权限/目录）的 .env 不能让
+        # import 期直接崩溃；回退内置默认并留痕，至少服务能起来、日志能说明原因。
+        try:
+            from core import log as _log
+            _log.err("config.load", None, "读取 .env 失败，已回退内置默认值（请检查编码/权限）")
+        except Exception:
+            pass
     return d
 
 def _build_env(_defaults):

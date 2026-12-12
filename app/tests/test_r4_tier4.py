@@ -40,7 +40,8 @@ def _load_migrate():
     ]
     path = next((p for p in cands if os.path.isfile(p)), None)
     if not path:
-        pytest.skip("migrate.py 不在候选路径：%s" % cands)
+        # R5-G-11：门禁对象缺失即失败，避免仓库文件被移动后测试静默跳过。
+        pytest.fail("migrate.py 不在候选路径：%s" % cands)
     spec = importlib.util.spec_from_file_location("migrate_r4_tier4", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -55,7 +56,7 @@ def _load_build_clean():
     ]
     path = next((p for p in cands if os.path.isfile(p)), None)
     if not path:
-        pytest.skip("build_clean.py 不在候选路径：%s" % cands)
+        pytest.fail("build_clean.py 不在候选路径：%s" % cands)
     spec = importlib.util.spec_from_file_location("build_clean_r4_tier4", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -310,7 +311,11 @@ def _post_settings(monkeypatch, tmp_path, body, addr=("127.0.0.1", 12345)):
 @pytest.mark.parametrize("key,value", [("STRM_ROOT", "/etc"),
                                        ("MIGRATE_PY", "/usr/bin/python3"),
                                        ("PORT", "9999"),
-                                       ("SUBHUB_BIND", "0.0.0.0")])
+                                       ("SUBHUB_BIND", "0.0.0.0"),
+                                       # R5 SEC-R5-01/02：root 落盘路径键同样仅回环可改
+                                       ("JIAOFU_COOKIE_FILE", "/etc/subhub_evil.json"),
+                                       ("XUNLEI_CD2_MOUNT", "/etc"),
+                                       ("XUNLEI_SPOOL", "/etc")])
 def test_local_only_keys_blocked_from_lan(monkeypatch, tmp_path, key, value):
     monkeypatch.setitem(config.ENV, key, "")
     h = _post_settings(monkeypatch, tmp_path, {key: value}, addr=("192.168.1.5", 5555))
@@ -344,6 +349,21 @@ def test_local_only_abs_path_still_validated(monkeypatch, tmp_path):
     monkeypatch.setitem(config.ENV, "STRM_ROOT", "")
     h = _post_settings(monkeypatch, tmp_path, {"STRM_ROOT": "relative/path"})
     assert h.obj["ok"] is False and "绝对路径" in h.obj["error"]
+
+
+def test_unknown_key_rejected(monkeypatch, tmp_path):
+    """R5-D-09：未登记的键必须明确报错，不能静默丢弃（调用方会误以为已保存）。"""
+    h = _post_settings(monkeypatch, tmp_path, {"NOT_A_REAL_KEY": "1"})
+    assert h.obj["ok"] is False and "未知配置键" in h.obj["error"]
+    assert not (tmp_path / ".env").exists() or "NOT_A_REAL_KEY" not in (tmp_path / ".env").read_text(encoding="utf-8")
+
+
+def test_display_only_keys_ignored_on_full_writeback(monkeypatch, tmp_path):
+    """GET 回显的 CATEGORY_CID/EMBY_CID 随整表回写时属噪声，跳过而不报错。"""
+    monkeypatch.setitem(config.ENV, "SUBHUB_BIND", "127.0.0.1")
+    h = _post_settings(monkeypatch, tmp_path, {"CATEGORY_CID": {"电影": "1"}, "EMBY_CID": "6543013",
+                                               "SUBHUB_BIND": "127.0.0.1"})
+    assert h.obj.get("ok") is not False
 
 
 def test_masked_literal_is_skipped(monkeypatch, tmp_path):

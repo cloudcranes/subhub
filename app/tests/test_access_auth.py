@@ -71,9 +71,13 @@ def test_token_value_from_env(monkeypatch):
     assert appmod._token_value() == "envtok"
 
 
-def test_login_page_has_form():
+def test_login_page_has_form(monkeypatch):
+    """R5E-05：action 必须是带前缀的绝对路径，否则无尾斜杠入口提交会 404。"""
+    monkeypatch.setenv("SUBHUB_PREFIX", "/app/subhub")
     html, ctype = appmod._login_page()
-    assert "action=\"__auth\"" in html and "name=\"token\"" in html and "text/html" in ctype
+    assert "action=\"/app/subhub/__auth\"" in html
+    assert "action=\"__auth\"" not in html
+    assert "name=\"token\"" in html and "text/html" in ctype
 
 
 def test_query_token_is_ignored_for_api(monkeypatch):

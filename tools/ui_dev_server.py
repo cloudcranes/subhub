@@ -8,7 +8,13 @@ import socketserver
 import urllib.error
 import urllib.request
 
-STATIC = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "fpk", "app", "static"))
+# R5-D-18：镜像仓库布局是 `app/static`，旧布局是 `fpk/app/static`；按候选路径探测，
+# 否则预览服务器永远不提供源码静态文件、全部回落到线上 8788。
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_CANDS = [os.path.join(_HERE, "..", "app", "static"),
+          os.path.join(_HERE, "..", "fpk", "app", "static")]
+STATIC = next((os.path.abspath(p) for p in _CANDS if os.path.isdir(p)),
+              os.path.abspath(_CANDS[0]))
 UPSTREAM = "http://127.0.0.1:8788"
 PORT = int(os.environ.get("UI_DEV_PORT", "8789"))
 

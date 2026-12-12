@@ -670,10 +670,10 @@ def _loop():
 def _reap_stalled_downloads():
     """P3：回收卡死的下载任务。
 
+    - 本进程内仍在 _ACTIVE 的任务一律跳过（线程还活着，不能为同一行再起线程）。
     - owner 进程已不存在（崩溃/被杀）→ 直接复位 queued。
     - owner 存活但心跳超过阈值（默认 DOWNLOAD_STALL_SECONDS=1800）未刷新 → 视为线程卡死，
-      复位 queued 交由 _claim_dl 重新抢占（同进程内 _ACTIVE 若仍持有则该 id 在本进程被跳过，
-      只有当线程真正失能/其它进程接管时才有意义；这里主要是跨进程/崩溃恢复的兜底）。
+      复位 queued 交由 _claim_dl 重新抢占；下载循环与分片合并都会续心跳（R5C-02）。
     """
     try:
         stall = int(_cfg("DOWNLOAD_STALL_SECONDS", "1800") or 1800)
@@ -685,6 +685,12 @@ def _reap_stalled_downloads():
     except Exception:
         return
     for r in rows:
+        # R5C-02：本进程仍有登记线程（_ACTIVE 持有）时直接跳过——线程活着就不该被复位，
+        # 否则 _dispatch 会为同一行再起一个线程，两个线程同时写同一目标文件。
+        # docstring 早就这么写，但旧实现先 discard 再复位，注释与代码相反。
+        with _LK:
+            if r["id"] in _ACTIVE:
+                continue
         ow = r.get("run_owner")
         try:
             alive = bool(db._pid_alive(ow)) if ow else False
@@ -721,18 +727,28 @@ def _supports_range(url):
         return False
 
 
-def _merge_parts(parts, path):
+def _merge_parts(parts, path, tid=None):
     """把多个分片原子合并到最终 path：先写 path+'.tmp'，成功后 os.replace。
 
     失败时删除 .tmp，绝不留下半截最终文件（避免前端/播放器读到不完整文件）。
     成功返回 True；失败抛原始异常（调用方负责清理 parts 并置错误）。
+    R5C-02：合并大文件可能超过 DOWNLOAD_STALL_SECONDS，期间必须续心跳（_dl_touch），
+    否则 watchdog 会把仍存活的合并任务判成卡死、复位 queued 再起一个线程写同一文件。
     """
     tmp = path + ".tmp"
+    last_touch = time.time()
     try:
         with open(tmp, "wb") as out:
             for p in parts:
                 with open(p, "rb") as f:
-                    shutil.copyfileobj(f, out, 1024 * 1024)
+                    while True:
+                        chunk = f.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        if tid is not None and (time.time() - last_touch) >= 30:
+                            _dl_touch(tid)
+                            last_touch = time.time()
         os.replace(tmp, path)
         return True
     except Exception:
@@ -965,7 +981,7 @@ def _download_file(tid, url, path, total):
     else:
         # FIX-P1-3：多连接分片原子合并；合并失败清理分片与半成品，绝不残留最终文件。
         try:
-            _merge_parts(parts, path)
+            _merge_parts(parts, path, tid=tid)
         except Exception as e:
             log.err("downloader.merge", e, path)
             for p in parts:

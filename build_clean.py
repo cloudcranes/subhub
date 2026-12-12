@@ -9,13 +9,13 @@ token/密码）、`.pan123_token.json`、`pan123_token.json`、`access_token.txt
 
 本脚本把 `fpk` 复制到临时 staging 目录（源目录只读、绝不修改），按排除清单剔除
 敏感/无用文件后调用 `fnpack build`，校验产物内确实没有禁用文件，再把生成的
-`subhub.fpk` 原子替换回 `fpk/subhub.fpk`。
+`subhub.fpk` 原子替换回仓库根。
 
-用法：
-  python3 fpk/build_clean.py --check      # 只打印选择清单与断言，不打包
-  python3 fpk/build_clean.py              # staging 构建 + 产物校验 + 原子替换
-  python3 fpk/build_clean.py --root DIR   # 指定 fpk 目录（默认脚本所在目录）
-  python3 fpk/build_clean.py --no-verify  # 跳过产物内容校验（不推荐）
+用法（从仓库根执行，与 README/CI 一致）：
+  python3 build_clean.py --check      # 只打印选择清单与断言，不打包
+  python3 build_clean.py              # staging 构建 + 产物校验 + 原子替换
+  python3 build_clean.py --root DIR   # 指定源目录（默认脚本所在目录）
+  python3 build_clean.py --no-verify  # 跳过产物内容校验（不推荐）
 """
 import argparse
 import fnmatch
@@ -46,6 +46,9 @@ EXCLUDE_DIRS = {
     # 运维脚本（migrate/ingest/strm_selfheal 等）只入 git 备份，绝不进 fpk 产物：
     # 它们含本机绝对路径与 root-only 依赖，装到别的机器上既无用又可能误导。
     "tools",
+    # R5-G-03：内部审查报告与 CI 配置不属于运行产物。
+    "reports",
+    ".gitea",
 }
 
 # 按 basename 匹配排除（大小写敏感）；注意只排除 ".env" 本身，
@@ -93,6 +96,10 @@ EXCLUDE_FILE_PATTERNS = [
     ".env.*",
     "*.crt",
     "*.cer",
+    # R5-G-03：开发/CI 文件不进产物。
+    "Makefile",
+    "requirements-dev.txt",
+    ".gitignore",
 ]
 
 # 必须保留的安全种子：即使命中 ".env.*" 排除规则也不排除（安装回调用它生成安全 .env）。
@@ -138,13 +145,18 @@ FORBIDDEN_IN_ARTIFACT = [
     "pytest.ini",
     "run_tests.sh",
     ".pan123_device.json",
+    # R5-G-03：开发/CI 文件不得出现在产物中。
+    "Makefile",
+    "requirements-dev.txt",
+    ".gitignore",
 ]
 
 # 打包产物中绝不允许出现的目录名（任意层级）
-FORBIDDEN_DIRS_IN_ARTIFACT = {"__pycache__", ".pytest_cache", "tests", "data"}
+FORBIDDEN_DIRS_IN_ARTIFACT = {"__pycache__", ".pytest_cache", "tests", "data",
+                              "reports", ".gitea"}
 
 # 产物中必须存在的安全种子
-REQUIRED_IN_ARTIFACT = [".env.example"]
+REQUIRED_IN_ARTIFACT = [".env.example", "index.html"]
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_ROOT = HERE
@@ -238,10 +250,15 @@ def _check_version_consistency(root):
     ver = m.group(1)
     probs = []
     mv = _read_manifest_version(root)
-    if mv is not None and mv != ver:
+    # R5-D-15：缺 version 行/缺首页此前被静默跳过，坏包仍能通过 --check。
+    if mv is None:
+        probs.append("manifest 缺少可解析的 version 行")
+    elif mv != ver:
         probs.append("manifest version=%s 与 app/core/version.py VERSION=%s 不一致" % (mv, ver))
     idx = os.path.join(root, "app", "static", "index.html")
-    if os.path.isfile(idx):
+    if not os.path.isfile(idx):
+        probs.append("缺少 app/static/index.html（前端首页）")
+    else:
         try:
             with open(idx, "r", encoding="utf-8", errors="replace") as f:
                 html = f.read()
@@ -249,6 +266,18 @@ def _check_version_consistency(root):
             html = ""
         if ("V='%s'" % ver) not in html and ('V="%s"' % ver) not in html:
             probs.append("app/static/index.html 的 var V 与 VERSION=%s 不一致" % ver)
+    # R5-D-17：应用中心展示的 changelog 版本必须随 VERSION 更新（此前长期停在 1.0.0）。
+    for loc in ("zh-CN", "en-US"):
+        try:
+            with open(os.path.join(root, "i18n", loc), "r", encoding="utf-8",
+                      errors="replace") as f:
+                txt = f.read()
+        except OSError:
+            continue
+        mm = re.search(r"(?m)^\s*changelog\s*=\s*([0-9][^\s]*)", txt)
+        if mm and mm.group(1) != ver:
+            probs.append("i18n/%s changelog 版本=%s 与 VERSION=%s 不一致"
+                         % (loc, mm.group(1), ver))
     return probs
 
 
@@ -319,7 +348,7 @@ def check(root, check_artifact=False):
                 problems.append("staging 等效校验失败: %s" % str(e)[:300])
                 report_art = "FAILED"
     # 关键目录/文件必须入选
-    for must in ("manifest", "app/app.py", "cmd/install_callback"):
+    for must in ("manifest", "app/app.py", "app/static/index.html", "cmd/install_callback"):
         if must not in included:
             problems.append("缺少必需文件: %s" % must)
     report = {

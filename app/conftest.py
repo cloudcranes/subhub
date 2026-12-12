@@ -72,15 +72,40 @@ def fresh_db():
         pass
     path = os.environ["SUBHUB_DB"]
     import time as _time
+    _left = []
     for suf in ("", "-wal", "-shm"):
+        fp = path + suf
         for _try in range(5):
             try:
-                os.remove(path + suf)
+                os.remove(fp)
                 break
+            except FileNotFoundError:
+                break
+            except PermissionError:
+                # Windows 句柄未释放：短暂退避后重试（旧实现被前面的 except OSError
+                # 截获，重试分支永远不可达，删库失败被静默吞掉 → 跨用例污染）。
+                _time.sleep(0.02)
             except OSError:
                 break
-            except Exception:
-                # 偶发 PermissionError/locked：短暂退避后重试
-                _time.sleep(0.02)
+        else:
+            if os.path.exists(fp):
+                _left.append(fp)
+    if _left:
+        # 仍被后台线程占用（Windows 不允许删除已打开文件）：换一个全新临时库继续，
+        # 既不在旧库上跑（跨用例污染），也不让整个本地套件因平台句柄语义报错。
+        newp = path + ".fresh%d" % int(_time.time() * 1000)
+        os.environ["SUBHUB_DB"] = newp
+        try:
+            db._DB = newp
+        except Exception:
+            pytest.fail("fresh_db 无法删除旧临时库且无法切换新库：%s" % _left[0])
+    else:
+        # 上一轮可能切换到过 .fresh* 库；本轮删除成功后必须切回标准路径，
+        # 否则后续用例继续读上一轮的旧库（跨用例污染）。
+        try:
+            os.environ["SUBHUB_DB"] = path
+            db._DB = path
+        except Exception:
+            pytest.fail("fresh_db 无法恢复测试库路径：%s" % path)
     db.init()
     return db

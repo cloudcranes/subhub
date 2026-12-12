@@ -14,7 +14,10 @@ document.addEventListener('subhub:runtime', function (e) {
   // D-16：counts 之外再纳入 jobs_sig（最近 job 的 status/stage/message 版本），
   // counts 不变但某任务状态/信息变化时也能轻量刷新。
   const jsig = (e && e.detail && e.detail.jobs_sig) || '';
-  const sig = (c.running || 0) + '/' + (c.queued || 0) + '/' + (c.stopping || 0) + '#' + jsig;
+  // R5E-02：加 progress_sig——转存运行期只更新 progress（moved/total），job.message 不变，
+  // 只比较 counts+jobs_sig 时行内进度条与「已运行 X」在任务结束前不会刷新。
+  const psig = (e && e.detail && e.detail.progress_sig) || '';
+  const sig = (c.running || 0) + '/' + (c.queued || 0) + '/' + (c.stopping || 0) + '#' + jsig + '#' + psig;
   if (sig === _RT_COUNTS_SIG) return;
   _RT_COUNTS_SIG = sig;
   loadTasks(true);
@@ -63,8 +66,8 @@ function taskStatusKey(s) {
   if (s === 'fail' || s === 'error' || s === 'timeout' || s === 'interrupted') return 'fail';
   if (s === 'done' || s === 'ok' || s === 'uptodate') return 'done';
   if (s === 'partial') return 'partial';   // M-18：部分完成独立，不并入 done
-  if (s === 'stopped') return 'stopped';    // M-18：已停止独立，不再并入 skip
-  if (s === 'skip' || s === 'nosource') return 'skip';
+  if (s === 'stopped' || s === 'cancelled') return 'stopped';    // M-18：已停止独立，不再并入 skip；R5E-04 补 cancelled
+  if (s === 'skip' || s === 'skipped' || s === 'nosource') return 'skip';
   return 'other';
 }
 
@@ -202,7 +205,7 @@ function miniBars(bars, maxN) {
   ).join('') + `</div>`;
 }
 
-let _TASK_SIG = '', _TASK_PAGE = 50;   // F5-2：内容签名缓存 + 客户端分页
+let _TASK_SIG = '';   // F5-2：内容签名缓存
 /* R4-E P1-7：签名原来用 message.length，等长改写（如「转存中…」→「转存完成」同长度）
    永远不触发重绘；改为内容摘要（djb2 + 长度），与后端 runtime.py 的 md5 摘要意图一致。 */
 function _sigHash(s) {
@@ -221,12 +224,17 @@ function renderTasks() {
   if (!list.length) { _TASK_SIG = ''; stateView('#joblist', {empty: TASKFILTER === 'all' ? '暂无任务' : '没有匹配的任务'}); return; }
   // P2-19：签名需包含 detail/review/ts，否则 jobStartPoll 只更新 detail（行内指标/条形/
   // 命名待修复/待复核标记）时上面 sig 相同会早退，行内信息永不刷新。
+  // R5E-02：行内进度条读的是 window.__RUNTIME.progress，签名必须带上它，否则
+  // 进度变化但 job 行内容不变时 sig 相同 → 早退不重绘。
+  const _rtSig = (typeof window !== 'undefined' && window.__RUNTIME && window.__RUNTIME.progress) || {};
   const sig = TASKFILTER + '#' + TASKS.length + '#' + TASK_CURSOR + '#' + (TASK_HAS_MORE ? 1 : 0) + '#' + TASKS.map(j => {
     const _d = taskVisual(j).det || {};
+    const _pr = (j.kind === 'pan_run') ? (_rtSig[j.sid] || _rtSig[String(j.sid)] || null) : null;
     const _fp = (j.review ? 'r' : '') + '|' + (j.ts || '') + '|'
       + (Array.isArray(_d.rename_failed) ? _d.rename_failed.length : (_d.rename_failed ? 1 : 0)) + '|'
       + (Array.isArray(_d.channels) ? _d.channels.length : 0) + '|'
-      + ((Number(_d.moved) || 0) + '/' + (Number(_d.total) || 0));
+      + ((Number(_d.moved) || 0) + '/' + (Number(_d.total) || 0)) + '|'
+      + (_pr ? ((Number(_pr.moved) || 0) + '/' + (Number(_pr.total) || 0) + ':' + (_pr.phase || '')) : '');
     return j.id + ':' + j.status + ':' + _sigHash(j.message) + ':' + _fp;
   }).join('|');
   if (sig === _TASK_SIG) return;   // F5-2：内容无变化则跳过重绘
@@ -283,7 +291,6 @@ async function taskMore() {
   if (TASK_MORE_BUSY || !TASK_HAS_MORE) return;   // M10：请求下一批（服务端 before_id 游标）
   // Phase5：代次守卫——loadTasks 整体替换 TASKS 期间，旧分页结果不得追回到新列表。
   const _gen = (window._taskListGen = (window._taskListGen || 0) + 1);
-  const _sigAtStart = _TASK_SIG;
   TASK_MORE_BUSY = true;
   try {
     let url = '/api/tasks?limit=' + TASK_PAGE_SIZE;
@@ -315,7 +322,7 @@ function jobDuration(j) {
 }
 function goReview() {
   goPage('tasks');
-  TASKFILTER = 'review'; _TASK_PAGE = 50;
+  TASKFILTER = 'review';
   $$('#taskfilters .chip').forEach(x => x.classList.toggle('on', x.dataset.s === 'review'));
   loadTasks(true);
 }
@@ -323,13 +330,12 @@ function goReview() {
 async function gotoTask(id) {
   id = Number(id) || 0;
   if (!id) { goPage('tasks'); return; }
-  TASKFILTER = 'all'; _TASK_PAGE = 50;
+  TASKFILTER = 'all';
   $$('#taskfilters .chip').forEach(x => x.classList.toggle('on', x.dataset.s === 'all'));
   goPage('tasks');
   await loadTasks(true);
   const idx = TASKS.findIndex(j => Number(j.id) === id);
   if (idx < 0) { toast('任务 #' + id + ' 暂不在任务列表', 'warn'); return; }
-  _TASK_PAGE = Math.max(_TASK_PAGE, idx + 5);
   renderTasks();
   requestAnimationFrame(() => {
     const el = document.querySelector('.jobrow[data-job-id="' + id + '"]');
@@ -376,7 +382,7 @@ async function loadTasks(silent) {
 }
 
 function setTaskFilter(f, el) {
-  TASKFILTER = f; _TASK_PAGE = 50;   // F5-2：切换筛选重置分页
+  TASKFILTER = f;
   $$('#taskfilters .chip').forEach(x => x.classList.toggle('on', x === el));
   renderTasks();
 }
@@ -528,17 +534,21 @@ function _jobDrawerMine(id) {
   if (!mask.classList.contains('open')) return null;
   return mask;
 }
+function _jobStopPollIfMine(t) { if (_JOB_TIMER === t) jobStopPoll(); }
 function jobStartPoll(id) {
   jobStopPoll();
   let _inflight = false;
-  _JOB_TIMER = setInterval(async () => {
+  // R5E-01：tick 闭包只停「自己这一代」的定时器。旧实现一律调全局 jobStopPoll()，
+  // 任务 A 的迟到响应会把任务 B 刚建的 _JOB_TIMER 清掉，B 抽屉从此不再刷新。
+  let _myTimer = null;
+  _myTimer = setInterval(async () => {
     if (_inflight) return;
-    if (!_jobDrawerMine(id) || _JOB_DETAIL_ID !== id) { jobStopPoll(); return; }
+    if (!_jobDrawerMine(id) || _JOB_DETAIL_ID !== id) { _jobStopPollIfMine(_myTimer); return; }
     _inflight = true;
     try {
       const r = await api('/api/jobs/' + id, {timeout: 12000});
       const mask = _jobDrawerMine(id);
-      if (!mask || _JOB_DETAIL_ID !== id) { jobStopPoll(); return; }   // await 期间抽屉已关/已换
+      if (!mask || _JOB_DETAIL_ID !== id) { _jobStopPollIfMine(_myTimer); return; }   // await 期间抽屉已关/已换
       if (!r || !r.ok) return;
       let t = TASKS.find(x => Number(x.id) === id);
       if (!t) { t = { id: id, kind: r.kind, status: r.status, message: r.message, target: r.target, ts: r.ts, detail: r.result, sid: 0 }; TASKS.unshift(t); }
@@ -549,7 +559,7 @@ function jobStartPoll(id) {
       const fas = mask.querySelectorAll('.form-actions');
       if (fas.length) fas[fas.length - 1].innerHTML = parts.footer;
       renderTaskStats(taskSummary(TASKS)); renderTasks();
-      if (!parts.active) jobStopPoll();
+      if (!parts.active) _jobStopPollIfMine(_myTimer);
     } catch (e) {}
     finally { _inflight = false; }
   }, 2500);
@@ -561,6 +571,9 @@ function jobStartPoll(id) {
   if (_orig.__jobPollHooked) return;
   const _wrapped = function (immediate) {
     try { jobStopPoll(); } catch (e) {}
+    // R5E-03：关闭抽屉时清掉归属，避免停止类回调只凭 _JOB_DETAIL_ID 把任务详情节
+    // 写进之后打开的无关抽屉（订阅详情/预览等）。
+    try { _JOB_DETAIL_ID = null; } catch (e) {}
     return _orig(immediate);
   };
   _wrapped.__jobPollHooked = true;
@@ -594,15 +607,13 @@ async function jobXunleiStop(id) {
     if (r && r.ok === false) { toast('停止失败：' + (r.error || '未知错误'), 'err'); return; }
     toast('已请求停止迅雷任务 #' + id, 'ok');
     if (j) { j.status = 'stopping'; _paintJobRow(j); }
-    if (_JOB_DETAIL_ID === Number(id) && j) {
+    const _mask = j ? _jobDrawerMine(id) : null;
+    if (_mask) {
       const parts = jobDrawerParts(j);
-      const mask = document.querySelector('#drawerMask');
-      if (mask) {
-        const b = mask.querySelector('.drawer-body'); if (b) b.innerHTML = parts.body;
-        const fas = mask.querySelectorAll('.form-actions'); if (fas.length) fas[fas.length - 1].innerHTML = parts.footer;
-      }
+      const b = _mask.querySelector('.drawer-body'); if (b) b.innerHTML = parts.body;
+      const fas = _mask.querySelectorAll('.form-actions'); if (fas.length) fas[fas.length - 1].innerHTML = parts.footer;
     }
-    if (j) jobStartPoll(Number(id));
+    if (j && _mask) jobStartPoll(Number(id));
     renderTasks();
   } catch (e) { toast('停止失败：' + e.message, 'err'); }
 }
@@ -658,15 +669,14 @@ function _markJobStopping(id, finalStatus) {
   if (!j) return;
   j.status = finalStatus || 'stopping';
   _paintJobRow(j);
-  if (_JOB_DETAIL_ID === Number(id)) {
-    const mask = document.querySelector('#drawerMask');
-    if (mask) {
-      const parts = jobDrawerParts(j);
-      const bodyEl = mask.querySelector('.drawer-body');
-      if (bodyEl) bodyEl.innerHTML = parts.body;
-      const fas = mask.querySelectorAll('.form-actions');
-      if (fas.length) fas[fas.length - 1].innerHTML = parts.footer;
-    }
+  // R5E-03：必须确认当前抽屉仍属于本任务，不能只凭 _JOB_DETAIL_ID。
+  const mask = _jobDrawerMine(id);
+  if (mask) {
+    const parts = jobDrawerParts(j);
+    const bodyEl = mask.querySelector('.drawer-body');
+    if (bodyEl) bodyEl.innerHTML = parts.body;
+    const fas = mask.querySelectorAll('.form-actions');
+    if (fas.length) fas[fas.length - 1].innerHTML = parts.footer;
   }
 }
 async function jobStop(id) {
@@ -698,15 +708,13 @@ async function jobPanTransferStop(id) {
     const stopped = !!(r && Array.isArray(r.stopped) && r.stopped.map(Number).includes(Number(id)));
     toast(stopped ? '已请求停止，将在检查点退出' : '该任务可能已结束或未在运行', stopped ? 'ok' : 'warn');
     if (j) { j.status = 'stopping'; _paintJobRow(j); }
-    if (_JOB_DETAIL_ID === Number(id) && j) {
+    const _mask = j ? _jobDrawerMine(id) : null;
+    if (_mask) {
       const parts = jobDrawerParts(j);
-      const mask = document.querySelector('#drawerMask');
-      if (mask) {
-        const b = mask.querySelector('.drawer-body'); if (b) b.innerHTML = parts.body;
-        const fas = mask.querySelectorAll('.form-actions'); if (fas.length) fas[fas.length - 1].innerHTML = parts.footer;
-      }
+      const b = _mask.querySelector('.drawer-body'); if (b) b.innerHTML = parts.body;
+      const fas = _mask.querySelectorAll('.form-actions'); if (fas.length) fas[fas.length - 1].innerHTML = parts.footer;
     }
-    if (j) jobStartPoll(Number(id));
+    if (j && _mask) jobStartPoll(Number(id));
     renderTasks();
   } catch (e) { toast('停止失败：' + e.message, 'err'); }
 }

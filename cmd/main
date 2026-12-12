@@ -15,7 +15,9 @@ if [ -f "${PKGVAR}/.env" ]; then
 fi
 # R4-D P1-13：PORT 解析与 deploy_subhub.sh 对齐——容忍前导空白/export、行尾注释与引号，
 # 并校验落在合法端口区间；否则 _port_ready 会去连一个错误端口，把正常服务判成启动失败。
-PORT="$(grep -E '^[[:space:]]*(export[[:space:]]+)?PORT[[:space:]]*=' "${PKGVAR}/.env" 2>/dev/null | tail -1 | sed -E 's/^[^=]*=//; s/#.*$//' | tr -d '[:space:]\"')"
+# R5-D-06：单引号也必须剥掉（fnOS/用户手写常见 PORT='8790'）；否则回退 8788，
+# 而应用按 core/config._load 的口径监听 8790，_port_ready 连错端口把正常服务判成启动失败。
+PORT="$(grep -E '^[[:space:]]*(export[[:space:]]+)?PORT[[:space:]]*=' "${PKGVAR}/.env" 2>/dev/null | tail -1 | sed -E 's/^[^=]*=//; s/#.*$//' | tr -d "[:space:]\"'")"
 case "$PORT" in
     ''|*[!0-9]*) PORT=8788 ;;
 esac
@@ -56,7 +58,9 @@ _is_our_proc() {
 status() {
     if [ -f "${PID_FILE}" ]; then
         local pid=$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')
-        if [ -n "$pid" ] && check_process "$pid"; then return 0; else rm -f "${PID_FILE}"; fi
+        # R5-D-20：必须校验 pid 确实是 app.py（与 stop 一致）。只看 kill -0 时，
+        # pid 被无关进程复用会让 start_process 直接 return 0，应用中心误以为已启动。
+        if [ -n "$pid" ] && _is_our_proc "$pid"; then return 0; else rm -f "${PID_FILE}"; fi
     fi
     return 1
 }

@@ -352,6 +352,10 @@ def handle(h, path, method, q, body):
         return _accepted(h, "dl_save123share", url, _w)
 
     if path == "/api/downloads/export" and method == "POST":
+        # F-P2-6：夸克分享 → 清单入口同样受来源白名单约束（此前只有 add 有门禁）。
+        if not _download_source_allowed("quark"):
+            h._json(403, {"ok": False, "error": "当前仅允许 123 云盘来源，夸克分享已禁用"})
+            return True
         url = (body.get("url") or "").strip()
         pwd = (body.get("pwd") or "").strip()
         if not url:
@@ -376,6 +380,11 @@ def handle(h, path, method, q, body):
             h._json(400, {"ok": False, "error": "target 路径非法（不允许 .. 或空字节）"})
             return True
         have_files = isinstance(files, list) and bool(files)
+        # F-P2-6：无 files（走夸克分享 url 拉清单）时同样受来源白名单约束；
+        # 纯 files 清单（已导出的 123 清单）不涉及夸克来源，放行。
+        if not have_files and not _download_source_allowed("quark"):
+            h._json(403, {"ok": False, "error": "当前仅允许 123 云盘来源，夸克分享已禁用"})
+            return True
 
         def _w():
             if have_files:
@@ -412,7 +421,7 @@ def handle(h, path, method, q, body):
 
     if path == "/api/downloads/add" and method == "POST":
         if not _download_source_allowed("quark"):
-            h._json(403, {"ok": False, "error": "当前仅允许 123 云盘和迅雷云盘，夸克下载已禁用"})
+            h._json(403, {"ok": False, "error": "当前仅允许 123 云盘来源，夸克下载已禁用"})
             return True
         url = (body.get("url") or "").strip()
         pwd = (body.get("pwd") or "").strip()

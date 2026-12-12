@@ -8,7 +8,7 @@
 
 | 脚本 | 用途 | 依赖 / 注意 |
 |---|---|---|
-| `migrate.py` | 迁移/整理核心逻辑（82 KB，SubHub 早期主力） | 读 SmartStrm `config.yaml` 取 WebDAV 凭据（不写死）；被 `/api/reap/*` 的 `py:` 通道以 root 调用 |
+| `migrate.py` | 迁移/整理核心逻辑（82 KB，SubHub 早期主力） | 读 SmartStrm `config.yaml` 取 WebDAV 凭据（不写死）；`/api/reap/*` 通过 `MIGRATE_PY` 以 root 子进程调用（`py:` 通道默认被 `SUBHUB_ALLOW_PY` 禁用） |
 | `ingest.py` | 123 分享转存入库管线（PanSou 搜索 → CloudSaver 转存） | **需 `export CS_USER=… CS_PASS=…`**（历史版本把口令写死，入库前已移除，缺凭据直接退出 2） |
 | `strm_selfheal.py` | strm 每日自愈：SmartStrm 00:00 全量同步后比对云端与本地，只补不删 | **root cron `40 0 * * *` 在跑**；从 `/vol1/@appcenter/subhub/access_token.txt` 读 token，不含明文 |
 | `strm_relink.py` | strm 重链 | 手动 |

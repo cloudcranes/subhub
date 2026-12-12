@@ -597,6 +597,19 @@ def _category_field(body, name="category", default="未分类"):
 _EP_TMPL_KEYS = ("show", "year", "season", "episode", "title", "quality", "ext")
 
 
+def _media_type_field(body, name="media_type", default="tv"):
+    """F-P2-4：媒体类型只允许 tv/movie（空值用默认）。
+
+    旧实现创建/更新/导入都直接透传：`media_type=""`/`Movie` 会让
+    `_mark_non_episode_trees` 不再走 tv 分支（电影合集可进拼图），substat 也按 TV 计算。
+    """
+    raw = body.get(name, default)
+    v = str(raw if raw not in (None, "") else default).strip().lower()
+    if v in ("tv", "movie"):
+        return v, None
+    return None, "无效媒体类型：%r（可选：tv、movie）" % (raw,)
+
+
 def _validate_rename_regex(v):
     """空值允许；非法正则返回错误文本，合法返回 ""。"""
     s = (v or "").strip()
@@ -663,6 +676,10 @@ def _h_sub_create(h, path, method, q, body, mg):
     if _e:
         h._json(400, {"ok": False, "error": _e})
         return True
+    mt, _e = _media_type_field(body)
+    if _e:
+        h._json(400, {"ok": False, "error": _e})
+        return True
     interval, _e = _int_field(body, "interval_hours", 3, 1, 8760)
     if _e:
         h._json(400, {"ok": False, "error": _e})
@@ -689,7 +706,7 @@ def _h_sub_create(h, path, method, q, body, mg):
     # allow_duplicate=true 可显式放行（用于多清晰度并行等真实需求）。
     if not _flag(body.get("allow_duplicate")):
         _dups = db.find_pan_sub_dups(name=name, category=cat,
-                                     media_type=(body.get("media_type") or "tv"),
+                                     media_type=mt,
                                      tmdb_id=tmdb_id,
                                      season=(body.get("season") if body.get("season") is not None else 0))
         if _dups:
@@ -708,7 +725,7 @@ def _h_sub_create(h, path, method, q, body, mg):
                           "hint": "确需并行可传 allow_duplicate=true"})
             return True
     sid = db.add_pan_sub(name, keyword, cat,
-                         body.get("media_type", "tv"), interval,
+                         mt, interval,
                          (body.get("rename_regex") or None), (body.get("rename_repl") or None),
                          (body.get("ep_template") or None), (cron or None),
                          quality, max_ep, season, archived, tmdb_id, filter_expr)
@@ -749,6 +766,12 @@ def _h_sub_update(h, path, method, q, body, mg):
             h._json(400, {"ok": False, "error": _e})
             return True
         fields["category"] = _cat
+    if "media_type" in fields:
+        _mt, _e = _media_type_field(fields)
+        if _e:
+            h._json(400, {"ok": False, "error": _e})
+            return True
+        fields["media_type"] = _mt
     if "quality" in fields:
         fields["quality"] = fields["quality"] if fields["quality"] in ("2160p", "1080p", "auto") else "2160p"
     if "cron" in fields and not fields["cron"]:
@@ -885,9 +908,41 @@ def _h_import(h, path, method, q, body, mg):
                     errors.append({"name": nm, "msg": "缺少 name/keyword"})
                     continue
                 try:
-                    category = it.get("category", "未分类") or "未分类"
-                    season = int(it.get("season", 0) or 0)
-                    tmdb_id = int(it.get("tmdb_id", 0) or 0)
+                    # F-P2-4：导入逐条复用创建接口的校验（分类/媒体类型/数值范围/模板），
+                    # 非法条目记入 errors 并跳过——旧实现原样入库会生成 EMBY/<非法分类>
+                    # 目标目录，archived=2 等值也会让调度语义失真。
+                    category, _ce = _category_field(it)
+                    if _ce:
+                        errors.append({"name": nm, "msg": _ce})
+                        continue
+                    media_type, _me = _media_type_field(it)
+                    if _me:
+                        errors.append({"name": nm, "msg": _me})
+                        continue
+                    season, _se = _int_field(it, "season", 0, 0, 10000)
+                    if _se:
+                        errors.append({"name": nm, "msg": _se})
+                        continue
+                    tmdb_id, _te = _int_field(it, "tmdb_id", 0, 0, 2147483647)
+                    if _te:
+                        errors.append({"name": nm, "msg": _te})
+                        continue
+                    max_ep_v, _mpe = _int_field(it, "max_episodes_per_run", 0, 0, 100000)
+                    if _mpe:
+                        errors.append({"name": nm, "msg": _mpe})
+                        continue
+                    archived_v, _ar = _int_field(it, "archived", 0, 0, 1)
+                    if _ar:
+                        errors.append({"name": nm, "msg": _ar})
+                        continue
+                    _rerr = _validate_rename_regex(it.get("rename_regex"))
+                    if _rerr:
+                        errors.append({"name": nm, "msg": _rerr})
+                        continue
+                    _eerr = _validate_ep_template(it.get("ep_template"))
+                    if _eerr:
+                        errors.append({"name": nm, "msg": _eerr})
+                        continue
                     # 与单条创建同口径夹取：0/负值会让 is_due 恒真（每 tick 都跑），
                     # 超大值等于永不重跑，都会让调度语义失真。
                     try:
@@ -923,12 +978,12 @@ def _h_import(h, path, method, q, body, mg):
                     except Exception:
                         _enabled = 1
                     _c.execute(_SQL, (
-                        nm, kw, category, it.get("media_type", "tv"),
+                        nm, kw, category, media_type,
                         interval_h, db.now(),
                         (it.get("rename_regex") or None), (it.get("rename_repl") or None),
                         (it.get("ep_template") or None), (cron or None),
-                        quality, int(it.get("max_episodes_per_run", 0) or 0),
-                        season, int(it.get("archived", 0) or 0), tmdb_id,
+                        quality, max_ep_v,
+                        season, archived_v, tmdb_id,
                         _fe, _enabled))
                     existing.add(key)
                     created += 1

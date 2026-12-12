@@ -314,6 +314,18 @@ def test_import(env):
     assert h.obj["ok"] is True and h.obj["created"] == 1
 
 
+def test_import_rejects_invalid_fields(env):
+    """F-P2-4：导入逐条复用创建校验（分类/媒体类型/数值范围）。"""
+    ret, h = _call(env, "/api/pan/subscriptions/import", "POST", body={"items": [
+        {"name": "bad-cat", "keyword": "k1", "category": "不存在的分类"},
+        {"name": "bad-mt", "keyword": "k2", "media_type": "film"},
+        {"name": "bad-arch", "keyword": "k3", "archived": 2},
+    ]})
+    assert ret is True and h.code == 200
+    assert h.obj["ok"] is False and h.obj["created"] == 0
+    assert len(h.obj["errors"]) == 3
+
+
 def test_import_empty_400(env):
     ret, h = _call(env, "/api/pan/subscriptions/import", "POST", body={"items": []})
     assert ret is True and h.code == 400
