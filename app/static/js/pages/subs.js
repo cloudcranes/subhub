@@ -20,6 +20,7 @@ let SUBDENS = 'compact';
 function subStatus(x) {
   if (int(x.enabled) === 0) {
     const c0 = x.completion || {};
+    if (c0.complete && int(c0.future) > 0) return ['已停用', 'idle'];
     if (c0.complete) return int(c0.extra) > 0 ? ['库内多 ' + int(c0.extra) + ' 集', 'warn'] : ['已完成', 'ok'];
     if (int(c0.expected) === 0) return ['未开播', 'idle'];
     return ['已停用', 'idle'];
@@ -31,7 +32,11 @@ function subStatus(x) {
   if (st === 'interrupted') return ['已中断', 'err'];
   const c = x.completion;
   if (c && int(c.expected) > 0) {
-    if (c.complete) return int(c.extra) > 0 ? ['库内多 ' + int(c.extra) + ' 集', 'warn'] : ['已完成', 'ok'];
+    if (c.complete) {
+      if (int(c.extra) > 0) return ['库内多 ' + int(c.extra) + ' 集', 'warn'];
+      if (int(c.future) > 0) return ['待更 ' + int(c.future) + ' 集', 'ok'];
+      return ['已完成', 'ok'];
+    }
     if (st === 'noreuse') return ['无 123 哈希', 'warn'];
     if (st === 'noepisode') return ['未识别集号', 'warn'];
     if (st === 'nosource' || st === 'skip') return ['无源', 'warn'];
@@ -66,9 +71,13 @@ function subStatusInfo(x) {
   else if (st === '状态未知') tip = '暂时拿不到 TMDB / 库内状态，稍后会自动重试' + nr;
   else if (c.pending_air) tip = '第 ' + (int(c.season) || '?') + ' 季尚未开播，首播 ' + c.pending_air + '，开播前不计入缺集';
   else if (int(x.enabled) === 0) {
-    tip = (c.complete && int(c.expected))
-      ? ('已完成 ' + int(c.existing) + '/' + total + ' 集' + (int(c.extra) > 0 ? '，但库内另多 ' + int(c.extra) + ' 集（可能为后续季按同季编号或 TMDB 未收录）' : '') + '，已自动停止补集（记录保留）')
-      : (int(c.expected) === 0 ? '尚未开播 / 暂无应集，已停用' : '已停用：不会自动检查与补全');
+    if (c.complete && int(c.future) > 0) {
+      tip = '已播 ' + int(c.existing) + '/' + (int(c.expected) || int(c.existing)) + ' 集齐全，另有 ' + int(c.future) + ' 集待更新；已停用，不会自动补全';
+    } else {
+      tip = (c.complete && int(c.expected))
+        ? ('已完成 ' + int(c.existing) + '/' + total + ' 集' + (int(c.extra) > 0 ? '，但库内另多 ' + int(c.extra) + ' 集（可能为后续季按同季编号或 TMDB 未收录）' : '') + '，已自动停止补集（记录保留）')
+        : (int(c.expected) === 0 ? '尚未开播 / 暂无应集，已停用' : '已停用：不会自动检查与补全');
+    }
   }
   else if (sc === 'err') {
     tip = '最近一次运行异常（' + (raw || 'error') + '）'
@@ -81,7 +90,11 @@ function subStatusInfo(x) {
     else tip = st;
     tip += nr;
   } else if (sc === 'ok') {
-    tip = int(c.expected) ? '已完成：' + int(c.existing) + '/' + total + ' 集齐全' : '运行正常';
+    if (c.complete && int(c.future) > 0) {
+      tip = '已播 ' + int(c.existing) + '/' + (int(c.expected) || int(c.existing)) + ' 集齐全，另有 ' + int(c.future) + ' 集待更新';
+    } else {
+      tip = int(c.expected) ? '已完成：' + int(c.existing) + '/' + total + ' 集齐全' : '运行正常';
+    }
   } else {
     tip = '待运行' + nr;
   }
@@ -133,7 +146,7 @@ function subFilterMatch(x) {
     const hay = (String(x.name || '') + ' ' + String(x.keyword || '') + ' ' + String((x.tmdb && x.tmdb.id) || x.tmdb_id || '')).toLowerCase();
     if (!hay.includes(q)) return false;
   }
-  if (SUBFILTER === 'done') return !!(x.completion && x.completion.complete);
+  if (SUBFILTER === 'done') return !!(x.completion && x.completion.complete && !int(x.completion.future));
   if (SUBFILTER === 'attention') return ['err', 'warn'].includes(subStatus(x)[1]);
   if (SUBFILTER === 'tv' || SUBFILTER === 'movie') return subType(x) === SUBFILTER;
   return true;
@@ -144,7 +157,7 @@ function updateSubChips() {
   SUBS.forEach(x => {
     if (subType(x) === 'movie') cnt.movie++; else cnt.tv++;
     if (['err', 'warn'].includes(subStatus(x)[1])) cnt.attention++;
-    if (x.completion && x.completion.complete) cnt.done++;
+    if (x.completion && x.completion.complete && !int(x.completion.future)) cnt.done++;
     if (int(x.enabled) === 0 && int(x.archived) !== 1) cnt.disabled++;
   });
   $$('#subchips .chip').forEach(ch => {
