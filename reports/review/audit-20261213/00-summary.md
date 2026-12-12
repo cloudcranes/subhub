@@ -166,6 +166,25 @@ B-P2-2/5/6/12、C-P2-10/11/13/15/16/17/18/19/22/23/25、F-P2-2/3/12、D-P2-3/4/6
 
 回归测试：新增 `app/tests/test_r4_tier3.py`（17 项：迟到 timeout/stopped 不覆盖七种终态、timeout 仍可覆盖 running、done 不覆盖 timeout、空 jid 不写库、transfer 源码无裸写断言、`prune_history` 保留 review=1、`backup`/`integrity_check` 在主线程持 `_lock` 时仍能完成、`recover_stale_manifests` 两项、飞书脱敏、队列满 `send` 失败、`_ensure_worker` start 失败复位、worker 记业务失败、`snapshot` 暴露 reap 可用性、`available()` 不回路径、app.py 启动自检源码断言）；同步更新 `app/tests/test_notify_push.py`（`_enqueue` 桩返回 True 以匹配新的 bool 契约）。
 
-### 9.4 后续梯队（待办）
+### 9.4 第四梯队（安全收敛，已修，commit `bf661c2`，全量 1298 passed / node OK / build CHECK OK）
 
-第四梯队（安全收敛，§6 第 13 条；**补 `MIGRATE_PY` / 把 migrate.py 纳入产物必须排在守卫修完之后**）、第五梯队（前端与其余 P1/P2，§6 第 14-15 条）。
+| 项 | 位置 | 修复 |
+|---|---|---|
+| B4-P0-1 | `app/app.py` `_unix_requires_token()` / `_req_authed()` / `_mgmt_allowed()` / `handler_mgmt_denied()` / `_dispatch()` | 新增 `SUBHUB_UNIX_REQUIRE_TOKEN`（默认 `1`）：unix 连接（`handler.server.is_unix`）不再走「本机恒放行」，写闸 / mgmt 闸 / `_need` 写闸 / `/api/*` 读闸 / 首页闸全部传 `unix=` 并要求出示令牌；网关用户经既有登录页（`POST __auth`）输入一次令牌后由 Cookie `subhub_token`（Path=`SUBHUB_PREFIX`）续期。设 `0` 恢复旧行为。**未改** `_serve_unix` 的 `os.chmod(sock, 0o660)`（0600 有切断 fnOS 网关连接的风险，鉴权层修复才是真正缓解） |
+| B4-P0-2 | `app/api/reap.py` `_cd2_payload_allowed()` / `_root_check()` / `handle()`；`tools/migrate.py` `cmd_cd2` | API 侧：`cd2:` payload 必须是 JSON 对象且 `op` 属于只读白名单 `mounts\|cloudapis\|tasks\|detail\|space\|list\|url`；命中 `out/dst/target/to/dest/outdir/out_dir` 或 `path/id/task_id/name/paths` 含 NUL / `..` 段一律拒。新增 `_root_check()` 返回 `(ok, 真实原因)`，preview/apply 不再固定回 `py channel disabled`。migrate 侧纵深防御：`_CD2_DISABLED_OPS`（`exportcfg`/`lsconfig`/`dbexport`）直接 `DISABLED_OP` + `return 2`（三个未声明的凭据导出 op 分支已从源码删除）；`_CD2_WRITE_OPS`（`share/copy/rename/delete/move`）无 `--apply` 则 `NEED_APPLY` + `return 2` |
+| B4-P0-3 | `tools/migrate.py` `_safe_copy_file()` / `cmd_spool_copy` | 复制改为 `os.open(..., O_WRONLY\|O_CREAT\|O_TRUNC\|O_NOFOLLOW)`，源或目标是 symlink 一律 `raise OSError`（不再跟随链接写进 `/etc/passwd`、`~/.ssh/authorized_keys`）；目录权限 `0o777`→`0o755`、文件 `0o666`→`0o644`；`shutil.copy2` 调用已全部移除 |
+| B4-P0-4 | `app/api/settings.py` `_is_loopback_tcp()` / `_LOCAL_ONLY_KEYS` / `_ENV_CHECKS` | `STRM_ROOT`/`MIGRATE_PY`/`PORT`/`SUBHUB_BIND` 仅本机回环 TCP 可改（`ipaddress.is_loopback`，**不采信 X-Forwarded-For**；unix 网关连接不算本机），值未变化时放行以免设置页整表回写被整体拒；`STRM_ROOT`/`MIGRATE_PY` 同时进 `_ENV_CHECKS` 的 `_chk_abs_path_opt`（`_ENV_ABS_PATHS` 只挡形态，挡不住「合法绝对路径指向敏感位置」，所以主防线是本地限定） |
+| B4-P1-1 | `app/api/settings.py` `GET /api/settings/access_token` | 新增 `SUBHUB_TOKEN_DISCLOSURE=masked` 模式：回包 `token=""` + `masked_only=true`（默认保持明文以免破坏设置页显示/复制/重置流程） |
+| B4-P1-2 | `app/api/settings.py` POST 写入循环 | `sv.strip() == "***"` 直接 `continue`，GET 掩码值整表回写不再把凭据覆盖成字面量 `***` |
+| B4-P1-6 | `build_clean.py` `EXCLUDE_FILE_PATTERNS` / `FORBIDDEN_IN_ARTIFACT` / `KEEP_FILES` | 排除清单补 `*.login.json`、`.env.*`、`*.crt`、`*.cer`；`FORBIDDEN_IN_ARTIFACT` 补 `*.crt`/`*.cer`；新增 `KEEP_FILES = {".env.example"}` 并在 `exclusion_reason()` 顶部放行（否则 `.env.*` 会误伤必需种子） |
+| B4-P2-1 / P2-2 | `app/app.py` `_token_eq()` | 所有令牌比较改 `hmac.compare_digest`（`_req_authed`/`_mgmt_allowed`/写闸/`__auth`/首页 `?token=`）；unix 语义随 `unix=` 参数一并收敛（`_is_local_addr` 与 `_is_local_effective` 不一致的问题在 unix 维度已消除） |
+| B4-P2-6 / P2-7 / P2-8 | `app/api/downloads.py`、`app/api/reap.py`、`app/api/settings.py` | 500 类未预期异常全部改 `core.errtext.safe_err`（剥绝对路径、截断），源码内已无裸 `"error": str(e)` |
+| B4-P2-9 | `tools/migrate.py` `cmd_pathfix` | `os.walk` 内对目录与文件先 `os.path.islink` 判定，symlink 一律跳过（不再 `os.chmod` 跟随链接改到外部文件），输出 JSON 新增 `skipped_symlinks` |
+
+回归测试：新增 `app/tests/test_r4_tier4.py`（75 项：reap `cd2:` 只读白名单/写 op/未声明 op/写参数键/穿越与 NUL/坏 payload、`_root_check` 真实原因与 `_root_allowed` bool 语义、`handle` 不再回 `py channel disabled`；migrate `cmd_cd2` DISABLED_OP/NEED_APPLY/源码无 `tarfile.open(dst` 与 `clouddrive_data.sqlite`；`_safe_copy_file` 0644 与拒绝 symlink 源/目标（外部文件内容与权限不变）、`cmd_spool_copy` 目录 0755 文件 0644 且不跟随 dst 内 symlink、AST 级无 world-writable 权限位；`cmd_pathfix` 跳过 symlink；settings 四键 LAN/unix 拒改、回环放行、值未变化放行、非绝对路径仍被拒、`***` 跳过（`updated` 不含该键且 envfile 不含 `***`）、masked 模式与默认明文、无裸 `str(e)`；`_unix_requires_token` 默认 True / `=0` False、`_token_eq` 三态、`_req_authed`/`_mgmt_allowed` 在 `unix=True` 下必须有令牌、app.py 含 `import hmac` 与 `_unix = bool(_is_unix_conn(self)) and _unix_requires_token()`；`exclusion_reason` 命中 `x.login.json`/`.env.bak`/`.env.local`/`a.crt`/`a.cer` 且放行 `.env.example`；downloads/reap 用 `safe_err`）。同步更新既有断言到新语义：`app/tests/test_fix_phase1.py::test_reap_root_allowed_py_gate` 与 `app/tests/test_security_v2231.py::test_reap_root_whitelist`（`cd2:abc` 由 `True` 改为 `False`，并补 `cd2:{"op":"mounts"}` True / `delete` False / `exportcfg` False）。
+
+**部署影响**：下次上线后，fnOS 网关用户首次访问需在登录页输入一次令牌（取自 live `access_token.txt`）；`SUBHUB_UNIX_REQUIRE_TOKEN=0` 可临时回退。`MIGRATE_PY` 仍未配置（`/api/reap/*` 继续返回不可用 + 前端告警条），**守卫已修完，现在补 `MIGRATE_PY` 不再放大 P0-2/P0-3**。
+
+### 9.5 后续梯队（待办）
+
+第五梯队（前端与其余 P1/P2，§6 第 14-15 条）：`tasks.js` `jobStartPoll` 跨抽屉串写/关闭抽屉不停轮询/无 in-flight 守卫、`organize.js` 与 `loadOrganize` 共用 `ORG.timer` 互相误杀、`reap.js` 扫描/预演结果不可达（从不调用 `/api/reap/result`）、`reap.js` 执行输出只显示尾部 300 字符、`subs.js:390` 选择态对齐丢弃归档 id、`/api/tasks` 未过 `_slim_job`、`tasks.js:216-224` 签名用 `message.length` 与后端 md5 摘要意图相反；以及各维度剩余 P2（多数为已知取舍，需逐条判断何时收口）。
