@@ -229,3 +229,30 @@ B-P2-2/5/6/12、C-P2-10/11/13/15/16/17/18/19/22/23/25、F-P2-2/3/12、D-P2-3/4/6
 - **R4-F P1-10**（`strm.trigger_and_wait` 的 `before` 采样晚于自动 webhook → 恒判失败并白等 300s）：需与 a_task 触发时序一起设计（区分「自动 webhook 已生成」与「本次未生成」）；当前保留 `STRM_WAIT_TIMEOUT` 可调 + `partial/retry` 标记。
 - **R4-D P1-10**（产物不含 `migrate.py`）：已复核改判——live 未配置 `MIGRATE_PY`，reap 通道整体不可用（T3 已加启动自检 + `/api/runtime` + 前端告警条）；把 migrate.py 纳入产物会同时引入 root 代码执行面，维持「显式配置才启用」。
 - **其余 P2（108 条）**：多为已知取舍 / 架构级 / 需更大改造，判定不改（见 §8 与各维度报告）。
+
+### 9.9 上线记录（2026-12-12，live 已部署 2.33.1）
+
+- 方式：root 执行 `bash deploy_subhub.sh --manual`（R4-Tier2 加固后的路径）。
+  - 备份：python `sqlite3.backup` + `PRAGMA integrity_check=ok`（旧路径在本机无 sqlite3 时退化成热拷贝）；`.env`/`access_token.txt`/`*token*.json`/`*cookie*.json`/`*.login.json`/`data/` 一并纳入；备份目录 `/vol1/@appdata/subhub-backup/deploy-20261212-{093647,094002}`（`_prune_backups` 保留最近 3 份）。
+  - 在途任务排空（python 读库，本轮 0 个在跑）、停服后确认端口释放、rsync 铺代码、属主/权限归一、起服、健康门通过；任一环节失败自动回滚 `app.old` 并复核健康。
+- 两次部署：
+  - `09:36` **2.33.0**（R4 六梯队全量）—— 健康 `{"ok":true,"db":"ok","version":"2.33.0"}`。
+  - 验证时发现 unix 网关 `/api/health` 被 R4-P0-1 收紧后返回 401（应用中心/网关经 `app.sock` 探活会误判服务异常）→ 新增 `_PUBLIC_API_PATHS = {"/api/health"}` 免鉴权豁免（仅 GET，只回 ok/db/uptime/version）→ `09:40` **2.33.1** 重新上线，commit `6e27bee`。
+- 部署后实测（root 只读）：
+
+| 检查 | 结果 |
+|---|---|
+| `/api/health`（TCP 回环） | `{"ok":true,"db":"ok","uptime":…,"version":"2.33.1"}` |
+| `/api/health`（unix 无令牌） | **200**（探针豁免生效） |
+| unix `/api/settings` 无令牌 | **403**（B4-P0-1 生效；2.32.3 时为 200） |
+| unix `/api/settings` 带令牌 | 200；`POST __auth` 303（登录页可用） |
+| unix `/` | 200 登录页「SubHub · 访问校验」；`/static/*` 200 免鉴权 |
+| LAN `192.168.1.170` 无令牌 `/api/settings` | **403**（P0-2 仍生效） |
+| 回环无令牌 `/api/settings` | 200 |
+| `index.html` `var V` | `2.33.1`；`app.py` md5 与源码一致 |
+| 数据 | `pan_sub=268`、`job=2021`、`review=0`（无丢失） |
+| `/api/runtime` `reap` | `{"available": false, "reason": "MIGRATE_PY 未配置…"}`（T3 可观测性生效，前端会显示告警条） |
+| 日志 | 近 30 行无 traceback/exception |
+
+- 回滚预案：代码 `rsync -a --delete /vol1/@appdata/subhub-backup/deploy-20261212-094002/app.old/ /vol1/@appcenter/subhub/`；数据 `cp -a /vol1/@appdata/subhub-backup/deploy-20261212-094002/subhub.db* /vol1/@appdata/subhub/`（先停服）。
+- 部署影响：fnOS 网关用户首次访问需在登录页输入一次令牌（取自 `access_token.txt`），Cookie `subhub_token` 后续免输；如需恢复旧行为可设 `SUBHUB_UNIX_REQUIRE_TOKEN=0`。
