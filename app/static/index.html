@@ -10,7 +10,7 @@
   var p = location.pathname.indexOf('/app/')===0 ? location.pathname.replace(/\/$/,'') : '';
   window.__P = p;
   try { var _tm = localStorage.getItem('subhub.theme'); var _lt = _tm === 'light' || (_tm === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches); if (_lt) { document.documentElement.classList.add('light'); } } catch (e) {}
-  var V='2.34.2'; window.V=V;
+  var V='2.34.3'; window.V=V;
   /* 令牌层必须先于 app.css：app.css 不再声明任何自定义属性，所有 token 与材质开关都来自 tokens.css */
   var tk=document.createElement('link'); tk.rel='stylesheet'; tk.href=p+'/static/css/tokens.css?v='+V; document.head.appendChild(tk);
   var l=document.createElement('link'); l.rel='stylesheet'; l.href=p+'/static/css/app.css?v='+V; document.head.appendChild(l);
@@ -52,13 +52,13 @@
   <div class="content">
     <header class="topbar">
       <div class="tb-left">
-        <div class="tb-title"><button class="menu-toggle" id="menuToggle" aria-label="打开菜单">☰</button><h1 id="pagetitle">仪表盘</h1></div>
+        <div class="tb-title"><button class="menu-toggle" id="menuToggle" aria-label="打开菜单">☰</button><h1 id="pagetitle" tabindex="-1">仪表盘</h1></div>
         <span class="tb-sub" id="pagesub">订阅与任务总览</span>
       </div>
       <div class="tb-right">
         <button class="ghost tb-search" onclick="goPage('search')" aria-label="打开资源搜索">搜索资源</button>
         <button class="ghost" id="cmdkBtn" onclick="openCmdk()" title="命令面板 (Ctrl/⌘+K)" aria-label="命令面板">⌘K</button>
-        <button class="ghost bellbtn rel" id="notifBell" onclick="toggleNotif()" aria-label="通知中心" title="通知中心"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 19a2 2 0 0 0 4 0"/></svg><span class="notifdot hidden" id="notifDot"></span></button>
+        <button class="ghost bellbtn rel" id="notifBell" onclick="toggleNotif()" aria-label="通知中心" aria-haspopup="dialog" aria-expanded="false" aria-controls="notifPanel" title="通知中心"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 19a2 2 0 0 0 4 0"/></svg><span class="notifdot hidden" id="notifDot"></span></button>
         <button class="ghost themebtn" id="themeBtn" onclick="toggleTheme()" aria-label="切换深色/浅色" title="切换深色/浅色">🌙</button>
         <span class="pill" id="svcPill"><span class="dot" id="svcDot"></span><span id="svcTxt">服务在线</span></span>
         <button class="pill hidden" id="runPill" onclick="goPage('tasks')" title="查看任务"><span class="dot"></span><span id="runTxt">运行中 0</span></button>
@@ -94,15 +94,15 @@
         <div class="toolbar sub-toolbar">
           <div class="tb-row tb-filters">
             <div class="chips" id="subchips">
-              <button type="button" class="chip on" data-f="all" onclick="setSubFilter('all',this)">全部</button>
-              <button type="button" class="chip" data-f="tv" onclick="setSubFilter('tv',this)">剧集</button>
-              <button type="button" class="chip" data-f="movie" onclick="setSubFilter('movie',this)">电影</button>
-              <button type="button" class="chip" data-f="attention" onclick="setSubFilter('attention',this)">需处理</button>
-              <button type="button" class="chip" data-f="done" onclick="setSubFilter('done',this)">已完成</button>
-              <button type="button" class="chip" data-f="archived" onclick="setSubFilter('archived',this)">已归档</button>
-              <button type="button" class="chip" data-f="disabled" onclick="setSubFilter('disabled',this)">已停用</button>
+              <button type="button" class="chip on" data-f="all" aria-pressed="true" onclick="setSubFilter('all',this)">全部</button>
+              <button type="button" class="chip" data-f="tv" aria-pressed="false" onclick="setSubFilter('tv',this)">剧集</button>
+              <button type="button" class="chip" data-f="movie" aria-pressed="false" onclick="setSubFilter('movie',this)">电影</button>
+              <button type="button" class="chip" data-f="attention" aria-pressed="false" onclick="setSubFilter('attention',this)">需处理</button>
+              <button type="button" class="chip" data-f="done" aria-pressed="false" onclick="setSubFilter('done',this)">已完成</button>
+              <button type="button" class="chip" data-f="archived" aria-pressed="false" onclick="setSubFilter('archived',this)">已归档</button>
+              <button type="button" class="chip" data-f="disabled" aria-pressed="false" onclick="setSubFilter('disabled',this)">已停用</button>
             </div>
-            <div class="view-switch"><button class="ghost vwbtn on" id="svwCard" onclick="setSubView('card')">卡片</button><button class="ghost vwbtn" id="svwList" onclick="setSubView('table')">列表</button></div>
+            <div class="view-switch"><button class="ghost vwbtn on" id="svwCard" aria-pressed="true" onclick="setSubView('card')">卡片</button><button class="ghost vwbtn" id="svwList" aria-pressed="false" onclick="setSubView('table')">列表</button></div>
           </div>
           <div class="tb-row tb-subsearch">
             <input id="subq" class="grow-sm sub-q" placeholder="搜索订阅名称 / 关键词 / TMDB" aria-label="搜索订阅" oninput="onSubSearch(this.value)">
@@ -122,7 +122,7 @@
               <details class="more-wrap">
                 <summary class="ghost">更多 ▾</summary>
                 <div class="more-menu">
-                  <button class="ghost" onclick="toggleCatGroup(this)">分组折叠</button>
+                  <button class="ghost" id="subCatGroupBtn" aria-pressed="false" onclick="toggleCatGroup(this)">分组折叠</button>
                   <button class="ghost" onclick="exportSubs()">导出</button>
                   <button class="ghost" onclick="importSubs(this)">导入</button>
                   <input type="file" id="subImportFile" accept="application/json,.json" hidden onchange="importSubsFile(this)">
@@ -177,16 +177,16 @@
       <div class="card-head"><h2>发现榜单</h2><span class="small">TMDB 实时榜单 · 一键订阅</span></div>
       <div class="toolbar toolbar-wrap-lg">
         <div class="chips flex-none" id="discTypes">
-          <button type="button" class="chip on" data-m="all" onclick="setDiscoverMedia('all',this)">全部</button>
-          <button type="button" class="chip" data-m="movie" onclick="setDiscoverMedia('movie',this)">电影</button>
-          <button type="button" class="chip" data-m="tv" onclick="setDiscoverMedia('tv',this)">剧集</button>
+          <button type="button" class="chip on" data-m="all" aria-pressed="true" onclick="setDiscoverMedia('all',this)">全部</button>
+          <button type="button" class="chip" data-m="movie" aria-pressed="false" onclick="setDiscoverMedia('movie',this)">电影</button>
+          <button type="button" class="chip" data-m="tv" aria-pressed="false" onclick="setDiscoverMedia('tv',this)">剧集</button>
         </div>
         <div class="chips flex-auto" id="discTabs">
-          <button type="button" class="chip on" data-k="trending" onclick="setDiscoverKind('trending',this)">本周热门</button>
-          <button type="button" class="chip" data-k="on_the_air" onclick="setDiscoverKind('on_the_air',this)">正在播出</button>
-          <button type="button" class="chip" data-k="popular" onclick="setDiscoverKind('popular',this)">最多人看</button>
+          <button type="button" class="chip on" data-k="trending" aria-pressed="true" onclick="setDiscoverKind('trending',this)">本周热门</button>
+          <button type="button" class="chip" data-k="on_the_air" aria-pressed="false" onclick="setDiscoverKind('on_the_air',this)">正在播出</button>
+          <button type="button" class="chip" data-k="popular" aria-pressed="false" onclick="setDiscoverKind('popular',this)">最多人看</button>
         </div>
-        <button class="ghost" onclick="loadDiscover(true)" aria-label="刷新榜单">刷新</button>
+        <button class="ghost" onclick="loadDiscover()" aria-label="刷新榜单">刷新</button>
       </div>
       <div id="discoverGrid" class="srgrid"></div>
       <div id="discoverMore" class="load-more hidden"><button class="ghost" onclick="loadDiscover(true)">加载更多</button></div>
@@ -197,8 +197,8 @@
         <div class="section-head"><div><p id="mediaSub" class="small">飞牛影视媒体库 · 只读展示，数据来自本机飞牛影视</p></div></div>
         <div class="toolbar media-toolbar">
           <div class="chips" id="mediaModes">
-            <button type="button" class="chip on" data-mode="feiniu" onclick="setMediaMode('feiniu',this)">飞牛影视</button>
-            <button type="button" class="chip" data-mode="cloud" onclick="setMediaMode('cloud',this)">123 云盘文件</button>
+            <button type="button" class="chip on" data-mode="feiniu" aria-pressed="true" onclick="setMediaMode('feiniu',this)">飞牛影视</button>
+            <button type="button" class="chip" data-mode="cloud" aria-pressed="false" onclick="setMediaMode('cloud',this)">123 云盘文件</button>
           </div>
           <div id="feiniuTools" class="media-tools">
             <input id="fq" placeholder="搜索飞牛影视媒体..." class="grow" aria-label="搜索飞牛影视媒体" onkeydown="if(event.key==='Enter')loadFeiniuItems()">
@@ -253,17 +253,17 @@
       <section id="tasks">
         <div class="section-head"><div><p class="small">任务状态自动刷新；点击任意任务查看完整日志</p></div></div>
         <div class="toolbar"><div class="chips" id="taskfilters">
-          <button type="button" class="chip on" data-s="all" onclick="setTaskFilter('all',this)">全部</button>
-          <button type="button" class="chip" data-s="running" onclick="setTaskFilter('running',this)">运行中</button>
-          <button type="button" class="chip" data-s="queued" onclick="setTaskFilter('queued',this)">排队中</button>
-          <button type="button" class="chip" data-s="fail" onclick="setTaskFilter('fail',this)">失败/异常</button>
-          <button type="button" class="chip" data-s="skip" onclick="setTaskFilter('skip',this)">跳过/无源</button>
-          <button type="button" class="chip" data-s="stopped" onclick="setTaskFilter('stopped',this)">已停止</button>
-          <button type="button" class="chip" data-s="partial" onclick="setTaskFilter('partial',this)">部分完成</button>
-          <button type="button" class="chip" data-s="done" onclick="setTaskFilter('done',this)">已完成</button>
-          <button type="button" class="chip" data-s="review" onclick="setTaskFilter('review',this)">待复核</button>
+          <button type="button" class="chip on" data-s="all" aria-pressed="true" onclick="setTaskFilter('all',this)">全部</button>
+          <button type="button" class="chip" data-s="running" aria-pressed="false" onclick="setTaskFilter('running',this)">运行中</button>
+          <button type="button" class="chip" data-s="queued" aria-pressed="false" onclick="setTaskFilter('queued',this)">排队中</button>
+          <button type="button" class="chip" data-s="fail" aria-pressed="false" onclick="setTaskFilter('fail',this)">失败/异常</button>
+          <button type="button" class="chip" data-s="skip" aria-pressed="false" onclick="setTaskFilter('skip',this)">跳过/无源</button>
+          <button type="button" class="chip" data-s="stopped" aria-pressed="false" onclick="setTaskFilter('stopped',this)">已停止</button>
+          <button type="button" class="chip" data-s="partial" aria-pressed="false" onclick="setTaskFilter('partial',this)">部分完成</button>
+          <button type="button" class="chip" data-s="done" aria-pressed="false" onclick="setTaskFilter('done',this)">已完成</button>
+          <button type="button" class="chip" data-s="review" aria-pressed="false" onclick="setTaskFilter('review',this)">待复核</button>
         </div><div class="toolbar-actions"><details class="more-wrap"><summary class="ghost danger">危险操作 ▾</summary><div class="more-menu"><button class="ghost danger" onclick="stopAllTransfer(this)">停止全部转存</button></div></details></div></div>
-        <div class="card"><div id="joblist"></div></div>
+        <div class="card"><div id="tasknote" class="small" role="status" aria-live="polite" hidden></div><div id="joblist"></div></div>
       </section>
 
       <section id="reap">
@@ -276,8 +276,8 @@
             <label class="field"><span>限量（GB，0 不限）</span><input id="rp_gb" type="number" value="0" min="0"></label>
           </div>
           <div class="notice warn">预演只统计；执行会真删本地文件，删除不可恢复。请先预演确认。</div>
-          <div class="form-actions reap-actions"><button class="ghost" onclick="reapScan()">扫描</button><button class="ghost" onclick="reapPreview()">预演清理</button></div>
-          <div class="danger-zone"><span class="small danger-label">⚠ 危险操作</span><button class="act danger" onclick="reapApply()">执行清理</button><button class="ghost danger" onclick="reapPurge()">清空回收站</button></div>
+          <div class="form-actions reap-actions"><button class="ghost" id="rpScan" onclick="reapScan()">扫描</button><button class="ghost" id="rpPreview" onclick="reapPreview()">预演清理</button></div>
+          <div class="danger-zone"><span class="small danger-label">⚠ 危险操作</span><button class="act danger" id="rpApply" onclick="reapApply()">执行清理</button><button class="ghost danger" id="rpPurge" onclick="reapPurge()">清空回收站</button></div>
           <div id="reapstats" class="reapstats"></div>
           <pre id="reapout" class="mono output-box">点「扫描」查看当前本地热缓存概况。</pre>
         </div>
@@ -296,13 +296,13 @@
   <button data-t="more" onclick="moreMenu()"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>更多</button>
 </nav>
 <div id="undoBar" class="undo-bar hidden"></div>
-<div id="cmdk" class="cmdk hidden" onclick="if(event.target===this)closeCmdk()">
+<div id="cmdk" class="cmdk hidden" role="dialog" aria-modal="true" aria-label="命令面板" onclick="if(event.target===this)closeCmdk()">
   <div class="cmdk-box">
-    <input id="cmdkInput" class="cmdk-input" placeholder="搜索订阅 / 页面，或输入动作…" autocomplete="off" oninput="cmdkFilter(this.value)" onkeydown="cmdkKey(event)">
-    <div id="cmdkList" class="cmdk-list"></div>
+    <input id="cmdkInput" class="cmdk-input" placeholder="搜索订阅 / 页面，或输入动作…" autocomplete="off" role="combobox" aria-label="搜索订阅、页面或动作" aria-expanded="true" aria-controls="cmdkList" aria-autocomplete="list" oninput="cmdkFilter(this.value)" onkeydown="cmdkKey(event)">
+    <div id="cmdkList" class="cmdk-list" role="listbox" aria-label="命令结果"></div>
     <div class="cmdk-foot small">↑↓ 选择 · Enter 打开 · Esc 关闭 · Ctrl/⌘+K 唤出</div>
   </div>
 </div>
-<div id="notifPanel" class="notif-panel hidden" onclick="event.stopPropagation()"></div>
+<div id="notifPanel" class="notif-panel hidden" role="dialog" aria-label="通知中心" onclick="event.stopPropagation()"></div>
 </body>
 </html>

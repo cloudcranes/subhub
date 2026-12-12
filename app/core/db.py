@@ -1527,9 +1527,14 @@ def resolve_review(job_id, season=None, episode=None, name=None, path=None):
         return {"ok": True, "job_id": int(job_id), "updated": updated}
 
 
-def list_jobs(limit=100, offset=0, before_id=None, since=None, kind=None, status=None):
+def list_jobs(limit=100, offset=0, before_id=None, since=None, kind=None, status=None,
+              review=None):
     """M-10：任务分页查询。limit 上限 500，支持 before_id(游标)/since(时间下界)/
-    kind/status 过滤与 offset 偏移；默认按 id 倒序。向后兼容旧的 list_jobs(200) 位置参数。"""
+    kind/status 过滤与 offset 偏移；默认按 id 倒序。向后兼容旧的 list_jobs(200) 位置参数。
+
+    status 可为单个状态、逗号分隔的多个状态（status IN）或列表/元组；
+    review 为真值时只取 review=1（待人工复核）的任务。
+    """
     try:
         _limit = max(1, min(int(limit), 500))
     except Exception:
@@ -1560,7 +1565,14 @@ def list_jobs(limit=100, offset=0, before_id=None, since=None, kind=None, status
     if kind:
         where.append("kind = ?"); args.append(str(kind))
     if status:
-        where.append("status = ?"); args.append(str(status))
+        _st = status if isinstance(status, (list, tuple, set)) else str(status).split(",")
+        _st = [str(x).strip() for x in _st if str(x).strip()]
+        if len(_st) == 1:
+            where.append("status = ?"); args.append(_st[0])
+        elif _st:
+            where.append("status IN (%s)" % ",".join("?" * len(_st))); args.extend(_st)
+    if review:
+        where.append("review = 1")
     sql = "SELECT * FROM job"
     if where:
         sql += " WHERE " + " AND ".join(where)

@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub 统一订阅
 desc = 影视统一订阅控制台：MoviePilot(PT/BT) + 网盘(搜索/转存) + CloudDrive2 + SmartStrm + 飞牛影视 一体化编排
-changelog = 2.34.2 订阅完成态：连载已追平显示待更集数，完成订阅调度降至 12h
+changelog = 2.34.3 UI/UX 审查修复：可访问性、状态反馈、性能与浅色主题（P1/P2/P3 全项）
 
 [entry]
 title = SubHub 统一订阅

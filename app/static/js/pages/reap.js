@@ -46,18 +46,31 @@ function renderReapStats(text) {
   }
   box.innerHTML = parts.join('');
 }
+/* P2-33：四个入口共用一把在途锁——扫描 / 预演未结束时「执行清理」「清空回收站」同样不可点，
+   免得两个后台任务并发、结果区被后返回者覆盖，用户把扫描数字误当本次清理结果。
+   持锁期间四个按钮置灰；结果区每行都带入口名与任务号，便于辨认归属。 */
+const REAP_BTN_IDS = ['rpScan', 'rpPreview', 'rpApply', 'rpPurge'];
+const REAP_LABELS = {scan: '扫描', preview: '预演', apply: '执行清理', purge: '清空回收站'};
+function reapLock(kind) {
+  window._reapBusy = kind;
+  REAP_BTN_IDS.forEach(id => { const b = document.getElementById(id); if (b) b.disabled = true; });
+}
+function reapUnlock() {
+  window._reapBusy = '';
+  REAP_BTN_IDS.forEach(id => { const b = document.getElementById(id); if (b) b.disabled = false; });
+}
+function reapBusyMsg() { return '「' + (REAP_LABELS[window._reapBusy] || '清理') + '」进行中，请等它结束'; }
 async function reapScan() {
-  // P2-08: in-flight 守卫，避免连点并发两次 /api/reap/scan 交替写 #reapout
-  if (window._reapScanBusy) { toast('扫描进行中，请稍候', 'warn'); return; }
-  window._reapScanBusy = true;
-  try { await reapAsync('/api/reap/scan', {}, '扫描中…（本地库较小，通常数秒）'); }
-  finally { window._reapScanBusy = false; }
+  if (window._reapBusy) { toast(reapBusyMsg(), 'warn'); return; }
+  reapLock('scan');
+  try { await reapAsync('/api/reap/scan', {}, '扫描中…（本地库较小，通常数秒）', REAP_LABELS.scan); }
+  finally { reapUnlock(); }
 }
 async function reapPreview() {
-  if (window._reapScanBusy) { toast('预演进行中，请稍候', 'warn'); return; }
-  window._reapScanBusy = true;
-  try { await reapAsync('/api/reap/preview', _reapParams(), '预演中…'); }
-  finally { window._reapScanBusy = false; }
+  if (window._reapBusy) { toast(reapBusyMsg(), 'warn'); return; }
+  reapLock('preview');
+  try { await reapAsync('/api/reap/preview', _reapParams(), '预演中…', REAP_LABELS.preview); }
+  finally { reapUnlock(); }
 }
 /* R4-E P1-3/P1-4：后端把完整输出按行存内存表（GET /api/reap/result 分页），而 job.message
    只留尾部 300 字、job.detail 只有 {ok,result_lines,error}。原来扫描/预演走 reapRun() 只回显
@@ -100,47 +113,48 @@ function _pollReapJob(jid, onTick) {
     }, 2000);
   });
 }
-async function reapAsync(url, body, loading) {
+async function reapAsync(url, body, loading, label) {
+  label = label || '清理';
   const box = $('#reapstats');
   if (box) box.innerHTML = '<div class="indet" role="progressbar" aria-busy="true" aria-label="处理中"></div>';
   reapOut(loading);
   try {
     const r = await api(url, {method: 'POST', body: JSON.stringify(body)});
-    if (r && r.ok === false) { reapOut('出错：' + (r.error || '未知错误')); if (box) box.innerHTML = ''; return; }
+    if (r && r.ok === false) { reapOut('[' + label + '] 出错：' + (r.error || '未知错误')); if (box) box.innerHTML = ''; return; }
     const jid = (r && (r.job || r.job_id)) || 0;
     if (!jid) {
       const s = (r && (r.out || r.error)) || '（无输出）';
-      reapOut(s); if (box) box.innerHTML = ''; renderReapStats(s); return;
+      reapOut('[' + label + '] ' + s); if (box) box.innerHTML = ''; renderReapStats(s); return;
     }
-    reapOut('已提交后台任务 #' + jid + '，执行中…');
-    const j = await _pollReapJob(jid, (jj) => { reapOut('后台任务 #' + jid + ' 执行中 · ' + (jj.message || '')); });
+    reapOut('[' + label + ' #' + jid + '] 已提交后台任务，执行中…');
+    const j = await _pollReapJob(jid, (jj) => { reapOut('[' + label + ' #' + jid + '] 执行中 · ' + (jj.message || '')); });
     const st = String((j && j.status) || '');
     let out = '';
     try { const rs = await _reapResultText(jid); out = rs.text || rs.error || ''; } catch (e) { out = ''; }
     if (!out) out = (j && j.result && (j.result.out || j.result.error)) || (j && j.message) || '';
-    reapOut('[' + st + '] ' + out);
+    reapOut('[' + label + ' #' + jid + ' · ' + st + '] ' + out);
     if (box) box.innerHTML = '';
     renderReapStats(out);
     if (st !== 'done' && st !== 'ok') toast('清理任务 #' + jid + ' 结束：' + st, (st === 'fail' || st === 'error' || st === 'timeout') ? 'err' : 'warn');
-  } catch (e) { reapOut('出错：' + e.message); if (box) box.innerHTML = ''; }
+  } catch (e) { reapOut('[' + label + '] 出错：' + e.message); if (box) box.innerHTML = ''; }
 }
 async function reapApply() {
   // Phase5：in-flight 守卫——在途期间禁止再次确认，避免本地文件被重复删除（不可恢复）。
-  if (window._reapBusy) { toast('清理已在进行中，请稍候', 'warn'); return; }
+  if (window._reapBusy) { toast(reapBusyMsg(), 'warn'); return; }
   if (!(await confirmDialog('确认执行本地清理？\n将永久删除符合条件的本地文件（云端 + strm 为备份，删除不可恢复）。', {confirmText:'执行清理', danger:true}))) return;
-  if (window._reapBusy) { toast('清理已在进行中，请稍候', 'warn'); return; }   // confirm 期间可能已被另一次点击置位
-  window._reapBusy = true;
+  if (window._reapBusy) { toast(reapBusyMsg(), 'warn'); return; }   // confirm 期间可能已被另一次点击置位
+  reapLock('apply');
   try {
     const p = _reapParams(); p.confirm = true;
-    await reapAsync('/api/reap/apply', p, '已提交，执行中，请稍候…');
-  } finally { window._reapBusy = false; }
+    await reapAsync('/api/reap/apply', p, '已提交，执行中，请稍候…', REAP_LABELS.apply);
+  } finally { reapUnlock(); }
 }
 async function reapPurge() {
-  if (window._reapBusy) { toast('清理已在进行中，请稍候', 'warn'); return; }
+  if (window._reapBusy) { toast(reapBusyMsg(), 'warn'); return; }
   if (!(await confirmDialog('清空回收站中超过 7 天的文件？', {confirmText:'清空回收站', danger:true}))) return;
-  if (window._reapBusy) { toast('清理已在进行中，请稍候', 'warn'); return; }
-  window._reapBusy = true;
+  if (window._reapBusy) { toast(reapBusyMsg(), 'warn'); return; }
+  reapLock('purge');
   try {
-    await reapAsync('/api/reap/trash', {confirm: true, older_days: 7}, '已提交，清理中…');
-  } finally { window._reapBusy = false; }
+    await reapAsync('/api/reap/trash', {confirm: true, older_days: 7}, '已提交，清理中…', REAP_LABELS.purge);
+  } finally { reapUnlock(); }
 }

@@ -16,6 +16,13 @@ let COLLAPSE = (function () { try { return new Set(JSON.parse(localStorage.getIt
 let SUBCATGROUP = (function () { try { return localStorage.getItem('subhub.catgroup') === '1'; } catch (e) { return false; } })();
 let SUBPROG = {};
 let SUBDENS = 'compact';
+/* 增量刷新：meta 分块返回后只替换内容有变化的卡片，避免整表重绘（闪烁 / 图片重载 / 滚动卡顿）。 */
+let SUB_CARD_HTML = {};     // id -> 最近一次由 renderSubs 写入 DOM 的卡片 HTML
+let SUB_DOM_EL = null;      // 上次整表渲染的容器；容器换了（页面重建）即视为未渲染
+let SUB_DOM_SIG = '';       // 上次整表渲染对应的可见卡片 id 序列
+let SUB_PAINTING = false;   // 分帧绘制进行中（DOM 尚不完整，不做增量替换）
+/* meta 分页大小：8 → 100（约 270 个订阅由 34 次请求降到 3 次；后端只读缓存，开销与条数成正比） */
+const SUB_META_CHUNK = 100;
 
 function subStatus(x) {
   if (int(x.enabled) === 0) {
@@ -138,22 +145,30 @@ function subTypeTag(x) {
   const t = subType(x);
   return `<span class="mtag ${t === 'movie' ? 'movie' : 'tv'}">${t === 'movie' ? '电影' : '剧集'}</span>`;
 }
+function subSearchHit(x) {
+  if (!SUBQ) return true;
+  const q = SUBQ.toLowerCase();
+  const hay = (String(x.name || '') + ' ' + String(x.keyword || '') + ' ' + String((x.tmdb && x.tmdb.id) || x.tmdb_id || '')).toLowerCase();
+  return hay.includes(q);
+}
 function subFilterMatch(x) {
-  if (SUBFILTER === 'archived') return int(x.archived) === 1;
-  if (SUBFILTER === 'disabled') return int(x.enabled) === 0 && int(x.archived) !== 1;
-  if (SUBQ) {
-    const q = SUBQ.toLowerCase();
-    const hay = (String(x.name || '') + ' ' + String(x.keyword || '') + ' ' + String((x.tmdb && x.tmdb.id) || x.tmdb_id || '')).toLowerCase();
-    if (!hay.includes(q)) return false;
-  }
+  /* 「已归档」视图同样吃搜索词：否则输入无反应，用户会以为搜索坏了 */
+  if (SUBFILTER === 'archived') return int(x.archived) === 1 && subSearchHit(x);
+  if (SUBFILTER === 'disabled') return int(x.enabled) === 0 && int(x.archived) !== 1 && subSearchHit(x);
+  if (!subSearchHit(x)) return false;
   if (SUBFILTER === 'done') return !!(x.completion && x.completion.complete && !int(x.completion.future));
   if (SUBFILTER === 'attention') return ['err', 'warn'].includes(subStatus(x)[1]);
   if (SUBFILTER === 'tv' || SUBFILTER === 'movie') return subType(x) === SUBFILTER;
   return true;
 }
+/* 当前筛选 + 搜索下应显示的订阅（已归档视图取 SUBARCH，其余取 SUBS） */
+function subVisibleList() {
+  return (SUBFILTER === 'archived') ? SUBARCH.filter(subFilterMatch) : SUBS.filter(subFilterMatch);
+}
 function updateSubChips() {
   const box = $('#subchips'); if (!box) return;
-  const cnt = {all: SUBS.length + SUBARCH.length, tv: 0, movie: 0, attention: 0, done: 0, archived: SUBARCH.length, disabled: 0};
+  /* 计数口径与列表一致：「全部」只算非归档（列表即 SUBS），归档单列，故 剧集+电影=全部 */
+  const cnt = {all: SUBS.length, tv: 0, movie: 0, attention: 0, done: 0, archived: SUBARCH.length, disabled: 0};
   SUBS.forEach(x => {
     if (subType(x) === 'movie') cnt.movie++; else cnt.tv++;
     if (['err', 'warn'].includes(subStatus(x)[1])) cnt.attention++;
@@ -183,19 +198,46 @@ function subCardHTML(x) {
     : (hasProg ? `<div class="mprogline" title="入库 ${int(c.existing)} / 总 ${total} 集${int(c.missing) ? '，缺 ' + int(c.missing) + ' 集' : ''}${extraTxt}"><div class="mpbar ${progCls}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div><span class="mpnum">${int(c.existing)}/${total}${int(c.extra) > 0 ? ' +' + int(c.extra) : ''}</span></div>` : '');
   const pg = SUBPROG[int(x.id)];
   const liveProg = (pg && pg.running) ? `<div class="mlive"><span class="mlive-dot"></span>${esc(pgLabel(pg))}</div>` : '';
-  const sel = `<label class="subsel" onclick="event.stopPropagation()"><input type="checkbox" ${SUBSEL.has(int(x.id)) ? 'checked' : ''} onchange="toggleSubSel(${int(x.id)},this.checked)"></label>`;
+  // P3-55：卡片视图与列表一致——运行中禁用「执行」，避免确认后才收到 already running
+  const _runNow = !!(pg && pg.running) || ['running', 'stopping'].includes(normStatus(x.last_status));
+  const sel = `<label class="subsel" onclick="event.stopPropagation()"><input type="checkbox" aria-label="${esc('选择 ' + (x.name || '订阅'))}" ${SUBSEL.has(int(x.id)) ? 'checked' : ''} onchange="toggleSubSel(${int(x.id)},this.checked)"></label>`;
   const missN = int(c.missing);
-  return `<div class="subcard mpcard${int(x.enabled) === 0 ? ' off' : ''}${int(x.archived) === 1 ? ' arch' : ''}" data-id="${x.id}" tabindex="0" role="button" aria-label="${esc('查看订阅 ' + (x.name || '未命名'))}" onclick="detailSub(${x.id})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();detailSub(${x.id});}" style="cursor:pointer">
+  /* 读屏名称带上状态与缺集：否则逐张只听到「查看订阅 X」，必须逐个开详情才能判断 */
+  const cardName = '查看订阅 ' + (x.name || '未命名') + '，' + i.label
+    + (hasProg ? '，入库 ' + int(c.existing) + '/' + total + (missN > 0 ? '，缺 ' + missN + ' 集' : '') : '');
+  return `<div class="subcard mpcard${int(x.enabled) === 0 ? ' off' : ''}${int(x.archived) === 1 ? ' arch' : ''}" data-id="${x.id}" tabindex="0" role="button" aria-label="${esc(cardName)}" onclick="detailSub(${x.id})" onkeydown="if(event.target===event.currentTarget&&(event.key==='Enter'||event.key===' ')){event.preventDefault();detailSub(${x.id});}" style="cursor:pointer">
     ${sel}
     <div class="mth ${x.poster ? '' : 'noimg'}">
       ${poster}
       <div class="grad"></div>
       <button class="mdots" onclick="subMenu(event,${x.id})" aria-label="更多操作：${esc(x.name || '订阅')}" title="更多操作">⋮</button>
-      <div class="mcap"><div class="mname"><i class="sdot ${i.dot} mstat-dot" title="${esc(i.tip)}"></i><span class="mnametext">${esc(x.name || '未命名')}</span>${int(x.archived) === 1 ? '<span class="mtag arch">已归档</span>' : ''}</div>
-        <div class="mcardbar"><span class="mcardstat ${i.dot}" title="${esc(i.tip)}">${esc(i.label)}</span><span class="mquick"><button class="btn-mini" onclick="event.stopPropagation();panPlan(${x.id},this)" title="预演">预演</button><button class="btn-mini" onclick="event.stopPropagation();runSub(${x.id},this)" title="执行">执行</button></span></div></div>
+      <div class="mcap"><div class="mname" title="${attr(x.name || '')}"><i class="sdot ${i.dot} mstat-dot" title="${esc(i.tip)}"></i><span class="mnametext">${esc(x.name || '未命名')}</span>${int(x.archived) === 1 ? '<span class="mtag arch">已归档</span>' : ''}${int(x.enabled) === 0 && int(x.archived) !== 1 ? '<span class="mtag off">已停用</span>' : ''}</div>
+        <div class="mcardbar"><span class="mcardstat ${i.dot}" title="${esc(i.tip)}">${esc(i.label)}</span><span class="mquick"><button class="btn-mini" onclick="event.stopPropagation();panPlan(${x.id},this)" title="预演">预演</button>${_runNow ? '<button class="btn-mini" disabled title="运行中，稍候">运行中…</button>' : `<button class="btn-mini" onclick="event.stopPropagation();runSub(${x.id},this)" title="执行">执行</button>`}</span></div></div>
     </div>
     ${liveProg || progress}
   </div>`;
+}
+/* 当前模式下应出现在 #subcards 里的卡片 id 序列（分组视图跳过已折叠的分类）。
+   纯函数：renderSubs 与 patchSubCards 用它判断「可见集合/顺序是否变了」。 */
+function subDomSig(list) {
+  const ids = [];
+  if (SUBVIEW === 'card' && SUBCATGROUP) {
+    const groups = {};
+    list.forEach(x => { const c = x.category || '未分类'; (groups[c] = groups[c] || []).push(x); });
+    Object.keys(groups).sort((a, b) => String(a).localeCompare(String(b), 'zh')).forEach(c => {
+      if (!COLLAPSE.has(c)) groups[c].forEach(x => ids.push(String(x.id)));
+    });
+  } else {
+    list.forEach(x => ids.push(String(x.id)));
+  }
+  return ids.join(',');
+}
+/* renderSubs 以外的手段改写了 #subcards（骨架屏 / 错误态）时调用：作废渲染记录与在途分帧绘制 */
+function subInvalidatePaint() {
+  SUB_PAINT++;
+  SUB_PAINTING = false;
+  SUB_CARD_HTML = {};
+  SUB_DOM_SIG = '';
 }
 function paintSubCardsGrouped(box, list) {
   const groups = {};
@@ -204,13 +246,14 @@ function paintSubCardsGrouped(box, list) {
   let html = '';
   cats.forEach(c => {
     const col = COLLAPSE.has(c);
-    html += `<div class="grp-card"><div class="grp-card-head" onclick="toggleCat('${attrJS(c)}')"><span class="grp-caret">${col ? '▸' : '▾'}</span> <span class="grp-name">${esc(c)}</span><span class="grp-count">${groups[c].length} 个</span></div>`;
-    if (!col) html += `<div class="mgrid">${groups[c].map(subCardHTML).join('')}</div>`;
+    html += `<div class="grp-card"><button type="button" class="grp-card-head" aria-expanded="${col ? 'false' : 'true'}" onclick="toggleCat('${attrJS(c)}')"><span class="grp-caret">${col ? '▸' : '▾'}</span> <span class="grp-name">${esc(c)}</span><span class="grp-count">${groups[c].length} 个</span></button>`;
+    if (!col) html += `<div class="mgrid">${groups[c].map(x => { const h = subCardHTML(x); SUB_CARD_HTML[String(x.id)] = h; return h; }).join('')}</div>`;
     html += `</div>`;
   });
   box.innerHTML = html;
 }
 function renderSubSkeleton() {
+  subInvalidatePaint();
   const cards = $('#subcards');
   if (cards && SUBVIEW === 'card') {
     cards.style.display = 'grid';
@@ -222,6 +265,7 @@ function renderSubSkeleton() {
   if ($('#subcount')) $('#subcount').textContent = '正在同步订阅状态…';
 }
 function renderSubError(msg) {
+  subInvalidatePaint();
   const html = `<div class="empty" style="grid-column:1/-1">订阅加载失败：${esc(msg || '未知错误')} <button class="ghost" onclick="loadSubs()">重试</button></div>`;
   const cards = $('#subcards');
   if (cards) cards.innerHTML = html;
@@ -231,41 +275,83 @@ function renderSubError(msg) {
 }
 function paintSubCards(box, list) {
   const my = ++SUB_PAINT;
+  SUB_PAINTING = true;
   let i = 0;
   const chunk = 24;
   const draw = () => {
-    if (my !== SUB_PAINT) return;
-    box.insertAdjacentHTML('beforeend', list.slice(i, i + chunk).map(subCardHTML).join(''));
+    if (my !== SUB_PAINT) return;   // 已被新一轮渲染（或骨架屏/错误态）取代
+    const part = list.slice(i, i + chunk);
+    const htmls = part.map(subCardHTML);
+    part.forEach((x, k) => { SUB_CARD_HTML[String(x.id)] = htmls[k]; });
+    box.insertAdjacentHTML('beforeend', htmls.join(''));
     i += chunk;
     if (i < list.length) requestAnimationFrame(draw);
+    else if (my === SUB_PAINT) SUB_PAINTING = false;
   };
   draw();
 }
+/* meta 分块 / 重拉返回后调用：只替换 HTML 有变化的卡片，其余 DOM 原样保留。
+   可见集合或顺序变了（筛选、排序、分组、折叠、容器被换、分帧绘制未完成）时回退整表渲染。 */
+function patchSubCards(ids) {
+  const cards = $('#subcards');
+  if (!cards || SUBVIEW !== 'card' || SUB_PAINTING || cards !== SUB_DOM_EL || !ids || !ids.length) { renderSubs(); return; }
+  const list = sortSubs(subVisibleList());
+  if (!list.length || subDomSig(list) !== SUB_DOM_SIG) { renderSubs(); return; }
+  const byId = {};
+  list.forEach(x => { byId[String(x.id)] = x; });
+  ids.forEach(id => {
+    const key = String(id), x = byId[key];
+    if (!x) return;
+    const el = cards.querySelector('.subcard[data-id="' + key + '"]');
+    if (!el) return;
+    const html = subCardHTML(x);
+    if (SUB_CARD_HTML[key] === html) return;
+    el.outerHTML = html;
+    SUB_CARD_HTML[key] = html;
+  });
+  if ($('#subcount')) $('#subcount').textContent = subCountText();
+  updateSubChips();
+}
 function renderSubs() {
-  let list = (SUBFILTER === 'archived') ? SUBARCH.slice() : SUBS.filter(subFilterMatch);
-  list = sortSubs(list);
-  const pending = SUBS.some(x => x._metaPending);
+  const list = sortSubs(subVisibleList());
   if ($('#subcount')) $('#subcount').textContent = subCountText();
   updateSubChips();
   const cards = $('#subcards'), table = $('#subtableWrap');
   if (cards) cards.style.display = SUBVIEW === 'card' ? (SUBCATGROUP ? 'block' : 'grid') : 'none';
   if (table) table.style.display = SUBVIEW === 'table' ? 'block' : 'none';
   const svCard = $('#svwCard'), svList = $('#svwList');
-  if (svCard) svCard.classList.toggle('on', SUBVIEW === 'card');
-  if (svList) svList.classList.toggle('on', SUBVIEW === 'table');
+  if (svCard) { svCard.classList.toggle('on', SUBVIEW === 'card'); svCard.setAttribute('aria-pressed', SUBVIEW === 'card' ? 'true' : 'false'); }
+  if (svList) { svList.classList.toggle('on', SUBVIEW === 'table'); svList.setAttribute('aria-pressed', SUBVIEW === 'table' ? 'true' : 'false'); }
+  const gb = $('#subCatGroupBtn');
+  if (gb) { gb.classList.toggle('on', SUBCATGROUP); gb.setAttribute('aria-pressed', SUBCATGROUP ? 'true' : 'false'); }
   const bS = $('#subDenStd'), bC = $('#subDenCmp');
   if (bS) bS.classList.toggle('on', SUBDENS === 'std');
   if (bC) bC.classList.toggle('on', SUBDENS === 'compact');
   if (cards) {
     cards.classList.toggle('dense', SUBDENS === 'compact');
     cards.classList.toggle('grouped', SUBVIEW === 'card' && SUBCATGROUP);
-    cards.innerHTML = '';
-    if (!list.length) cards.innerHTML = '<div class="empty" style="grid-column:1/-1">没有匹配的订阅</div>';
-    else if (SUBVIEW === 'card' && SUBCATGROUP) paintSubCardsGrouped(cards, list);
-    else paintSubCards(cards, list);
+    if (SUBVIEW !== 'card') {
+      // 表格视图：不再构建隐藏的卡片 DOM（268 条约上万节点），清空并作废增量记录
+      if (cards.firstChild) cards.innerHTML = '';
+      subInvalidatePaint();
+    } else {
+      cards.innerHTML = '';
+      // 整表重建：记录本次写入的容器、可见序列与各卡片 HTML，供 patchSubCards 增量比对
+      SUB_DOM_EL = cards;
+      SUB_DOM_SIG = subDomSig(list);
+      SUB_CARD_HTML = {};
+      SUB_PAINT++;            // 作废上一轮尚未完成的分帧绘制（否则它会把旧卡片追加进新内容）
+      SUB_PAINTING = false;
+      if (!list.length) cards.innerHTML = '<div class="empty" style="grid-column:1/-1">没有匹配的订阅</div>';
+      else if (SUBCATGROUP) paintSubCardsGrouped(cards, list);
+      else paintSubCards(cards, list);
+    }
   }
-  if ($('#suball')) {
-    $('#suball').innerHTML = list.length ? renderSubRows(list) : '<tr><td colspan="7" class="small">没有匹配的订阅</td></tr>';
+  const tb = $('#suball');
+  if (tb) {
+    // 卡片视图：不再构建隐藏的表格行
+    if (SUBVIEW === 'table') tb.innerHTML = list.length ? renderSubRows(list) : '<tr><td colspan="7" class="small">没有匹配的订阅</td></tr>';
+    else if (tb.firstChild) tb.innerHTML = '';
   }
 }
 function attrJS(s) {
@@ -356,10 +442,12 @@ async function loadSubPosters() {
 }
 
 /* 先渲染轻量列表，再在后台补 TMDB/网盘完成度；切页或重复进入会取消旧请求 */
-/* M-09：把一块 meta=1 结果合并进 SUBS（显式刷新 computing 标志），返回该块是否仍有 computing 项 */
+/* M-09：把一块 meta=1 结果合并进 SUBS（显式刷新 computing 标志），
+   返回 {ids: 本块涉及的订阅 id, computing: 该块是否仍有 computing 项} */
 function _applyMetaChunk(arr) {
   const byId = {};
   (Array.isArray(arr) ? arr : []).forEach(x => { if (x && x.id != null) byId[x.id] = x; });
+  const ids = Object.keys(byId);
   SUBS = SUBS.map(x => {
     const m = byId[x.id];
     if (!m) return x;
@@ -371,7 +459,14 @@ function _applyMetaChunk(arr) {
   SUBS.forEach(s => {
     if (byId[s.id] && s.computing === true && !(int((s.completion || {}).expected) > 0)) hasComputing = true;
   });
-  return hasComputing;
+  return {ids: ids, computing: hasComputing};
+}
+/* P3-53：缓存写入移出渲染主流程（空闲回调），避免每次 loadSubs 同步序列化 268 条订阅卡住一帧 */
+function _persistSubsCache() {
+  const s = SUBS, a = SUBARCH;
+  const go = () => { try { Cache.set('subs', s); Cache.set('subsArch', a); } catch (e) {} };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(go, {timeout: 1500});
+  else setTimeout(go, 200);
 }
 async function loadSubs() {
   const my = ++SUB_REQ;
@@ -406,7 +501,7 @@ async function loadSubs() {
       const _alive = new Set(SUBS.map(x => int(x.id)).concat(SUBARCH.map(x => int(x.id))));
       [...SUBSEL].forEach(id => { if (!_alive.has(id)) SUBSEL.delete(id); });
     } catch (e) {}
-    try { Cache.set('subs', SUBS); Cache.set('subsArch', SUBARCH); } catch (e) {}
+    _persistSubsCache();
     renderAutoBar(auto);
     renderSubs();
     loadSubPosters().catch(() => {});
@@ -415,7 +510,8 @@ async function loadSubs() {
     try {
       // M-09：meta 现为「只读缓存，未命中返回 {computing:true} 并后台计算」。
       // 分块拉取后，对仍含 computing 的块做有限次重拉，直到无 computing 或次数用尽。
-      const CHUNK = 8;
+      // 每块返回只增量替换有变化的卡片（patchSubCards），不再整表重绘。
+      const CHUNK = SUB_META_CHUNK;
       const _computingOffsets = [];
       // P2-9：首屏 meta 分块并发池（限 5 路），替代原串行 await，降低首屏等待。
       const _offsets = [];
@@ -437,8 +533,9 @@ async function loadSubs() {
             throw e;
           }
           if (my !== SUB_REQ) return;
-          if (_applyMetaChunk(full)) _computingOffsets.push(off);
-          renderSubs();
+          const m = _applyMetaChunk(full);
+          if (m.computing) _computingOffsets.push(off);
+          patchSubCards(m.ids);
         }
       };
       const _workers = [];
@@ -454,9 +551,10 @@ async function loadSubs() {
           const full = await api(`/api/pan/subscriptions?meta=1&limit=${CHUNK}&offset=${off}`,
             {signal: ctrl.signal, timeout: 30000});
           if (my !== SUB_REQ) return;
-          if (_applyMetaChunk(full)) stillAny = true;
+          const m = _applyMetaChunk(full);
+          if (m.computing) stillAny = true;
+          patchSubCards(m.ids);
         }
-        renderSubs();
         if (!stillAny) break;
       }
     } catch (e) {
@@ -469,9 +567,23 @@ async function loadSubs() {
   } catch (e) {
     if (e.name === 'AbortError') return;
     if (my !== SUB_REQ) return;
+    if (_cacheHit && SUBS.length) {
+      // 已有缓存快照：保留列表只提示刷新失败（与仪表盘一致），免得网络一抖就把正在浏览的列表换成错误面板
+      toast('刷新失败，当前显示缓存数据：' + e.message, 'warn');
+      return;
+    }
     renderSubError(e.message);
     toast('订阅加载失败：' + e.message, 'err');
   }
+}
+/* 离开订阅页时调用（boot.js showPage）：中止在途 meta / 海报 / 归档请求并作废代次，
+   避免离开后仍占用网络与主线程、在后台重绘。 */
+function subLeave() {
+  SUB_REQ++;
+  if (SUB_CTRL) { try { SUB_CTRL.abort(); } catch (e) {} SUB_CTRL = null; }
+  window._posterGen = (window._posterGen || 0) + 1;
+  window._subarchGen = (window._subarchGen || 0) + 1;
+  detailStopPoll();
 }
 async function loadArchivedMeta() {
   if (!SUBARCH.length) return;
@@ -480,7 +592,7 @@ async function loadArchivedMeta() {
   const _gen = (window._subarchGen = (window._subarchGen || 0) + 1);
   const _idsAtStart = SUBARCH.map(x => int(x.id)).join(',');
   try {
-    const CHUNK = 16;
+    const CHUNK = SUB_META_CHUNK;
     for (let off = 0; off < SUBARCH.length; off += CHUNK) {
       if (_gen !== window._subarchGen) return;               // 已有更新的加载接管
       const full = await api(`/api/pan/subscriptions?meta=1&archived=1&limit=${CHUNK}&offset=${off}`, {timeout: 30000});
@@ -489,7 +601,7 @@ async function loadArchivedMeta() {
       const byId = {};
       (Array.isArray(full) ? full : []).forEach(x => { byId[x.id] = x; });
       SUBARCH = SUBARCH.map(x => byId[x.id] ? Object.assign({}, x, byId[x.id]) : x);
-      if (SUBFILTER === 'archived') renderSubs();
+      if (SUBFILTER === 'archived') patchSubCards(Object.keys(byId));
     }
   } catch (e) {
     // Phase5：不再完全静默；保留旧数据但记录警示（仅在仍是当前代时提示）
@@ -512,16 +624,35 @@ async function archiveSub(id, on, enable) {
   } catch (e) { toast('归档失败：' + e.message, 'err'); }
   finally { window._ARCH_INFLIGHT = false; }
 }
+/* P3-46：必填校验绑定到字段——失败时 aria-invalid + 字段下错误文本（aria-describedby），
+   并把焦点移到第一个错误字段；不再只弹一条 toast 让读屏用户逐个 Tab 排查。 */
+function _subFieldError(id, msg) {
+  const el = $('#' + id); if (!el) return;
+  const err = $('#' + id + 'Err');
+  if (msg) { el.setAttribute('aria-invalid', 'true'); if (err) { err.textContent = msg; err.hidden = false; } }
+  else { el.removeAttribute('aria-invalid'); if (err) { err.textContent = ''; err.hidden = true; } }
+}
+function _subValidateRequired() {
+  const nm = (($('#pn') || {}).value || '').trim();
+  const kw = (($('#pk') || {}).value || '').trim();
+  const ct = (($('#pc') || {}).value || '').trim();
+  _subFieldError('pn', nm ? '' : '请填写名称');
+  _subFieldError('pk', kw ? '' : '请填写搜索关键词');
+  _subFieldError('pc', ct ? '' : '请选择分类（决定入库目录）');
+  const first = !nm ? $('#pn') : (!kw ? $('#pk') : (!ct ? $('#pc') : null));
+  if (first) { try { first.focus(); } catch (e) {} return false; }
+  return true;
+}
 function openAddSub() {
   _EDITING = 0;
   const pcOpts = '<option value="">请选择分类</option>' + CATS.map(c => `<option value="${attr(c)}">${esc(c)}</option>`).join('');
   openDrawer('新增订阅', `
     <div class="small" style="margin-bottom:8px">名称和关键词必填，规则可留空</div>
     <div class="form-grid">
-      <label class="field"><span>名称</span><input id="pn" placeholder="例如：末路兼职"></label>
-      <label class="field"><span>搜索关键词</span><input id="pk" placeholder="剧名 / 关键词"></label>
+      <label class="field"><span>名称</span><input id="pn" required aria-required="true" aria-describedby="pnErr" placeholder="例如：末路兼职" oninput="_subFieldError('pn','')"><span class="field-err" id="pnErr" role="alert" hidden></span></label>
+      <label class="field"><span>搜索关键词</span><input id="pk" required aria-required="true" aria-describedby="pkErr" placeholder="剧名 / 关键词" oninput="_subFieldError('pk','')"><span class="field-err" id="pkErr" role="alert" hidden></span></label>
       <label class="field"><span>类型</span><select id="pmt"><option value="tv" selected>剧集</option><option value="movie">电影</option></select></label>
-      <label class="field"><span>分类</span><select id="pc"></select></label>
+      <label class="field"><span>分类</span><select id="pc" required aria-required="true" aria-describedby="pcErr"></select><span class="field-err" id="pcErr" role="alert" hidden></span></label>
       <label class="field"><span>清晰度</span><select id="pq"><option value="2160p" selected>2160p / 4K 优先</option><option value="1080p">1080p 优先</option><option value="auto">自动</option></select></label>
       <label class="field" id="pseasonField"><span>第几季（0=全部季）</span><input id="pseason" type="number" value="0" min="0" placeholder="例如：2"></label>
       <label class="field"><span>间隔（小时）</span><input id="pi" type="number" value="3" min="1"></label>
@@ -538,7 +669,7 @@ function openAddSub() {
         <div id="subRenamePreviewBox" class="small" style="margin-top:8px"></div>
       </div>
       <input id="ptmdb" type="hidden" value="">
-    </div>`, {sub: '名称和关键词必填，规则可留空', footer: '<button class="act" id="addBtn" onclick="addPan(this)">添加订阅</button><button class="ghost" onclick="closeDrawer()">取消</button><span class="small">添加后可在列表中预演或执行。</span>'});
+    </div>`, {sub: '名称和关键词必填，规则可留空', footer: '<button class="act" id="addBtn" onclick="addPan(this)">添加订阅</button><button class="ghost" onclick="closeDrawer()">取消</button><span class="small" id="addSubHint">添加后可在列表中预演或执行。</span>'});
   const pc = $('#pc'); if (pc) pc.innerHTML = pcOpts;
   const pi = $('#pi'); if (pi) pi.value = '12';
   const pq = $('#pq'); if (pq) pq.value = '2160p';
@@ -598,9 +729,8 @@ async function subRenamePreview(btn) {
 async function addPan(btn) {
   if (_EDITING) { return saveEdit(btn); }
   const name = ($('#pn').value || '').trim(), keyword = ($('#pk').value || '').trim();
-  if (!name || !keyword) { toast('名称和关键词必填', 'err'); return; }
+  if (!_subValidateRequired()) return;
   const cat = ($('#pc').value || '').trim();
-  if (!cat) { toast('请选择分类（决定入库目录）', 'err'); return; }
   setBusy(btn, true, '添加中…');
   try {
     await api('/api/pan/subscriptions', {method: 'POST', body: JSON.stringify({
@@ -617,13 +747,28 @@ async function addPan(btn) {
   } catch (e) { toast('添加失败：' + e.message, 'err'); }
   finally { setBusy(btn, false); }
 }
+/* 筛选 / 搜索变化后，把选择集裁到「当前可见」范围：隐藏项若仍留在 SUBSEL，
+   批量停用/删除会作用到用户看不见的订阅。 */
+function subPruneSel() {
+  if (SUBSEL.size) {
+    const vis = new Set(subVisibleList().map(x => int(x.id)));
+    [...SUBSEL].forEach(id => { if (!vis.has(id)) SUBSEL.delete(id); });
+  }
+  _selBtnSync();
+}
 function setSubFilter(f, el) {
   SUBFILTER = f;
-  $$('#subs .chips .chip').forEach(x => x.classList.toggle('on', x === el));
+  $$('#subs .chips .chip').forEach(x => { const on = x === el; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+  subPruneSel();
   renderSubs();
 }
 let _planOwner = '';
-function onSubSearch(v) { SUBQ = (v || '').trim(); renderSubs(); }
+let _subSearchT = null;
+function onSubSearch(v) {
+  SUBQ = (v || '').trim();
+  clearTimeout(_subSearchT);
+  _subSearchT = setTimeout(() => { subPruneSel(); renderSubs(); }, 200);
+}
 async function panPlan(id, btn) {
   /* C-2：单订阅预演后台化——复用 batch/plan 端点 + 1500ms 轮询状态，抽屉内不确定进度 + 取消；
      不再做 timeout:70000 的同步长轮询 */
@@ -741,7 +886,7 @@ function planSeasons(p) {
     const have = s.existing == null ? eps.filter(e => e.existing).length : int(s.existing);
     return `<div class="season-block">
       <div class="season-head"><b>${esc(s.name || ('第 ' + s.season_number + ' 季'))}</b><span>${total} 集 · 已有 ${have}/${total}</span></div>
-      <div class="ep-grid">${eps.map(e => `<span class="ep ${e.existing ? 'ok' : 'miss'}" title="${e.existing ? '已有' : '缺失'}">${esc(e.label)}</span>`).join('')}</div>
+      <div class="ep-grid">${eps.map(e => `<span class="ep ${e.existing ? 'ok' : 'miss'}" role="img" aria-label="${esc(e.label)} ${e.existing ? '已有' : '缺失'}" title="${e.existing ? '已有' : '缺失'}">${esc(e.label)}</span>`).join('')}</div>
     </div>`;
   }).join('')}</div>`;
 }
@@ -791,7 +936,11 @@ async function runSub(id, btn) {
       if (isBtn) { btn.textContent = '运行中…'; btn.disabled = true; }
       return;
     }
-    const _why = (r && (r.message || r.reason || r.error)) || '可能已在运行或队列未接受，请查看任务页';
+    const _whyRaw = String((r && (r.message || r.reason || r.error)) || '');
+    // P3-55：后端英文原因映射为中文，避免「already running / not found」直接抛给用户
+    const _why = /already\s*running|is\s*running/i.test(_whyRaw) ? '该订阅已在运行，请等本次结束'
+      : /not\s*found|no\s*such/i.test(_whyRaw) ? '未找到该订阅，可能已被删除'
+      : (_whyRaw || '可能已在运行或队列未接受，请查看任务页');
     toast('任务未启动：' + _why, 'warn');
   } catch (e) { toast('启动失败：' + e.message, 'err'); }
   finally { if (isBtn) setBusy(btn, false); delete window._RUNNING_SUBS[int(id)]; }
@@ -961,6 +1110,12 @@ function _selBtnSync() {
     const cntEl = document.getElementById('subBulkCount');
     if (cntEl) cntEl.textContent = SUBSEL.size ? ('已选 ' + SUBSEL.size + ' 项') : '未选择订阅';
   }
+  // 「全选」勾选态跟随实际选择：批量操作 / 筛选裁剪后不会停在旧状态
+  const all = document.getElementById('subSelAll');
+  if (all) {
+    const list = subVisibleList();
+    all.checked = list.length > 0 && list.every(x => SUBSEL.has(int(x.id)));
+  }
 }
 function setSelMode(on) {
   SELMODE = !!on;
@@ -981,7 +1136,7 @@ function sortSubs(list) {
   return arr;
 }
 function selectAllSubs(on) {
-  const list = (SUBFILTER === 'archived') ? SUBARCH : SUBS.filter(subFilterMatch);
+  const list = subVisibleList();
   if (on) setSelMode(true);
   list.forEach(x => { if (on) SUBSEL.add(int(x.id)); else SUBSEL.delete(int(x.id)); });
   if (!on && SUBSEL.size === 0) setSelMode(false);
@@ -1016,7 +1171,9 @@ function _applyProg(prog, allowRender) {
       window.__m06T = setTimeout(function () { try { loadSubs(true); } catch (e) {} }, 500);
     }
   }
-  if (changed && allowRender && (typeof _currentPage === 'undefined' || _currentPage === 'subs')) {
+  // P3-52：非订阅页不再每 1.5s 遍历 268 张卡片（运行态仍在上方更新，回页后首次渲染即校正）
+  if (typeof _currentPage !== 'undefined' && _currentPage !== 'subs') return;
+  if (changed && allowRender) {
     renderSubs();
     return;
   }
@@ -1044,7 +1201,7 @@ async function subBatch(path, enabled, btn, label) {
     const r = await api('/api/pan/subscriptions/batch/' + path, {method: 'POST', body: JSON.stringify(body)});
     if (r && r.ok === false) { toast('操作失败：' + (r.error || '未知错误'), 'err'); return r; }
     toast(label + ' ' + (r.updated != null ? r.updated : (r.deleted || 0)) + ' 个', 'ok');
-    SUBSEL.clear(); loadSubs();
+    SUBSEL.clear(); _selBtnSync(); loadSubs();
     return r;
   } catch (e) { toast('操作失败：' + e.message, 'err'); return null; }
   finally { setBusy(btn, false); }
@@ -1085,13 +1242,15 @@ function setCatSelect(sel, raw) {
 }
 
 function editSub(id) {
-  const x = SUBS.find(s => int(s.id) === int(id)) || null;
+  /* 归档项只存在于 SUBARCH：详情抽屉的「编辑」也要能改规则，不必先恢复订阅 */
+  const x = SUBS.find(s => int(s.id) === int(id)) || SUBARCH.find(s => int(s.id) === int(id)) || null;
   if (!x) { toast('未找到订阅', 'err'); return; }
   openAddSub();
   _EDITING = int(id);
   const _rph = $('#subRenamePreviewHint'); if (_rph) _rph.textContent = '使用当前表单值预览（不保存）';
-  const T = $('#addSubTitle'); if (T) T.textContent = '编辑订阅 · ' + (x.name || '');
+  const T = $('#drawerTitle'); if (T) T.textContent = '编辑订阅 · ' + (x.name || '');
   const ab = $('#addBtn'); if (ab) ab.textContent = '保存修改';
+  const hint = $('#addSubHint'); if (hint) hint.textContent = '修改后保存即可生效（不改变归档 / 停用状态）。';
   const set = (sel, v) => { const e = $(sel); if (e) e.value = (v == null ? '' : v); };
   set('#pn', x.name); set('#pk', x.keyword); set('#pmt', x.media_type || 'tv'); setCatSelect('#pc', x.category);
   set('#pq', x.quality || '2160p'); set('#pseason', int(x.season) || 0); set('#pi', (x.interval_hours == null ? 3 : int(x.interval_hours)));
@@ -1103,9 +1262,8 @@ function editSub(id) {
 async function saveEdit(btn) {
   const id = _EDITING; if (!id) return;
   const name = ($('#pn').value || '').trim(), keyword = ($('#pk').value || '').trim();
-  if (!name || !keyword) { toast('名称和关键词必填', 'err'); return; }
+  if (!_subValidateRequired()) return;
   const cat = ($('#pc').value || '').trim();
-  if (!cat) { toast('请选择分类（决定入库目录）', 'err'); return; }
   setBusy(btn, true, '保存中…');
   try {
     await api('/api/pan/subscriptions/' + id, {method: 'POST', body: JSON.stringify({
@@ -1168,7 +1326,8 @@ async function detailSub(id) {
     html += `<div class="detail-stats"><div class="ds"><b>${ex}</b><span>已有</span></div><div class="ds"><b>${miss}</b><span>缺集</span></div><div class="ds"><b>${total || '—'}</b><span>总集数</span></div><div class="ds"><b>${extra}</b><span>多余</span></div></div>`;
     if (total) html += `<div class="small">完成度 ${pct}%</div><div class="mpbar" style="margin-top:6px"><i style="width:${pct}%"></i></div>`;
     html += `<div class="small" style="margin-top:14px;font-weight:600">最近运行</div>`;
-    if (jobs.length) html += '<div class="detail-jobs">' + jobs.map(j => `<div class="detail-job"><span class="jt">${esc(fmtTime(j.ts) || '')}</span><span><b>${esc(j.status || '')}</b> · ${esc(clip(j.message || '', 120))}</span></div>`).join('') + '</div>';
+    // P3-43：状态用与任务页一致的中文徽标，不再直接显示 done/fail 等英文码
+    if (jobs.length) html += '<div class="detail-jobs">' + jobs.map(j => `<div class="detail-job"><span class="jt">${esc(fmtTime(j.ts) || '')}</span><span>${badge(j.status)} · ${esc(clip(j.message || '', 120))}</span></div>`).join('') + '</div>';
     else html += '<div class="empty">暂无运行记录</div>';
     const _running = ['running', 'stopping'].includes(String(x.last_status));
     openDrawer('订阅详情 · ' + (x.name || ('#' + id)), html, {sub: '只读概览', footer: `<button class="ghost" data-close="1">关闭</button>${_running ? `<button class="ghost" onclick="stopSub(${id},this)">停止</button>` : ''}<button class="ghost" onclick="closeDrawer();editSub(${id})">编辑</button><button class="ghost" onclick="closeDrawer();runSub(${id},null)">执行</button>${miss > 0 ? `<button class="act" onclick="closeDrawer();panPlan(${id},null)">补缺 ${miss}</button>` : ''}`});
@@ -1226,7 +1385,12 @@ function setCron(inputId, btn, val) { const el = $('#' + inputId); if (el) { el.
 function saveFav() { try { localStorage.setItem('subhub.favs', JSON.stringify([...FAV])); } catch (e) {} }
 function toggleFav(id) { id = int(id); if (FAV.has(id)) FAV.delete(id); else FAV.add(id); saveFav(); renderSubs(); }
 function toggleCat(c) { if (COLLAPSE.has(c)) COLLAPSE.delete(c); else COLLAPSE.add(c); try { localStorage.setItem('subhub.collapseCats', JSON.stringify([...COLLAPSE])); } catch (e) {} renderSubs(); }
-function toggleCatGroup(btn) { SUBCATGROUP = !SUBCATGROUP; try { localStorage.setItem('subhub.catgroup', SUBCATGROUP ? '1' : '0'); } catch (e) {} if (btn) btn.classList.toggle('on', SUBCATGROUP); renderSubs(); }
+function toggleCatGroup(btn) {
+  SUBCATGROUP = !SUBCATGROUP; try { localStorage.setItem('subhub.catgroup', SUBCATGROUP ? '1' : '0'); } catch (e) {}
+  const b = btn || $('#subCatGroupBtn');
+  if (b) { b.classList.toggle('on', SUBCATGROUP); b.setAttribute('aria-pressed', SUBCATGROUP ? 'true' : 'false'); }
+  renderSubs();
+}
 function subRowHTML(x) {
   const [st, sc] = subStatus(x);
   const c2 = x.completion || {};
@@ -1237,7 +1401,7 @@ function subRowHTML(x) {
   const missTag = missN > 0 ? ` <span class="chip miss-chip">缺 ${missN}</span>` : '';
   const computingTag = (x.computing === true && !(int(c2.expected) > 0)) ? ' <span class="chip">计算中…</span>' : '';
   const fav = FAV.has(int(x.id));
-  return `<tr><td data-label="名称"><label class="subsel"><input type="checkbox" ${SUBSEL.has(int(x.id)) ? 'checked' : ''} onchange="toggleSubSel(${int(x.id)},this.checked)"></label> <button class="starbtn ${fav ? 'on' : ''}" onclick="toggleFav(${int(x.id)})" title="收藏置顶">★</button> <b>${esc(x.name || '未命名')}</b>${liveTxt}</td><td data-label="关键词" class="small">${esc(x.keyword || '—')}</td><td data-label="分类">${subTypeTag(x)}${subSeasonTag(x)} <span class="tag">${esc(x.category || '未分类')}</span><div class="small">${esc(subQuality(x))}</div></td><td data-label="计划" class="small">${esc(subPlanText(x))}</td><td data-label="状态">${subStatHTML(x)}${missTag}${computingTag}</td><td data-label="上次运行" class="small">${esc(fmtTime(x.last_run))}<br>${esc(subNext(x))}</td><td data-label="操作"><div class="table-actions"><button class="btn-mini" onclick="detailSub(${x.id})">详情</button>${running ? '<button class="btn-mini" disabled>运行中…</button>' : '<button class="btn-mini" onclick="runSub(' + x.id + ',this)">执行</button>'}<button class="btn-mini" onclick="event.stopPropagation();subMenu(event,${x.id})">⋮</button></div></td></tr>`;
+  return `<tr><td data-label="名称"><label class="subsel"><input type="checkbox" aria-label="${esc('选择 ' + (x.name || '订阅'))}" ${SUBSEL.has(int(x.id)) ? 'checked' : ''} onchange="toggleSubSel(${int(x.id)},this.checked)"></label> <button class="starbtn ${fav ? 'on' : ''}" onclick="toggleFav(${int(x.id)})" aria-label="${esc((fav ? '取消收藏置顶 ' : '收藏置顶 ') + (x.name || '订阅'))}" title="收藏置顶">★</button> <b>${esc(x.name || '未命名')}</b>${liveTxt}</td><td data-label="关键词" class="small">${esc(x.keyword || '—')}</td><td data-label="分类">${subTypeTag(x)}${subSeasonTag(x)} <span class="tag">${esc(x.category || '未分类')}</span><div class="small">${esc(subQuality(x))}</div></td><td data-label="计划" class="small">${esc(subPlanText(x))}</td><td data-label="状态">${subStatHTML(x)}${missTag}${computingTag}</td><td data-label="上次运行" class="small">${esc(fmtTime(x.last_run))}<br>${esc(subNext(x))}</td><td data-label="操作"><div class="table-actions"><button class="btn-mini" onclick="detailSub(${x.id})">详情</button>${running ? '<button class="btn-mini" disabled>运行中…</button>' : '<button class="btn-mini" onclick="runSub(' + x.id + ',this)">执行</button>'}<button class="btn-mini" onclick="event.stopPropagation();subMenu(event,${x.id})">⋮</button></div></td></tr>`;
 }
 function renderSubRows(list) {
   if (!SUBCATGROUP) return list.map(subRowHTML).join('');
@@ -1247,7 +1411,7 @@ function renderSubRows(list) {
   let html = '';
   cats.forEach(c => {
     const col = COLLAPSE.has(c);
-    html += `<tr class="grp-row" onclick="toggleCat('${attrJS(c)}')"><td colspan="7"><span class="grp-caret">${col ? '▸' : '▾'}</span> ${esc(c)} <span class="small">${groups[c].length}</span></td></tr>`;
+    html += `<tr class="grp-row"><td colspan="7"><button type="button" class="grp-row-btn" aria-expanded="${col ? 'false' : 'true'}" onclick="toggleCat('${attrJS(c)}')"><span class="grp-caret">${col ? '▸' : '▾'}</span> ${esc(c)} <span class="small">${groups[c].length}</span></button></td></tr>`;
     if (!col) html += groups[c].map(subRowHTML).join('');
   });
   return html;
