@@ -74,7 +74,7 @@ function tmdbCard(c, i) {
   return `<div class="srcard" data-tmdb="${esc(String(c.id))}">
     <div class="srcard-top"><div class="poster poster-sm">${img}</div><div style="min-width:0;flex:1"><div class="sr-title">${esc(t)}${yr}</div><div class="sr-meta">${mt}${vote} · TMDB #${esc(String(c.id))}</div></div></div>
     ${c.overview ? `<div class="small" style="margin-top:4px">${esc(clip(c.overview, 90))}</div>` : ''}
-    <div class="sr-foot"><button class="btn-mini" onclick="tmdbSearch123(${i})">搜索 123 资源</button><button class="act" style="padding:6px 11px;font-size:12px" onclick="tmdbSub(${i},this)">订阅此条目</button></div>
+    <div class="sr-foot"><button class="btn-mini" onclick="tmdbSearch123(${i},this)">搜索 123 资源</button><button class="act" style="padding:6px 11px;font-size:12px" onclick="tmdbSub(${i},this)">订阅此条目</button></div>
   </div>`;
 }
 function renderTmdb() {
@@ -111,19 +111,22 @@ async function searchDirect(btn) {
   if (btn) setBusy(btn, true, '搜索中…');
   try { await search123(kw); } finally { if (btn) setBusy(btn, false); }
 }
-async function tmdbSearch123(i) {
+async function tmdbSearch123(i, btn) {
   const c = TMCAND[i]; if (!c) return;
   TMPICK = i;
   const kw = c.title || c.original_title || ($('#q') ? $('#q').value : '') || '';
   const alt = (c.original_title && c.original_title !== kw) ? c.original_title : '';
   const qi = $('#q'); if (qi) qi.value = kw;
-  const found = await search123(kw);
-  // 中文名无结果时用原名/外文名再搜一次（资源常以原名命名）。
-  if (found === false && alt) {
-    if (qi) qi.value = alt;
-    toast('中文名无结果，换用原名再搜', '');
-    await search123(alt);
-  }
+  if (btn) setBusy(btn, true, '搜索中…');
+  try {
+    const found = await search123(kw);
+    // 中文名无结果时用原名/外文名再搜一次（资源常以原名命名）。
+    if (found === false && alt) {
+      if (qi) qi.value = alt;
+      toast('中文名无结果，换用原名再搜', '');
+      await search123(alt);
+    }
+  } finally { if (btn) setBusy(btn, false); }
 }
 function tmdbSub(i, btn) {
   const c = TMCAND[i]; if (!c) return;
@@ -144,6 +147,10 @@ async function search123(kw) {
   const my = ++SEARCH_REQ;
   if (SEARCH_CTRL) SEARCH_CTRL.abort();
   const ctrl = new AbortController(); SEARCH_CTRL = ctrl;
+  // 发起即显示加载态并清掉旧结果：接口最长 30s，期间若仍是上一关键词的可点结果，
+  // 用户很容易在错误资源上点转存 / 订阅。
+  const box = $('#searchres');
+  if (box) stateView(box, {loading: true, text: '正在搜索 123 分享…'});
   try {
     const r = await api('/api/search?kw=' + encodeURIComponent(kw), {signal: ctrl.signal, timeout: 30000});
     if (my !== SEARCH_REQ) return null;
@@ -176,6 +183,7 @@ async function search123(kw) {
   } catch (e) {
     if (e.name === 'AbortError') return null;
     if (my !== SEARCH_REQ) return null;
+    if (box) stateView(box, {error: e.message, retry: () => search123(kw), text: '搜索失败：' + e.message});
     toast('搜索失败：' + e.message, 'err');
     return null;
   }
@@ -229,8 +237,8 @@ function magnetCard(m, i) {
   const show = (m.show && !String(t).includes(m.show)) ? m.show : '';
   const meta = [m.source || '磁力', show, m.size_text || '', (m.seeders != null ? String(m.seeders) + ' 做种' : ''), ext].filter(Boolean).join(' · ');
   const susp = !!m.suspicious;
-  const warnTag = susp ? `<div class="small" style="color:#f5b544">⚠ ${m.video === false ? '疑似非视频' : '文件过小'}${m.size_text ? '（' + esc(m.size_text) + '）' : ''}，谨慎提交</div>` : '';
-  return `<div class="srcard"${susp ? ' style="opacity:.6"' : ''}>
+  const warnTag = susp ? `<div class="small sr-warn">⚠ ${m.video === false ? '疑似非视频' : '文件过小'}${m.size_text ? '（' + esc(m.size_text) + '）' : ''}，谨慎提交</div>` : '';
+  return `<div class="srcard${susp ? ' susp' : ''}">
     <div class="srcard-top"><div class="poster">🧲</div><div style="min-width:0;flex:1"><div class="sr-title">${hlTitle(t, MAGNET_KW)}</div><div class="sr-meta">${esc(meta)}</div></div></div>
     ${m.category ? `<div class="small">${esc(m.category)}</div>` : ''}
     ${warnTag}
@@ -463,14 +471,14 @@ async function subFromResult(i) {
 let DISC_KIND = 'trending', DISC_MEDIA = 'all', DISC_PAGE = 0, DISC_ITEMS = [], DISC_TP = 0, DISC_LOADING = false, DISC_GEN = 0;
 function setDiscoverMedia(m, btn) {
   DISC_MEDIA = m;
-  $$('#discTypes .chip').forEach(x => x.classList.toggle('on', x === btn));
+  pressSync($$('#discTypes .chip'), btn);
   DISC_PAGE = 0; DISC_ITEMS = []; DISC_TP = 0;
   const g = $('#discoverGrid'); if (g) g.innerHTML = '';
   loadDiscover();
 }
 function setDiscoverKind(k, btn) {
   DISC_KIND = k;
-  $$('#discTabs .chip').forEach(x => x.classList.toggle('on', x === btn));
+  pressSync($$('#discTabs .chip'), btn);
   DISC_PAGE = 0; DISC_ITEMS = []; DISC_TP = 0;
   const g = $('#discoverGrid'); if (g) g.innerHTML = '';
   loadDiscover();
@@ -518,7 +526,7 @@ function discoverCard(c, i) {
   const t = c.title || c.original_title || '未知';
   const img = c.poster ? `<img src="${attr(c.poster)}" alt="" loading="lazy" onerror="this.remove()">` : esc(t.slice(0, 1));
   const vote = c.vote_average ? (' · ★' + c.vote_average) : '';
-  return `<div class="discard" tabindex="0" role="button" aria-label="查看 ${attr(t)} 详情" onclick="openDiscDetail(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openDiscDetail(${i})}"><div class="dposter">${img}<span class="drank">#${i + 1}</span>
+  return `<div class="discard" tabindex="0" role="button" aria-label="查看 ${attr(t)} 详情" onclick="openDiscDetail(${i})" onkeydown="if(event.target===event.currentTarget&&(event.key==='Enter'||event.key===' ')){event.preventDefault();openDiscDetail(${i})}"><div class="dposter">${img}<span class="drank">#${i + 1}</span>
       <button class="dact dact-l" onclick="event.stopPropagation();discSub(${i})" title="订阅" aria-label="订阅">${DICON_SUB}</button>
       <button class="dact dact-r" onclick="event.stopPropagation();discSearch(${i})" title="搜资源" aria-label="搜资源">${DICON_SEARCH}</button></div>
     <div class="dbody"><div class="dtitle" title="${attr(t)}">${esc(t)}</div>

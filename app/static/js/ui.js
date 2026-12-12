@@ -44,8 +44,8 @@ function openDrawer(title, html, opts) {
   const mask = document.createElement('div');
   mask.id = 'drawerMask';
   mask.className = 'drawer-mask';
-  mask.innerHTML = `<div class="drawer" role="dialog" aria-modal="true" aria-label="${esc(title)}">
-    <div class="drawer-head"><div><h3>${esc(title)}</h3>${opts.sub ? `<div class="small">${esc(opts.sub)}</div>` : ''}</div><button class="drawer-close" data-close="1" aria-label="关闭">✕</button></div>
+  mask.innerHTML = `<div class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+    <div class="drawer-head"><div><h3 id="drawerTitle">${esc(title)}</h3>${opts.sub ? `<div class="small">${esc(opts.sub)}</div>` : ''}</div><button class="drawer-close" data-close="1" aria-label="关闭">✕</button></div>
     <div class="drawer-body">${html}</div>
     ${opts.footer ? `<div class="form-actions" style="padding:14px 20px;border-top:1px solid var(--line);margin:0">${opts.footer}</div>` : ''}
   </div>`;
@@ -137,6 +137,11 @@ function promptDialog(message, value, opts) {
 
 function setSubView(v) { SUBVIEW = v; renderSubs(); }
 function setSrView(v) { SRVIEW = v; renderSearch(); }
+
+/* 单选按钮组（筛选 / 视图 / 模式）：切换 .on 的同时同步 aria-pressed，读屏才能听出当前选中项 */
+function pressSync(nodes, onEl) {
+  (nodes || []).forEach(x => { const on = x === onEl; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+}
 
 /* 分享内容预览；pickable=true 时由调用方接收勾选 rel 列表 */
 async function showPreview(sc, rc, opts) {

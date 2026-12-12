@@ -44,12 +44,13 @@ def _q1(q, key, default=None):
         return default
 
 
-def _collect_jobs(since=None, kind=None, status=None, cap=20000, page=500):
+def _collect_jobs(since=None, kind=None, status=None, cap=20000, page=500, review=None):
     """A-22：按同一过滤条件分页累加，取全量行集用于 summary 统计（非仅当页）。"""
     rows, offset = [], 0
     while offset < cap:
         try:
-            batch = db.list_jobs(limit=page, offset=offset, since=since, kind=kind, status=status)
+            batch = db.list_jobs(limit=page, offset=offset, since=since, kind=kind, status=status,
+                                 review=review)
         except Exception as e:
             # A-39：分页累加失败会导致 summary 统计不完整，记录后终止累加。
             log.err("tasks.collect_jobs", e, extra="offset=%s" % offset)
@@ -130,9 +131,11 @@ def handle(h, path, method, q, body):
     if path == "/api/tasks" and method == "GET":
         # A-22：status 下推 SQL；分页取当页，summary 改用同一过滤条件对全量统计，
         # 避免 summary 混入"未按 status 过滤的整页"导致总数与筛选不符。
+        # status 可为逗号分隔的多个状态（前端按筛选分组下推）；review=1 只取待复核。
         _since = _q1(q, "since")
         _kind = _q1(q, "kind")
         _status = _q1(q, "status", "") or None
+        _review = _q1(q, "review", "") in ("1", "true", "yes")
         jobs = db.list_jobs(
             limit=_q1(q, "limit", 200),
             offset=_q1(q, "offset", 0),
@@ -140,10 +143,24 @@ def handle(h, path, method, q, body):
             since=_since,
             kind=_kind,
             status=_status,
+            review=_review,
         )
-        summary_rows = _collect_jobs(_since, _kind, _status)
+        # P2-23：summary 要分页扫全表（每批 500 行、含 detail），而前端只用 counts。
+        # summary=0 时跳过这次全表聚合，响应里 summary 为 None；不传该参数时行为不变。
+        _want_summary = _q1(q, "summary", "1") not in ("0", "false", "no")
+        summary = _summary(_collect_jobs(_since, _kind, _status, review=_review)) if _want_summary else None
+        # counts：全表按状态聚合 + 待复核数（不受 status/review 筛选影响），
+        # 供任务页筛选 chip 显示真实总量，而不是已加载页的局部数字。
+        try:
+            _by = db.job_status_counts() or {}
+            counts = {"by_status": _by, "total": int(sum(_by.values())),
+                      "review": int(db.review_count() or 0)}
+        except Exception as e:
+            log.warn("tasks.counts", e)
+            counts = None
         # R4-E P1-6：/api/jobs 已过 _slim_job，/api/tasks 漏了 —— subs_batch_plan 的 detail
         # 存了参与订阅的完整行（单行可达上百 KB），任务页一次拉 200 行会产生数 MB 响应。
-        h._json(200, {"jobs": [_slim_job(j) for j in jobs], "summary": _summary(summary_rows)})
+        h._json(200, {"jobs": [_slim_job(j) for j in jobs], "summary": summary,
+                      "counts": counts})
         return True
     return False

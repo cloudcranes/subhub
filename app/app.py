@@ -3,6 +3,7 @@
 仅保留：HTTP handler(H)、__main__、unix socket 服务器、SUBHUB_PREFIX 前缀剥离；
 _dispatch 只按顺序调用各 api 组的 handle()。
 """
+import gzip
 import hmac, ipaddress, json, os, re, secrets, sys, threading, time, urllib.parse, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import socketserver
@@ -544,9 +545,37 @@ def _access_log(reqid, method, path, status, ms):
         pass
 
 
+_GZ_CACHE = {}
+_GZ_LOCK = threading.Lock()
+
+
+def _gzip_cached(path, st, raw):
+    """P2-26：静态资源 gzip 结果按 (路径, mtime, 大小) 缓存，避免每次请求重压。"""
+    key = (path, st.st_mtime_ns, st.st_size)
+    with _GZ_LOCK:
+        hit = _GZ_CACHE.get(key)
+    if hit is not None:
+        return hit
+    try:
+        out = gzip.compress(raw, compresslevel=6)
+    except Exception:
+        return None
+    with _GZ_LOCK:
+        if len(_GZ_CACHE) >= 256:
+            _GZ_CACHE.clear()
+        _GZ_CACHE[key] = out
+    return out
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def _accepts_gzip(self):
+        try:
+            return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+        except Exception:
+            return False
 
     def _json(self, code, obj):
         b = json.dumps(obj, ensure_ascii=False).encode()
@@ -554,6 +583,17 @@ class H(BaseHTTPRequestHandler):
         self._resp_started = True
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        # P2-26：JSON 响应按 Accept-Encoding 压缩（≥1KB 才压，小响应压了反而更大）
+        gz = False
+        if len(b) >= 1024 and self._accepts_gzip():
+            try:
+                b = gzip.compress(b, compresslevel=6)
+                gz = True
+            except Exception:
+                pass
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(b)))
         self.send_header("X-Request-Id", getattr(self, "_reqid", "") or "")
         self.end_headers()
@@ -591,22 +631,65 @@ class H(BaseHTTPRequestHandler):
             return self._json(404, {"error": "not found"})
         if not os.path.isfile(p):
             return self._json(404, {"error": "not found"})
+        try:
+            st = os.stat(p)
+        except OSError:
+            return self._json(404, {"error": "not found"})
         with open(p, "rb") as f:
             b = f.read()
         if ctype is None:
             ctype = "text/html" if rel.endswith(".html") else (
                 "application/javascript" if rel.endswith(".js") else (
                     "text/css" if rel.endswith(".css") else "application/octet-stream"))
+        # P2-26：.js / .css 走 gzip + 缓存校验。
+        #   带 ?v=版本 的地址（index.html 加载器生成）URL 唯一 → 一年强缓存 immutable；
+        #   不带版本的手输地址 → no-cache，每次用 ETag 协商，避免升级后拿到旧文件。
+        is_asset = os.path.splitext(rel)[1].lower() in (".js", ".css")
+        cc = None
+        etag = None
+        if rel == "index.html":
+            cc = "no-cache, no-store, must-revalidate"
+        elif is_asset:
+            try:
+                _has_v = bool(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("v"))
+            except Exception:
+                _has_v = False
+            cc = "public, max-age=31536000, immutable" if _has_v else "no-cache"
+            etag = 'W/"%x-%x"' % (st.st_mtime_ns, st.st_size)
+            try:
+                inm = self.headers.get("If-None-Match") or ""
+            except Exception:
+                inm = ""
+            if inm == "*" or etag in [x.strip() for x in inm.split(",")]:
+                self._status = 304
+                self._resp_started = True
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", cc)
+                self.send_header("Vary", "Accept-Encoding")
+                self.end_headers()
+                return
+        body = b
+        gz = False
+        if is_asset and self._accepts_gzip():
+            z = _gzip_cached(p, st, b)
+            if z is not None:
+                body, gz = z, True
         self._status = 200
         self._resp_started = True
         self.send_response(200)
         self.send_header("Content-Type", ctype + "; charset=utf-8")
-        if rel == "index.html":
-            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-        self.send_header("Content-Length", str(len(b)))
+        if cc:
+            self.send_header("Cache-Control", cc)
+        if is_asset:
+            self.send_header("ETag", etag)
+            self.send_header("Vary", "Accept-Encoding")
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Request-Id", getattr(self, "_reqid", "") or "")
         self.end_headers()
-        self.wfile.write(b)
+        self.wfile.write(body)
 
     def _body(self):
         # M-11：Content-Length 解析、长度上限、读取全部纳入受控异常，避免裸 int()/read 崩溃。

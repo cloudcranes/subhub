@@ -1,5 +1,5 @@
 /* organize.js — 123 /EMBY 库级 TMDB 审计与整理 */
-const ORG = { audit: null, cat: '', q: '', onlyIssues: true, sel: new Set(), job: 0, auditTimer: 0, applyTimer: 0, pollGen: 0, applyGen: 0, loadGen: 0 };
+const ORG = { audit: null, cat: '', q: '', onlyIssues: true, sel: new Set(), job: 0, applying: 0, auditTimer: 0, applyTimer: 0, pollGen: 0, applyGen: 0, loadGen: 0 };
 /* R4-E P1-2：审计轮询与整理轮询原本共用 ORG.timer —— 后启动的一方会 clearInterval 掉另一方，
    表现为「整理完成没有 toast / 列表不刷新」或「审计结果不再轮询」。拆成两个独立句柄，各自只停自己。 */
 function orgStopAuditPoll() { if (ORG.auditTimer) { clearInterval(ORG.auditTimer); ORG.auditTimer = 0; } }
@@ -52,7 +52,8 @@ function orgRenderSummary() {
          ['未匹配', s.unmatched || 0], ['不合规', s.noncompliant || 0],
          ['缺集', s.missing_episode || 0], ['重复副本', s.duplicates || 0],
          ['同名版本', s.parallel_versions || 0]].map(([k, v]) =>
-        `<div class="kpi"><div class="kv">${Number(v)}</div><div class="kl">${esc(k)}</div></div>`).join('')}
+        // P3-42：与仪表盘等页一致——标签在上、数值在下
+        `<div class="kpi"><div class="kl">${esc(k)}</div><div class="kv">${Number(v)}</div></div>`).join('')}
     </div>`;
 }
 
@@ -91,7 +92,7 @@ function orgRenderBar() {
     <button class="ghost btn-mini" onclick="orgSelectAll(true)">全选当前</button>
     <button class="ghost btn-mini" onclick="orgSelectAll(false)">清空</button>
     <button class="act btn-mini" onclick="orgPreview()" ${ORG.sel.size ? '' : 'disabled'}>预演选中</button>
-    <button class="primary btn-mini" onclick="orgApply()" ${ORG.sel.size ? '' : 'disabled'}>执行选中</button>`;
+    <button class="primary btn-mini" onclick="orgApply()" ${(ORG.sel.size && !ORG.applying) ? '' : 'disabled'}>${ORG.applying ? '执行中…' : '执行选中'}</button>`;
 }
 
 function orgRender() {
@@ -123,14 +124,15 @@ async function loadOrganize(refresh) {
   }
 }
 
+function orgSetJobText(t) { const box = $('#orgJob'); if (box) box.innerHTML = `<span class="small">${esc(t)}</span>`; }
+
 function orgPoll(jid) {
   orgStopAuditPoll();
   if (!jid) return;
   // P2-26：每轮建新 timer 即作废旧轮次。旧 tick 在 await 返回后若发现代次已变，
   // 不得停掉新一轮轮询（现在只停自己这一路）也不得用旧响应驱动渲染。
   const _gen = ++ORG.pollGen;
-  const box = $('#orgJob');
-  if (box) box.innerHTML = `<span class="small">审计任务 #${jid} 运行中…</span>`;
+  orgSetJobText(`审计任务 #${jid} 运行中…`);
   ORG.auditTimer = setInterval(async () => {
     try {
       const r = await api('/api/jobs/' + jid, { timeout: 12000 });
@@ -138,7 +140,7 @@ function orgPoll(jid) {
       if (!r || !r.ok) return;
       if (r.status === 'running' || r.status === 'queued') return;
       orgStopAuditPoll();   // 只停自己，不误杀整理轮询
-      if (box) box.innerHTML = `<span class="small">${esc(r.message || '审计结束')}</span>`;
+      orgSetJobText(r.message || '审计结束');
       ORG.audit = null;
       await loadOrganize(false);
     } catch (e) { /* 下一次再试 */ }
@@ -152,7 +154,13 @@ function orgSelectAll(on) {
 
 function orgSetCat(v) { ORG.cat = v; orgRenderRows(); orgRenderBar(); }
 function orgSetIssues(on) { ORG.onlyIssues = !!on; orgRenderRows(); }
-function orgSearch(v) { ORG.q = v; orgRenderRows(); }
+let _orgSearchT = 0;
+function orgSearch(v) {
+  ORG.q = v;
+  // P2-10：输入防抖，停止打字 200ms 后才重建审计表
+  clearTimeout(_orgSearchT);
+  _orgSearchT = setTimeout(orgRenderRows, 200);
+}
 
 async function orgPreview() {
   const ids = [...ORG.sel];
@@ -179,13 +187,15 @@ async function orgPreview() {
 async function orgApply() {
   // Phase5：in-flight 守卫——避免并发两次 apply 在同一批条目上（后端 library_apply 无跨请求互斥）。
   if (window._orgApplyBusy) { toast('整理已在进行中，请稍候', 'warn'); return; }
+  // P2-32：整理任务运行期间（可能数分钟）不再接受第二次提交；后端有锁，重复提交只会先提示「已启动」再失败
+  if (ORG.applying) { toast('整理任务 #' + ORG.applying + ' 仍在运行，请等它结束', 'warn'); return; }
   const ids = [...ORG.sel];
   if (!ids.length) return;
   const ok = await confirmDialog(`将对 ${ids.length} 个条目执行目录移动/改名/文件整理。会先生成 manifest，可用 manifest 回滚；确认执行？`, {
     title: '确认整理 123 文件', confirmText: '确认执行'
   });
   if (!ok) return;
-  if (window._orgApplyBusy) { toast('整理已在进行中，请稍候', 'warn'); return; }
+  if (window._orgApplyBusy || ORG.applying) { toast('整理已在进行中，请稍候', 'warn'); return; }
   window._orgApplyBusy = true;
   try {
     const r = await api('/api/library/audit/apply', {
@@ -194,6 +204,9 @@ async function orgApply() {
     if (!r || !r.ok) throw new Error((r && r.error) || '启动失败');
     toast('已启动整理任务 #' + r.job, 'ok');
     ORG.job = Number(r.job || 0);
+    ORG.applying = ORG.job;
+    orgRenderBar();   // 「执行选中」置灰为「执行中…」，选择保留到终态
+    orgSetJobText(`整理任务 #${ORG.job} 运行中…`);
     orgPollApply(ORG.job);
   } catch (e) { toast('执行失败：' + e.message, 'err'); }
   finally { window._orgApplyBusy = false; }
@@ -212,8 +225,15 @@ function orgPollApply(jid) {
       const r = await api('/api/jobs/' + jid, { timeout: 12000 });
       if (_agen !== ORG.applyGen) return;   // 已被新一轮取代
       if (!r || !r.ok) return;
-      if (r.status === 'running' || r.status === 'queued') return;
+      if (r.status === 'running' || r.status === 'queued') {
+        // P2-32：运行中把最新进度写到 #orgJob，页面看得到「在跑」
+        orgSetJobText('整理任务 #' + jid + ' 运行中…' + (r.message ? ' ' + clip(r.message, 60) : ''));
+        return;
+      }
       orgStopApplyPoll();
+      ORG.applying = 0;
+      orgRenderBar();
+      orgSetJobText('整理任务 #' + jid + ' 已结束：' + (r.message || r.status));
       toast(r.message || '整理结束', r.status === 'done' ? 'ok' : 'err');
       ORG.audit = null; ORG.sel.clear();
       await loadOrganize(false);

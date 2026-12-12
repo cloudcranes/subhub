@@ -57,7 +57,18 @@ function renderDash(r, m) {
   }
   if ($('#dashtrend')) {
     const tr = s.trend || [];
-    $('#dashtrend').innerHTML = trendChart(tr);
+    const box = $('#dashtrend');
+    window._dashTrend = tr;
+    box.innerHTML = trendChart(tr, box.clientWidth);
+    // P2-37：折叠时容器宽度为 0（按 300 兜底），展开后按实际宽度重画一次
+    const ob = $('#obsDetails');
+    if (ob && !ob._trendHooked) {
+      ob._trendHooked = true;
+      ob.addEventListener('toggle', () => {
+        const d = $('#dashtrend');
+        if (ob.open && d && window._dashTrend) d.innerHTML = trendChart(window._dashTrend, d.clientWidth);
+      });
+    }
     if ($('#trendstamp')) $('#trendstamp').textContent = '新增 ' + tr.reduce((a, b) => a + (b.moved || 0), 0) + ' 集 · 失败 ' + tr.reduce((a, b) => a + (b.fail || 0), 0) + ' 次';
   }
   if ($('#dashjobs')) {
@@ -65,21 +76,23 @@ function renderDash(r, m) {
     $('#dashjobs').innerHTML = jobsTable(js2.slice(0, 8));
   }
 }
-function trendChart(tr) {
+function trendChart(tr, width) {
   if (!tr || !tr.length) return '<div class="empty small">暂无趋势数据</div>';
   const _tot = tr.reduce((a, b) => a + (b.moved || 0) + (b.fail || 0), 0);
   if (!_tot) return '<div class="trend-empty small">近 7 日暂无转存 / 失败记录</div>';
-  const W = 300, H = 64, pad = 6;
+  // P2-37：viewBox 宽度取容器实际宽度（1:1 绘制），不再固定 300px 居中留白；标签 11px
+  const W = Math.max(300, Math.round(width || 0)), H = 80, pad = 6;
+  const base = H - 16, span = base - 20;   // 柱底 / 柱高上限
   const max = Math.max(1, ...tr.map(x => Math.max(x.moved || 0, x.fail || 0)));
   const n = tr.length, bw = (W - pad * 2) / n;
   let bars = '', dots = '', labels = '';
   tr.forEach((x, i) => {
     const mv = x.moved || 0, fl = x.fail || 0;
-    const bh = Math.max(1, Math.round((mv / max) * (H - 20)));
-    const bx = pad + i * bw + bw * 0.15, by = H - 14 - bh, bwd = bw * 0.7;
+    const bh = Math.max(1, Math.round((mv / max) * span));
+    const bx = pad + i * bw + bw * 0.15, by = base - bh, bwd = bw * 0.7;
     bars += '<rect x="' + bx.toFixed(1) + '" y="' + by.toFixed(1) + '" width="' + bwd.toFixed(1) + '" height="' + bh + '" rx="2" fill="var(--gold)" opacity="0.85"><title>' + x.label + ' 新增 ' + mv + ' 集</title></rect>';
-    if (fl > 0) { const cy = H - 14 - Math.max(2, Math.round((fl / max) * (H - 20))); dots += '<circle cx="' + (bx + bwd / 2).toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="2.6" fill="#f47272"><title>' + x.label + ' 失败 ' + fl + '</title></circle>'; }
-    labels += '<text x="' + (bx + bwd / 2).toFixed(1) + '" y="' + (H - 3) + '" font-size="8" fill="var(--mut2)" text-anchor="middle">' + esc(String(x.label).slice(3)) + '</text>';
+    if (fl > 0) { const cy = base - Math.max(2, Math.round((fl / max) * span)); dots += '<circle cx="' + (bx + bwd / 2).toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="3.2" fill="#f47272"><title>' + x.label + ' 失败 ' + fl + '</title></circle>'; }
+    labels += '<text x="' + (bx + bwd / 2).toFixed(1) + '" y="' + (H - 4) + '" font-size="11" fill="var(--mut2)" text-anchor="middle">' + esc(String(x.label).slice(3)) + '</text>';
   });
   return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="' + H + '" role="img" aria-label="近7日新增集数与失败趋势">' + bars + dots + labels + '</svg><div class="trend-legend small">▮ 新增集数　● 失败次数</div>';
 }

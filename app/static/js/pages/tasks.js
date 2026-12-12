@@ -7,20 +7,35 @@ let TASK_CURSOR = null, TASK_HAS_MORE = false, TASK_MORE_BUSY = false;
 const TASK_PAGE_SIZE = 50;
 
 /* Phase B：运行态中枢事件驱动刷新（仅任务页且 counts 变化才重载，替代原 3s 轮询） */
-let _RT_COUNTS_SIG = '';
+let _RT_COUNTS_SIG = '', _RT_PROG_SIG = '', _RT_LAST_LOAD = 0, _RT_TIMER = null;
+const TASK_RT_MIN_GAP = 5000;   // 两次静默重载的最小间隔（毫秒）
+function _rtStateSig(snap) {
+  const c = (snap && snap.counts) || {};
+  return (c.running || 0) + '/' + (c.queued || 0) + '/' + (c.stopping || 0) + '#' + ((snap && snap.jobs_sig) || '');
+}
+/* P2-23：静默重载节流——最多每 5s 一次；间隔内的状态变化合并成一次尾随刷新。 */
+function taskRuntimeReload() {
+  if (_RT_TIMER) return;
+  const wait = TASK_RT_MIN_GAP - (Date.now() - _RT_LAST_LOAD);
+  if (wait <= 0) { _RT_LAST_LOAD = Date.now(); loadTasks(true); return; }
+  _RT_TIMER = setTimeout(() => {
+    _RT_TIMER = null;
+    if (typeof _currentPage === 'undefined' || _currentPage !== 'tasks') return;
+    _RT_LAST_LOAD = Date.now(); loadTasks(true);
+  }, wait);
+}
 document.addEventListener('subhub:runtime', function (e) {
   if (typeof _currentPage === 'undefined' || _currentPage !== 'tasks') return;
-  const c = (e && e.detail && e.detail.counts) || {};
   // D-16：counts 之外再纳入 jobs_sig（最近 job 的 status/stage/message 版本），
   // counts 不变但某任务状态/信息变化时也能轻量刷新。
-  const jsig = (e && e.detail && e.detail.jobs_sig) || '';
-  // R5E-02：加 progress_sig——转存运行期只更新 progress（moved/total），job.message 不变，
-  // 只比较 counts+jobs_sig 时行内进度条与「已运行 X」在任务结束前不会刷新。
+  const csig = _rtStateSig(e && e.detail);
+  // R5E-02：转存运行期只更新 progress（moved/total），job 行内容不变——这种情况不再整表重载，
+  // 只就地改各行进度条（taskPatchProgress），避免 1.5s 级的全量刷新。
   const psig = (e && e.detail && e.detail.progress_sig) || '';
-  const sig = (c.running || 0) + '/' + (c.queued || 0) + '/' + (c.stopping || 0) + '#' + jsig + '#' + psig;
-  if (sig === _RT_COUNTS_SIG) return;
-  _RT_COUNTS_SIG = sig;
-  loadTasks(true);
+  if (psig !== _RT_PROG_SIG) { _RT_PROG_SIG = psig; taskPatchProgress(); }
+  if (csig === _RT_COUNTS_SIG) return;
+  _RT_COUNTS_SIG = csig;
+  taskRuntimeReload();
 });
 
 /* ---- 渠道 / 类型元信息 ---- */
@@ -46,29 +61,33 @@ const TASK_KIND_META = {
   xunlei_dl:    { label: '迅雷下载', icon: '⇣', color: '#38bdf8', bg: 'rgba(56,189,248,.14)', bd: 'rgba(56,189,248,.34)' },
   xunlei_import:{ label: '迅雷入库', icon: '⇧', color: '#818cf8', bg: 'rgba(129,140,248,.14)', bd: 'rgba(129,140,248,.34)' },
   xunlei_offline:{ label: 'CD2离线', icon: '☁', color: '#38bdf8', bg: 'rgba(56,189,248,.14)', bd: 'rgba(56,189,248,.34)' },
-  xunlei_magnet:{ label: '磁力下载', icon: '🧲', color: '#22d3ee', bg: 'rgba(34,211,238,.14)', bd: 'rgba(34,211,238,.34)' },
-  xunlei_trash_clean:{ label: '回收站清洗', icon: '🧹', color: '#f87171', bg: 'rgba(248,113,113,.14)', bd: 'rgba(248,113,113,.34)' },
+  xunlei_magnet:{ label: '磁力下载', icon: '⇊', color: '#22d3ee', bg: 'rgba(34,211,238,.14)', bd: 'rgba(34,211,238,.34)' },
+  xunlei_trash_clean:{ label: '回收站清洗', icon: '⌫', color: '#f87171', bg: 'rgba(248,113,113,.14)', bd: 'rgba(248,113,113,.34)' },
   download:     { label: '下载',     icon: '⭳', color: '#38bdf8', bg: 'rgba(56,189,248,.12)', bd: 'rgba(56,189,248,.30)' },
   parse:        { label: '解析',     icon: '⌕', color: '#fbbf24', bg: 'rgba(251,191,36,.12)', bd: 'rgba(251,191,36,.30)' },
   strm:         { label: 'STRM 生成', icon: '⌗', color: '#22d3ee', bg: 'rgba(34,211,238,.12)', bd: 'rgba(34,211,238,.30)' },
   settings_save:{ label: '设置保存', icon: '⚙', color: '#94a3b8', bg: 'rgba(148,163,184,.12)', bd: 'rgba(148,163,184,.30)' },
-  cloud_delete: { label: '云删除',   icon: '🗑', color: '#f87171', bg: 'rgba(248,113,113,.12)', bd: 'rgba(248,113,113,.30)' },
+  cloud_delete: { label: '云删除',   icon: '⌦', color: '#f87171', bg: 'rgba(248,113,113,.12)', bd: 'rgba(248,113,113,.30)' },
   sub_cycle:    { label: '订阅循环', icon: '↻', color: '#22d3ee', bg: 'rgba(34,211,238,.12)', bd: 'rgba(34,211,238,.30)' },
   strm_run:     { label: 'STRM 执行', icon: '⌗', color: '#22d3ee', bg: 'rgba(34,211,238,.12)', bd: 'rgba(34,211,238,.30)' },
-  category_paths:{ label: '分类路径', icon: '📁', color: '#fbbf24', bg: 'rgba(251,191,36,.12)', bd: 'rgba(251,191,36,.30)' }
+  category_paths:{ label: '分类路径', icon: '▤', color: '#fbbf24', bg: 'rgba(251,191,36,.12)', bd: 'rgba(251,191,36,.30)' }
 };
 function taskKindMeta(k){ return TASK_KIND_META[k] || { label: '其他任务', icon: '•', color: '#93a1b6', bg: 'rgba(147,161,182,.14)', bd: 'rgba(147,161,182,.32)' }; }
 function taskChMeta(k){ return TASK_CH_META[k] || { label: k || '?', color: '#64748b' }; }
 
+/* 状态 → 筛选分组。前端 chip、本地筛选与下推给后端的 status 列表共用这一张表，
+   避免两处口径漂移；未登记的状态归入 other。 */
+const TASK_STATUS_GROUP = {
+  queued: 'queued', pending: 'queued',
+  running: 'running', stopping: 'running',
+  fail: 'fail', error: 'fail', timeout: 'fail', interrupted: 'fail',
+  done: 'done', ok: 'done', uptodate: 'done',
+  partial: 'partial',   // M-18：部分完成独立，不并入 done
+  stopped: 'stopped', cancelled: 'stopped',    // M-18：已停止独立，不再并入 skip；R5E-04 补 cancelled
+  skip: 'skip', skipped: 'skip', nosource: 'skip'
+};
 function taskStatusKey(s) {
-  if (s === 'queued' || s === 'pending') return 'queued';
-  if (s === 'running' || s === 'stopping') return 'running';
-  if (s === 'fail' || s === 'error' || s === 'timeout' || s === 'interrupted') return 'fail';
-  if (s === 'done' || s === 'ok' || s === 'uptodate') return 'done';
-  if (s === 'partial') return 'partial';   // M-18：部分完成独立，不并入 done
-  if (s === 'stopped' || s === 'cancelled') return 'stopped';    // M-18：已停止独立，不再并入 skip；R5E-04 补 cancelled
-  if (s === 'skip' || s === 'skipped' || s === 'nosource') return 'skip';
-  return 'other';
+  return Object.prototype.hasOwnProperty.call(TASK_STATUS_GROUP, s) ? TASK_STATUS_GROUP[s] : 'other';
 }
 
 /* ---- 结果解析（容错：message 可能是完整/被截断的 JSON，也可能是纯文本）---- */
@@ -163,21 +182,60 @@ function taskVisual(j) {
 }
 
 /* 本地汇总（仅统计展示出来的任务，文件清理类已过滤） */
+function _taskBlankSummary() {
+  return { total: 0, running: 0, queued: 0, fail: 0, done: 0, pending: 0, skipped: 0, stopped: 0, partial: 0, review: 0 };
+}
+function _taskTally(s, key, n) {
+  if (key === 'queued') s.queued += n;
+  else if (key === 'running') s.running += n;
+  else if (key === 'fail') s.fail += n;
+  else if (key === 'done') s.done += n;
+  else if (key === 'skip') s.skipped += n;
+  else if (key === 'stopped') s.stopped += n;
+  else if (key === 'partial') s.partial += n;
+  else s.pending += n;
+}
 function taskSummary(jobs) {
-  const s = { total: jobs.length, running: 0, queued: 0, fail: 0, done: 0, pending: 0, skipped: 0, stopped: 0, partial: 0, review: 0 };
+  const s = _taskBlankSummary();
   jobs.forEach(j => {
     if (Number(j.review) === 1) s.review++;   // P2-4：待复核独立计数（与状态正交）
-    const k = taskStatusKey(j.status);
-    if (k === 'queued') s.queued++;
-    else if (k === 'running') s.running++;
-    else if (k === 'fail') s.fail++;
-    else if (k === 'done') s.done++;
-    else if (k === 'skip') s.skipped++;
-    else if (k === 'stopped') s.stopped++;
-    else if (k === 'partial') s.partial++;
-    else s.pending++;
+    _taskTally(s, taskStatusKey(j.status), 1);
   });
+  s.total = jobs.length;
   return s;
+}
+/* 服务端全表计数（/api/tasks 的 counts）→ chip 数字，口径与 taskSummary 一致；
+   拿不到 counts 时回退到已加载页的本地汇总。 */
+let TASK_COUNTS = null;
+function taskCountsSummary(c) {
+  if (!c || !c.by_status) return null;
+  const s = _taskBlankSummary();
+  Object.keys(c.by_status).forEach(st => {
+    const n = Number(c.by_status[st]) || 0;
+    s.total += n;
+    _taskTally(s, taskStatusKey(st), n);
+  });
+  s.review = Number(c.review) || 0;
+  return s;
+}
+function taskStatsNow() { return taskCountsSummary(TASK_COUNTS) || taskSummary(TASKS); }
+
+/* 筛选下推：按当前 chip 附加 status/review 参数，由服务端对全表过滤并分页，
+   避免「失败任务不在最近 50 条内就筛不出来」。 */
+function taskListUrl() {
+  // summary=0：后端不再为这次请求分页扫全表算 summary（前端只用 counts）
+  let url = '/api/tasks?limit=' + TASK_PAGE_SIZE + '&summary=0';
+  if (TASKFILTER === 'review') url += '&review=1';
+  else if (TASKFILTER !== 'all') {
+    const sts = Object.keys(TASK_STATUS_GROUP).filter(k => TASK_STATUS_GROUP[k] === TASKFILTER);
+    if (sts.length) url += '&status=' + sts.join(',');
+  }
+  return url;
+}
+function taskFilterMatch(j) {
+  if (TASKFILTER === 'all') return true;
+  if (TASKFILTER === 'review') return Number(j.review) === 1;   // P2-4：待复核筛选
+  return taskStatusKey(j.status) === TASKFILTER;
 }
 
 function renderTaskStats(sum) {
@@ -206,6 +264,38 @@ function miniBars(bars, maxN) {
 }
 
 let _TASK_SIG = '';   // F5-2：内容签名缓存
+/* T-01：pan_run 实时 moved/total（消费运行态中枢快照 window.__RUNTIME.progress） */
+function taskProgHtml(j) {
+  if (!j || j.kind !== 'pan_run') return '';
+  const _rt = (typeof window !== 'undefined' && window.__RUNTIME && window.__RUNTIME.progress) || {};
+  const _pr = _rt[j.sid] || _rt[String(j.sid)] || null;
+  return (_pr && Number(_pr.total) > 0)
+    ? `<div class="jprog"><span class="jp-bar"><i style="width:${Math.min(100, Math.round((Number(_pr.moved)||0) * 100 / (Number(_pr.total)||1)))}%"></i></span><span class="jp-num">${Number(_pr.moved)||0}/${Number(_pr.total)||0}${_pr.phase ? ' · ' + esc(String(_pr.phase)) : ''}</span></div>`
+    : '';
+}
+/* P2-23：运行态只有进度变化时，就地改各行进度条，不重载列表 */
+function taskPatchProgress() {
+  const box = $('#joblist'); if (!box) return;
+  const byId = {};
+  TASKS.forEach(j => { byId[Number(j.id)] = j; });
+  box.querySelectorAll('.jobrow[data-job-id]').forEach(el => {
+    const j = byId[Number(el.dataset.jobId)];
+    const cur = el.querySelector('.jprog');
+    if (!j || !cur) return;   // 新出现的进度条交给下一次列表刷新
+    const html = taskProgHtml(j);
+    if (!html) { cur.remove(); return; }
+    if (cur.outerHTML !== html) cur.outerHTML = html;
+  });
+}
+/* P3-44：任务详情轮询只替换本行。若该行已不满足当前筛选（如「运行中」筛下的任务已结束），
+   退回整表重绘，保证列表口径与筛选一致。 */
+function taskPatchRow(id) {
+  const j = TASKS.find(x => Number(x.id) === Number(id));
+  const el = document.querySelector('.jobrow[data-job-id="' + Number(id) + '"]');
+  if (!j || !el || !taskFilterMatch(j)) { renderTasks(); return; }
+  const html = jobRowHTML(j);
+  if (el.outerHTML !== html) el.outerHTML = html;
+}
 /* R4-E P1-7：签名原来用 message.length，等长改写（如「转存中…」→「转存完成」同长度）
    永远不触发重绘；改为内容摘要（djb2 + 长度），与后端 runtime.py 的 md5 摘要意图一致。 */
 function _sigHash(s) {
@@ -215,11 +305,7 @@ function _sigHash(s) {
   return h + ':' + s.length;
 }
 function renderTasks() {
-  const list = TASKS.filter(j => {
-    if (TASKFILTER === 'all') return true;
-    if (TASKFILTER === 'review') return Number(j.review) === 1;   // P2-4：待复核筛选
-    return taskStatusKey(j.status) === TASKFILTER;
-  });
+  const list = TASKS.filter(taskFilterMatch);
   if (!$('#joblist')) return;
   if (!list.length) { _TASK_SIG = ''; stateView('#joblist', {empty: TASKFILTER === 'all' ? '暂无任务' : '没有匹配的任务'}); return; }
   // P2-19：签名需包含 detail/review/ts，否则 jobStartPoll 只更新 detail（行内指标/条形/
@@ -241,15 +327,13 @@ function renderTasks() {
   _TASK_SIG = sig;
   const shown = list;                       // M10：TASKS 已是按页加载的集合，直接展示
   const more = TASK_HAS_MORE ? 1 : 0;
-  $('#joblist').innerHTML = shown.map(j => {
+  $('#joblist').innerHTML = shown.map(jobRowHTML).join('') + (more > 0 ? `<div class="jobmore"><button class="ghost" onclick="taskMore()">加载更多</button></div>` : '');
+}
+/* P3-44：单行渲染独立成函数——任务详情轮询只就地替换本行，不再整表重建（避免滚动跳动/闪烁） */
+function jobRowHTML(j) {
     const v = taskVisual(j);
     const isRun = j.kind === 'pan_run';
-    // T-01：pan_run 实时 moved/total（消费运行态中枢快照 window.__RUNTIME.progress）
-    const _rt = (typeof window !== 'undefined' && window.__RUNTIME && window.__RUNTIME.progress) || {};
-    const _pr = isRun ? (_rt[j.sid] || _rt[String(j.sid)] || null) : null;
-    const _progHtml = (_pr && Number(_pr.total) > 0)
-      ? `<div class="jprog"><span class="jp-bar"><i style="width:${Math.min(100, Math.round((Number(_pr.moved)||0) * 100 / (Number(_pr.total)||1)))}%"></i></span><span class="jp-num">${Number(_pr.moved)||0}/${Number(_pr.total)||0}${_pr.phase ? ' · ' + esc(String(_pr.phase)) : ''}</span></div>`
-      : '';
+    const _progHtml = taskProgHtml(j);
     // 迷你指标（最多 3 个）
     const pills = v.metrics.slice(0, isRun ? 4 : 3).map(m =>
       `<span class="mpill ${m.tone || ''}">${esc(m.label)}<b>${esc(String(m.value))}</b></span>`).join('');
@@ -275,7 +359,16 @@ function renderTasks() {
     const chN = (v.det && Array.isArray(v.det.channels)) ? v.det.channels.length : 0;
     const chanChip = chN ? `<span class="mpill chan" title="点击查看分通道跳过原因">跳过原因 <b>${chN} 通道</b></span>` : '';
     const tgt = (j.target && j.target !== 'reap') ? ' ' + esc(j.target) : '';
-    return `<div class="jobrow click" data-job-id="${Number(j.id)}" tabindex="0" role="button" aria-label="查看任务详情 #${Number(j.id)}" onclick="openJobDetail(${Number(j.id)})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openJobDetail(${Number(j.id)});}">
+    // 可访问性：role=button 的可访问名称取 aria-label，行内文字不会被朗读。
+    // 名称须带上类型、目标、状态与失败摘要，否则读屏只能听到「查看任务详情 #id」。
+    const ariaTxt = '任务 #' + Number(j.id) + ' · ' + v.kindLabel
+      + (j.target && j.target !== 'reap' ? ' · ' + String(j.target) : '')
+      + ' · ' + statusLabel(j.status)
+      + (v.error ? ' · 失败：' + clip(v.error, 60) : '')
+      + (_rf.length ? ' · 命名待修复 ' + _rf.length + ' 项' : '')
+      + (Number(j.review) === 1 ? ' · 待复核' : '')
+      + ' · 查看详情';
+    return `<div class="jobrow click" data-job-id="${Number(j.id)}" tabindex="0" role="button" aria-label="${esc(ariaTxt)}" onclick="openJobDetail(${Number(j.id)})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openJobDetail(${Number(j.id)});}">
       <div class="jk" style="background:${v.km.bg};border-color:${v.km.bd};color:${v.km.color}">${v.km.icon}</div>
       <div class="jt">
         <div class="jtitle"><span class="jkind" style="color:${v.km.color};border-color:${v.km.bd};background:${v.km.bg}">${esc(v.kindLabel)}</span>${tgt}</div>
@@ -285,7 +378,6 @@ function renderTasks() {
       </div>
       <div class="jright">${badge(j.status)}<div class="jtime">${esc(ago(j.ts))}</div><div class="jdur">${esc(jobDuration(j))}</div></div>
     </div>`;
-  }).join('') + (more > 0 ? `<div class="jobmore"><button class="ghost" onclick="taskMore()">加载更多</button></div>` : '');
 }
 async function taskMore() {
   if (TASK_MORE_BUSY || !TASK_HAS_MORE) return;   // M10：请求下一批（服务端 before_id 游标）
@@ -293,7 +385,7 @@ async function taskMore() {
   const _gen = (window._taskListGen = (window._taskListGen || 0) + 1);
   TASK_MORE_BUSY = true;
   try {
-    let url = '/api/tasks?limit=' + TASK_PAGE_SIZE;
+    let url = taskListUrl();
     if (TASK_CURSOR != null) url += '&before_id=' + TASK_CURSOR;
     const r = await api(url, {timeout: 20000});
     // 列表已被 loadTasks 重新加载（代次变化 或 TASKS 首屏已变）→ 丢弃本次追加
@@ -303,7 +395,8 @@ async function taskMore() {
     add.forEach(j => { const id = Number(j.id); if (!seen.has(id)) { TASKS.push(j); seen.add(id); } });
     if (add.length) TASK_CURSOR = Number(add[add.length - 1].id);
     TASK_HAS_MORE = add.length >= TASK_PAGE_SIZE;
-    _TASK_SIG = ''; renderTaskStats(taskSummary(TASKS)); renderTasks();
+    if (r && r.counts) TASK_COUNTS = r.counts;
+    _TASK_SIG = ''; renderTaskStats(taskStatsNow()); renderTasks();
   } catch (e) { toast('加载更多失败：' + e.message, 'err'); }
   finally { TASK_MORE_BUSY = false; }
 }
@@ -323,7 +416,7 @@ function jobDuration(j) {
 function goReview() {
   goPage('tasks');
   TASKFILTER = 'review';
-  $$('#taskfilters .chip').forEach(x => x.classList.toggle('on', x.dataset.s === 'review'));
+  pressSync($$('#taskfilters .chip'), $$('#taskfilters .chip').find(x => x.dataset.s === 'review'));
   loadTasks(true);
 }
 
@@ -331,7 +424,7 @@ async function gotoTask(id) {
   id = Number(id) || 0;
   if (!id) { goPage('tasks'); return; }
   TASKFILTER = 'all';
-  $$('#taskfilters .chip').forEach(x => x.classList.toggle('on', x.dataset.s === 'all'));
+  pressSync($$('#taskfilters .chip'), $$('#taskfilters .chip').find(x => x.dataset.s === 'all'));
   goPage('tasks');
   await loadTasks(true);
   const idx = TASKS.findIndex(j => Number(j.id) === id);
@@ -349,42 +442,76 @@ async function gotoTask(id) {
   });
 }
 
+let TASK_LOADED_FILTER = null;   // 最近一次成功加载（含缓存命中）的筛选
+/* P3-54：任务页顶部状态行（role=status）：首次加载态与静默刷新失败都在页面内可见 */
+function taskNote(t) {
+  const el = $('#tasknote'); if (!el) return;
+  t = t || '';
+  if (el.textContent === t) return;
+  el.textContent = t;
+  el.hidden = !t;
+}
 async function loadTasks(silent) {
   const my = ++TASK_REQ;
   // Phase5：整体重载列表 → 递增分页代次，令在途的 taskMore 追加作废
   window._taskListGen = (window._taskListGen || 0) + 1;
+  // 这次加载会带回此刻的运行态：记下时间与状态签名，避免刚进页又被同一份快照触发一次重载
+  _RT_LAST_LOAD = Date.now();
+  _RT_COUNTS_SIG = _rtStateSig(typeof window !== 'undefined' ? window.__RUNTIME : null);
   try {
     const _c = Cache.get('tasks', 3600000);
-    if (Array.isArray(_c) && _c.length && !TASKS.length) { TASKS = _c; renderTaskStats(taskSummary(TASKS)); renderTasks(); }
+    // 缓存只存「全部」首屏；带筛选时不拿它顶数（否则会显示上一次筛选的子集）
+    if (TASKFILTER === 'all' && Array.isArray(_c) && _c.length && !TASKS.length) { TASKS = _c; TASK_LOADED_FILTER = TASKFILTER; renderTaskStats(taskStatsNow()); renderTasks(); }
   } catch (e) {}
+  // P3-54：首次进入且无缓存时先给加载态，避免看到空卡片分不清「加载中/无任务/故障」
+  if (!TASKS.length && !silent) { _TASK_SIG = ''; stateView('#joblist', {loading: true, text: '正在加载任务…'}); }
   if (TASK_CTRL) TASK_CTRL.abort();
   TASK_CTRL = new AbortController();
   try {
-    const r = await api('/api/tasks?limit=' + TASK_PAGE_SIZE, {signal: TASK_CTRL.signal, timeout: 20000});
+    const r = await api(taskListUrl(), {signal: TASK_CTRL.signal, timeout: 20000});
     if (my !== TASK_REQ) return;
     // M08：reap_apply/reap_purge 纳入任务列表（不再过滤 reap_apply）；M10：首屏按 limit 分页
-    TASKS = (r.jobs || []);
+    const fresh = (r.jobs || []);
+    // P2-35：静默刷新且用户已「加载更多」时，只换首屏、保留已加载的旧页，
+    // 否则每次运行态变化都会把列表重置回第一页、滚动位置丢失。
+    if (silent && TASK_LOADED_FILTER === TASKFILTER && fresh.length && TASKS.length > fresh.length) {
+      const cut = Math.min.apply(null, fresh.map(j => Number(j.id)));
+      TASKS = fresh.concat(TASKS.filter(j => Number(j.id) < cut));
+    } else {
+      TASKS = fresh;
+    }
     TASK_CURSOR = TASKS.length ? Number(TASKS[TASKS.length - 1].id) : null;
-    TASK_HAS_MORE = (r.jobs || []).length >= TASK_PAGE_SIZE;
-    try { Cache.set('tasks', TASKS); } catch (e) {}
-    renderTaskStats(taskSummary(TASKS));
+    TASK_HAS_MORE = fresh.length >= TASK_PAGE_SIZE;
+    try { if (TASKFILTER === 'all') Cache.set('tasks', fresh); } catch (e) {}
+    TASK_COUNTS = (r && r.counts) || null;
+    TASK_LOADED_FILTER = TASKFILTER;
+    taskNote('');
+    renderTaskStats(taskStatsNow());
     renderTasks();
   } catch (e) {
     if (e.name === 'AbortError') return;
     if (my !== TASK_REQ) return;
     // E-1：加载失败清空内容签名，避免下次成功返回内容与旧签名相同时 renderTasks 早退不重绘。
     _TASK_SIG = '';
-    if (!silent) {
-      toast('任务加载失败：' + e.message, 'err');
-      stateView('#joblist', {error: e, retry: () => loadTasks(), text: '任务加载失败：' + e.message});
+    // P3-54：静默刷新失败在页面内提示（不弹 toast，避免运行态轮询每 5s 刷屏）
+    if (silent) { if (TASKS.length) taskNote('刷新失败，显示上次数据：' + e.message); return; }
+    if (TASKS.length && TASK_LOADED_FILTER === TASKFILTER) {
+      // P2-31：已有同一筛选的列表快照：保留，只提示刷新失败
+      toast('刷新失败，当前显示缓存数据：' + e.message, 'warn');
+      return;
     }
+    toast('任务加载失败：' + e.message, 'err');
+    stateView('#joblist', {error: e, retry: () => loadTasks(), text: '任务加载失败：' + e.message});
   }
 }
 
 function setTaskFilter(f, el) {
   TASKFILTER = f;
-  $$('#taskfilters .chip').forEach(x => x.classList.toggle('on', x === el));
-  renderTasks();
+  pressSync($$('#taskfilters .chip'), el);
+  // 筛选下推服务端：已加载页里有匹配就先按新筛选渲染，否则显示加载态；随后拉该筛选的全表首页
+  if (TASKS.some(taskFilterMatch)) renderTasks();
+  else { _TASK_SIG = ''; stateView('#joblist', {loading: true}); }
+  loadTasks();
 }
 
 /* ---- 详情抽屉：可视化面板 ---- */
@@ -502,7 +629,9 @@ function jobDrawerParts(j) {
   const _pt = j.kind === 'pan_transfer';
   const _dest = isPan ? 'subs' : (_pt ? 'search' : (j.kind === 'reap_apply' ? 'reap' : (isXl ? 'search' : 'tasks')));
   const _destLabel = isPan ? '去订阅' : (_pt ? '去资源页' : (j.kind === 'reap_apply' ? '去清理' : (isXl ? '去资源页' : '回任务列表')));
-  footer += `<button class="ghost" onclick="closeDrawer();goPage('${_dest}')">${_destLabel}</button>`;
+  // P3-49：pan_run 带上 sid 直达该订阅详情，不再落到未筛选的整页列表
+  if (isPan && sid) footer += `<button class="ghost" onclick="closeDrawer();goPage('subs');setTimeout(function(){detailSub(${sid});},60)">去订阅</button>`;
+  else footer += `<button class="ghost" onclick="closeDrawer();goPage('${_dest}')">${_destLabel}</button>`;
   footer += `<button class="ghost" data-close="1">关闭</button>`;
   return { v: v, body: body, footer: footer, active: active };
 }
@@ -558,7 +687,7 @@ function jobStartPoll(id) {
       if (bodyEl) bodyEl.innerHTML = parts.body;
       const fas = mask.querySelectorAll('.form-actions');
       if (fas.length) fas[fas.length - 1].innerHTML = parts.footer;
-      renderTaskStats(taskSummary(TASKS)); renderTasks();
+      renderTaskStats(taskStatsNow()); taskPatchRow(id);
       if (!parts.active) _jobStopPollIfMine(_myTimer);
     } catch (e) {}
     finally { _inflight = false; }

@@ -11,7 +11,8 @@ let CLOUD_REQ = 0, CLOUD_CTRL = null;
 
 function setMediaMode(mode, el) {
   MEDIA_MODE = mode === 'cloud' ? 'cloud' : 'feiniu';
-  $$('#mediaModes .chip').forEach(x => x.classList.toggle('on', x.dataset.mode === MEDIA_MODE));
+  const _mm = $$('#mediaModes .chip');
+  pressSync(_mm, _mm.find(x => x.dataset.mode === MEDIA_MODE));
   const fv = $('#feiniuView'), cv = $('#cloudView');
   if (fv) fv.classList.toggle('hidden', MEDIA_MODE !== 'feiniu');
   if (cv) cv.classList.toggle('hidden', MEDIA_MODE !== 'cloud');
@@ -47,8 +48,8 @@ async function loadFeiniuLibs() {
     FEINIU_LIBS = r.libraries || [];
     if (!FEINIU_LIBS.length) { stateView(box, {empty: '飞牛影视暂无媒体库'}); return; }
     const total = FEINIU_LIBS.reduce((n, x) => n + (x.count || (x.tv_count || 0) + (x.movie_count || 0)), 0);
-    box.innerHTML = `<button class="chip on" data-guid="all" onclick="openFeiniuLib('all','全部',this)">全部 <b>${total}</b></button>` +
-      FEINIU_LIBS.map(x => `<button class="chip" data-guid="${esc(x.guid)}" data-title="${esc(x.title)}" onclick="openFeiniuLib(this.dataset.guid,this.dataset.title,this)">${esc(x.title)} <b>${x.count || (x.tv_count || 0) + (x.movie_count || 0)}</b></button>`).join('');
+    box.innerHTML = `<button class="chip on" aria-pressed="true" data-guid="all" onclick="openFeiniuLib('all','全部',this)">全部 <b>${total}</b></button>` +
+      FEINIU_LIBS.map(x => `<button class="chip" aria-pressed="false" data-guid="${esc(x.guid)}" data-title="${esc(x.title)}" onclick="openFeiniuLib(this.dataset.guid,this.dataset.title,this)">${esc(x.title)} <b>${x.count || (x.tv_count || 0) + (x.movie_count || 0)}</b></button>`).join('');
     openFeiniuLib('all', '全部', box.querySelector('.chip'));
   } catch (e) {
     if (e.name === 'AbortError') return;
@@ -63,8 +64,8 @@ function openFeiniuLib(guid, title, el) {
   FEINIU_ITEMS = []; FEINIU_TOTAL = 0; FEINIU_OFF = 0;
   if (ITEM_CTRL) { ITEM_CTRL.abort(); ITEM_CTRL = null; }
   ITEM_REQ++;
-  $$('#flibchips .chip').forEach(x => x.classList.toggle('on', x.dataset.guid === FEINIU_LIB.guid));
-  if (el) el.classList.add('on');
+  const _fc = $$('#flibchips .chip');
+  pressSync(_fc, _fc.find(x => x.dataset.guid === FEINIU_LIB.guid) || el);
   if ($('#fitemgrid')) $('#fitemgrid').innerHTML = '';
   if ($('#fitemhead')) $('#fitemhead').classList.remove('hidden');
   loadFeiniuItems(false);
@@ -138,16 +139,28 @@ function feiniuCard(x, i) {
   const name = feiniuName(x);
   const initial = esc(name.slice(0, 1));
   const img = x.poster ? `<img src="${esc(x.poster)}" alt="${esc(name)}" loading="lazy" onerror="this.remove()">` : '';
-  return `<button class="fitem" onclick="openFeiniuItem('${attrJS(x.guid)}')">
+  return `<button class="fitem" onclick="openFeiniuItem('${attrJS(x.guid)}','${attrJS(name)}')">
     <div class="fposter"><span class="fph">${initial}</span>${img}</div>
     <div class="fname">${esc(name)}</div>
     <div class="fmeta">${esc(x.kind || '')}${x.year ? ' · ' + esc(x.year) : ''}${x.type === 'TV' && x.number_of_seasons ? ' · ' + esc(x.number_of_seasons) + ' 季' : ''}${x.type === 'TV' && int(x.number_of_episodes) ? ' · ' + int(x.number_of_episodes) + ' 集' : ''}</div>
   </button>`;
 }
 
-async function openFeiniuItem(guid) {
+let FEINIU_DETAIL_REQ = 0, FEINIU_DETAIL_CTRL = null;
+async function openFeiniuItem(guid, name) {
+  /* 点击即开抽屉显示加载态（接口最长 30s），失败在抽屉内给重试；
+     重复点击会中止上一个在途请求，避免叠加多个 30s 请求。 */
+  const my = ++FEINIU_DETAIL_REQ;
+  if (FEINIU_DETAIL_CTRL) { try { FEINIU_DETAIL_CTRL.abort(); } catch (e) {} }
+  FEINIU_DETAIL_CTRL = new AbortController();
+  openDrawer('飞牛影视 · ' + (name || '加载中…'),
+    '<div class="stateview sv-loading" role="status" aria-busy="true"><span class="sv-spin"></span>加载条目详情…</div>',
+    {sub: '只读媒体信息'});
+  const _myBody = $('#drawerMask .drawer-body');
+  const _alive = () => (_myBody && document.body.contains(_myBody) && _myBody === $('#drawerMask .drawer-body'));
   try {
-    const d = await api('/api/feiniu/item?guid=' + encodeURIComponent(guid), {timeout: 30000});
+    const d = await api('/api/feiniu/item?guid=' + encodeURIComponent(guid), {signal: FEINIU_DETAIL_CTRL.signal, timeout: 30000});
+    if (my !== FEINIU_DETAIL_REQ || !_alive()) return;
     const epNow = int(d.number_of_episodes) || 0;
     const epText = (d.type === 'TV' && d.number_of_seasons)
       ? (' · ' + esc(d.number_of_seasons) + ' 季 ' + esc(epNow) + ' 集')
@@ -163,8 +176,14 @@ async function openFeiniuItem(guid) {
     } else {
       html += '<div class="small">没有可显示的文件</div>';
     }
-    openDrawer('飞牛影视 · ' + feiniuName(d), html, {sub: '只读媒体信息'});
-  } catch (e) { toast('条目详情加载失败：' + e.message, 'err'); }
+    _myBody.innerHTML = html;
+    const T = $('#drawerTitle'); if (T) T.textContent = '飞牛影视 · ' + feiniuName(d);
+  } catch (e) {
+    if (e.name === 'AbortError' || my !== FEINIU_DETAIL_REQ || !_alive()) return;
+    _myBody.innerHTML = `<div class="notice warn">条目详情加载失败：${esc(e.message)} <button type="button" class="ghost btn-mini" id="fdRetry">重试</button></div>`;
+    const rb = $('#fdRetry');
+    if (rb) rb.onclick = () => { closeDrawer(); openFeiniuItem(guid, name); };
+  }
 }
 
 /* ---- 123 云盘文件浏览（保留原功能） ---- */

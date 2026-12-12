@@ -12,12 +12,19 @@ const PAGE_ALIASES = {
   org: 'organize', discover2: 'discover',
 };
 let _currentPage = 'dash';
+let _navFocus = false, _routed = false;   // P3-51：仅用户导航（非首屏）移动焦点到页面标题
 
 function showPage(t) {
   if (PAGE_ALIASES[t]) t = PAGE_ALIASES[t];
   if (!PAGE_IDS.includes(t)) t = 'dash';
+  const prev = _currentPage;
   _currentPage = t;
-  $$('nav button').forEach(x => x.classList.toggle('active', x.dataset.t === t));
+  // P3-51：桌面导航同样暴露当前页（读屏与辅助技术可判断所在页面）
+  $$('nav button').forEach(x => {
+    const on = x.dataset.t === t;
+    x.classList.toggle('active', on);
+    x.setAttribute('aria-current', on ? 'page' : 'false');
+  });
   $$('#mobileNav button').forEach(x => { const on = x.dataset.t === t; x.classList.toggle('active', on); x.setAttribute('aria-current', on ? 'page' : 'false'); });
   $$('main section').forEach(s => s.classList.toggle('show', s.id === t));
   const title = $('#pagetitle'), sub = $('#pagesub');
@@ -26,7 +33,15 @@ function showPage(t) {
   document.title = (PAGETITLE[t] || 'SubHub') + ' · SubHub';
   const fn = LOADERS[t];
   if (fn) { try { fn(); } catch (e) { console.error(e); } }
+  // 离开订阅页：中止在途 meta / 海报 / 归档请求并停掉详情轮询，免得后台继续同步和重绘
+  if (prev === 'subs' && t !== 'subs' && typeof subLeave === 'function') { try { subLeave(); } catch (e) {} }
   const sb = $('#sidebar'); if (sb) sb.classList.remove('open');
+  syncSideToggle();
+  // P3-51：用户导航（hash 变化）后把焦点移到页面标题，读屏会播报新页面名
+  if (_navFocus) {
+    _navFocus = false;
+    if (title) { try { title.focus({preventScroll: true}); } catch (e) { try { title.focus(); } catch (e2) {} } }
+  }
   window.scrollTo({top: 0, behavior: 'smooth'});
 }
 
@@ -39,6 +54,10 @@ function moreMenu() {
 
 function routeFromHash() {
   const t = (location.hash || '').replace(/^#\/?/, '') || 'dash';
+  // P3-50：浏览器后退/前进切页时关掉详情抽屉，否则遮罩与 inert 仍覆盖已切换的页面
+  if (typeof closeDrawer === 'function' && $('#drawerMask')) { try { closeDrawer(true); } catch (e) {} }
+  _navFocus = _routed;
+  _routed = true;
   showPage(t);
 }
 
@@ -47,7 +66,7 @@ document.querySelectorAll('nav button').forEach(b => {
 });
 document.addEventListener('click', e => {
   const sb = $('#sidebar');
-  if (sb && sb.classList.contains('open') && !e.target.closest('#sidebar') && !e.target.closest('#menuToggle')) sb.classList.remove('open');
+  if (sb && sb.classList.contains('open') && !e.target.closest('#sidebar') && !e.target.closest('#menuToggle')) { sb.classList.remove('open'); syncSideToggle(); }
 });
 window.addEventListener('hashchange', routeFromHash);
 
@@ -58,6 +77,16 @@ function isMobileNav() { return window.matchMedia('(max-width: 760px)').matches;
 function syncSideToggle() {
   const mt = $('#menuToggle');
   if (!mt || !appShell) return;
+  // P3-47：移动端菜单的开合由 .sidebar.open 决定，不能沿用桌面折叠态（否则状态与实际相反）
+  if (isMobileNav()) {
+    const sb = $('#sidebar');
+    const open = !!(sb && sb.classList.contains('open'));
+    mt.setAttribute('aria-expanded', open ? 'true' : 'false');
+    mt.setAttribute('aria-label', open ? '关闭菜单' : '打开菜单');
+    mt.title = open ? '关闭菜单' : '打开菜单';
+    mt.textContent = '☰';
+    return;
+  }
   const collapsed = appShell.classList.contains('side-collapsed');
   mt.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
   mt.setAttribute('aria-label', collapsed ? '展开侧边栏' : '收起侧边栏');
@@ -72,6 +101,8 @@ function setSideCollapsed(v) {
 }
 try { if (localStorage.getItem(SIDE_KEY) === '1' && appShell) appShell.classList.add('side-collapsed'); } catch (e) {}
 syncSideToggle();
+// 跨桌面/移动断点时菜单语义随之切换（P3-47）
+window.addEventListener('resize', syncSideToggle);
 document.querySelectorAll('nav button').forEach(b => {
   const label = (b.textContent || '').trim();
   if (label) { b.title = label; b.setAttribute('aria-label', label); }
@@ -80,7 +111,7 @@ const mt = $('#menuToggle');
 if (mt) mt.onclick = () => {
   const sb = $('#sidebar');
   if (!sb) return;
-  if (isMobileNav()) sb.classList.toggle('open');
+  if (isMobileNav()) { sb.classList.toggle('open'); syncSideToggle(); }
   else setSideCollapsed(!(appShell && appShell.classList.contains('side-collapsed')));
 };
 
@@ -133,6 +164,8 @@ function _syncNotifDot(n) {
   dot.classList.toggle('hidden', u === 0);
   dot.setAttribute('data-count', String(u));
   dot.title = u > 0 ? ('未读 ' + u + ' 条') : '';
+  const bell = $('#notifBell');
+  if (bell) bell.setAttribute('aria-label', u > 0 ? ('通知中心（未读 ' + u + ' 条）') : '通知中心');
 }
 async function notifReadOne(id) {
   // 必须透传原始 id：后端 subs_notify.py 识别 "j<job>" 派生通知；传 0 会被当成
@@ -145,39 +178,75 @@ async function notifReadOne(id) {
   try { await api('/api/notifications/read', {method: 'POST', body: JSON.stringify({id: key})}); } catch (e) {}
 }
 function notifSetKind(k) { _NOTIF_KIND = k || 'all'; renderNotif(); }
+/* 把焦点放回面板内：优先指定元素，其次第一条未读，最后面板里第一个按钮 */
+function _notifFocus(t) {
+  const p = $('#notifPanel'); if (!p || p.classList.contains('hidden')) return;
+  const el = t || p.querySelector('.notif-item.unread') || p.querySelector('button');
+  if (el) { try { el.focus({preventScroll: true}); } catch (e) {} }
+}
 function renderNotif() {
   const p = $('#notifPanel'); if (!p) return;
   const on = _notifOn();
   const kinds = [];
   NOTIFS.forEach(n => { const k = n.kind || '其他'; if (kinds.indexOf(k) < 0) kinds.push(k); });
   const unread = notifUnreadCount();
+  // 重绘会换掉全部节点：先记住焦点是否在面板内、是否停在筛选 chip 上，重绘后放回去，
+  // 否则每 20s 自动刷新一次就把键盘焦点丢到 body。
+  const act = document.activeElement;
+  const hadFocus = !!(act && p.contains(act));
+  const prevKind = (hadFocus && act.dataset) ? (act.dataset.kind || '') : '';
   let filterBar = '';
   if (kinds.length > 1) {
-    const chip = (k, label) => '<button type="button" class="chip' + (_NOTIF_KIND === k ? ' on' : '') + '" data-kind="' + esc(k) + '" onclick="notifSetKind(this.dataset.kind)">' + esc(label) + '</button>';
+    const chip = (k, label) => '<button type="button" class="chip' + (_NOTIF_KIND === k ? ' on' : '') + '" data-kind="' + esc(k) + '" aria-pressed="' + (_NOTIF_KIND === k ? 'true' : 'false') + '" onclick="notifSetKind(this.dataset.kind)">' + esc(label) + '</button>';
     filterBar = '<div class="notif-filter chips" style="padding:6px 14px 0">' + chip('all', '全部') + kinds.map(k => chip(k, k)).join('') + '</div>';
   }
   const head = '<div class="notif-head">通知中心 <span class="small">' + NOTIFS.length + (unread ? ' · 未读 ' + unread : '') + '</span>' +
     '<button class="btn-mini" style="margin-left:auto" onclick="toggleDesktopNotify()" title="完成/失败时桌面通知+提示音">' + (on ? '🔔 桌面通知已开' : '🔕 开启桌面通知') + '</button></div>';
   const list = (_NOTIF_KIND === 'all') ? NOTIFS : NOTIFS.filter(n => (n.kind || '其他') === _NOTIF_KIND);
-  if (!list.length) { p.innerHTML = head + filterBar + '<div class="empty">暂无通知</div>'; return; }
-  p.innerHTML = head + filterBar + list.map(n =>
-    '<div class="notif-item ' + esc(n.level || '') + (n.read ? '' : ' unread') + '"' + (n.read ? '' : ' data-ni="' + esc(_notifIdStr(n)) + '" onclick="notifReadOne(this.dataset.ni)" title="点击标记已读"') + '><span class="ni-dot"></span><div class="ni-body"><div class="ni-t">' + esc(n.text) + '</div><div class="ni-time small">' + esc(ago(n.ts)) + (n.read ? '' : ' · 未读') + '</div></div></div>'
-  ).join('');
+  if (!list.length) { p.innerHTML = head + filterBar + '<div class="empty">暂无通知</div>'; }
+  else {
+    p.innerHTML = head + filterBar + list.map(n => {
+      const cls = 'notif-item ' + esc(n.level || '') + (n.read ? '' : ' unread');
+      const inner = '<span class="ni-dot"></span><div class="ni-body"><div class="ni-t">' + esc(n.text) + '</div><div class="ni-time small">' + esc(ago(n.ts)) + (n.read ? '' : ' · 未读') + '</div></div>';
+      // 未读项用 button：键盘可聚焦、回车可标记已读；已读项只是静态文本
+      return n.read ? '<div class="' + cls + '">' + inner + '</div>'
+        : '<button type="button" class="' + cls + '" data-ni="' + esc(_notifIdStr(n)) + '" aria-label="标记已读：' + attr(n.text) + '" onclick="notifReadOne(this.dataset.ni)" title="点击标记已读">' + inner + '</button>';
+    }).join('');
+  }
+  if (hadFocus) _notifFocus(prevKind ? p.querySelector('.notif-filter [data-kind="' + CSS.escape(prevKind) + '"]') : null);
+}
+function closeNotif(restore) {
+  const p = $('#notifPanel'), b = $('#notifBell'); if (!p || p.classList.contains('hidden')) return;
+  const hadFocus = p.contains(document.activeElement);
+  p.classList.add('hidden'); NOTIF_OPEN = false; _NOTIF_KIND = 'all';
+  if (b) { b.setAttribute('aria-expanded', 'false'); if (restore && hadFocus) { try { b.focus(); } catch (e) {} } }
 }
 function toggleNotif() {
-  const p = $('#notifPanel'); if (!p) return;
-  NOTIF_OPEN = !NOTIF_OPEN;
-  p.classList.toggle('hidden', !NOTIF_OPEN);
-  if (NOTIF_OPEN) {
-    // M-10：打开不再全量已读，逐条点击标记单条已读；红点反映真实未读数
-    loadNotif().then(() => renderNotif());
-  } else {
-    _NOTIF_KIND = 'all';
-  }
+  const p = $('#notifPanel'), b = $('#notifBell'); if (!p) return;
+  if (NOTIF_OPEN) { closeNotif(true); return; }
+  NOTIF_OPEN = true;
+  p.classList.remove('hidden');
+  if (b) b.setAttribute('aria-expanded', 'true');
+  renderNotif();
+  // M-10：打开不再全量已读，逐条点击标记单条已读；红点反映真实未读数
+  loadNotif();
+  _notifFocus(null);
 }
 document.addEventListener('click', e => {
   const p = $('#notifPanel');
-  if (p && !p.classList.contains('hidden') && !e.target.closest('#notifPanel') && !e.target.closest('#notifBell')) { p.classList.add('hidden'); NOTIF_OPEN = false; }
+  if (p && !p.classList.contains('hidden') && !e.target.closest('#notifPanel') && !e.target.closest('#notifBell')) closeNotif(false);
+});
+document.addEventListener('keydown', e => {
+  const p = $('#notifPanel');
+  if (!p || p.classList.contains('hidden')) return;
+  const ck = $('#cmdk');
+  if (ck && !ck.classList.contains('hidden')) return;   // 命令面板在上，先让它处理
+  if (e.key === 'Escape') { e.preventDefault(); closeNotif(true); }
+  else if (e.key === 'Tab') {
+    // 焦点还在铃铛上时按 Tab：直接进面板；已在面板内则循环
+    if (!p.contains(document.activeElement)) { const f = focusables(p)[0]; if (f) { e.preventDefault(); f.focus(); } return; }
+    trapFocus(p, e);
+  }
 });
 setInterval(() => { if (!document.hidden) loadNotif(true); }, 20000);
 loadNotif(true);
@@ -209,7 +278,7 @@ try { applyTheme(themeMode()); } catch (e) { applyTheme('dark'); }
 try { window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', function () { if (themeMode() === 'auto') applyTheme('auto'); }); } catch (e) {}
 
 /* 全局命令面板 ⌘K / Ctrl+K */
-let CMDK_ITEMS = [], CMDK_IDX = 0;
+let CMDK_ITEMS = [], CMDK_IDX = 0, CMDK_PREV = null;
 function _cmdkBuild(q) {
   q = (q || '').trim().toLowerCase();
   const items = [];
@@ -229,30 +298,52 @@ function _cmdkBuild(q) {
   return items;
 }
 function renderCmdk() {
-  const box = $('#cmdkList'); if (!box) return;
-  if (!CMDK_ITEMS.length) { box.innerHTML = '<div class="empty small">无匹配项</div>'; return; }
+  const box = $('#cmdkList'), inp = $('#cmdkInput'); if (!box) return;
+  if (!CMDK_ITEMS.length) {
+    box.innerHTML = '<div class="empty small" role="option" aria-selected="false" aria-disabled="true">无匹配项</div>';
+    if (inp) inp.removeAttribute('aria-activedescendant');
+    return;
+  }
+  // 列表是 listbox：焦点始终留在输入框，用 aria-activedescendant 指出当前项
   box.innerHTML = CMDK_ITEMS.slice(0, 40).map((it, i) =>
-    '<div class="cmdk-item' + (i === CMDK_IDX ? ' on' : '') + '" onclick="cmdkRun(' + i + ')" onmouseenter="CMDK_IDX=' + i + ';renderCmdk()"><span class="ci-ic">' + it.ic + '</span><span class="ci-l">' + esc(it.label) + '</span><span class="ci-h small">' + esc(it.hint) + '</span></div>'
+    '<div class="cmdk-item' + (i === CMDK_IDX ? ' on' : '') + '" role="option" id="cmdkOpt' + i + '" aria-selected="' + (i === CMDK_IDX ? 'true' : 'false') + '" onclick="cmdkRun(' + i + ')" onmouseenter="if(CMDK_IDX!==' + i + '){CMDK_IDX=' + i + ';renderCmdk()}"><span class="ci-ic">' + it.ic + '</span><span class="ci-l">' + esc(it.label) + '</span><span class="ci-h small">' + esc(it.hint) + '</span></div>'
   ).join('');
+  if (inp) inp.setAttribute('aria-activedescendant', 'cmdkOpt' + CMDK_IDX);
+  const on = box.querySelector('.cmdk-item.on');
+  if (on && on.scrollIntoView) on.scrollIntoView({block: 'nearest'});
 }
 function cmdkFilter(v) { CMDK_ITEMS = _cmdkBuild(v); CMDK_IDX = 0; renderCmdk(); }
 function cmdkKey(e) {
   if (e.key === 'ArrowDown') { e.preventDefault(); CMDK_IDX = Math.min(CMDK_IDX + 1, Math.min(CMDK_ITEMS.length, 40) - 1); renderCmdk(); }
   else if (e.key === 'ArrowUp') { e.preventDefault(); CMDK_IDX = Math.max(CMDK_IDX - 1, 0); renderCmdk(); }
   else if (e.key === 'Enter') { e.preventDefault(); cmdkRun(CMDK_IDX); }
-  else if (e.key === 'Escape') { e.preventDefault(); closeCmdk(); }
+  // stopPropagation：只关面板，不让同一次 Esc 再把下层的抽屉 / 对话框一并关掉
+  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeCmdk(); }
 }
 function cmdkRun(i) { const it = CMDK_ITEMS[i]; if (it && it.run) it.run(); }
 function openCmdk() {
   const el = $('#cmdk'); if (!el) return;
+  closeNotif(false);
+  if (el.classList.contains('hidden')) CMDK_PREV = document.activeElement;
   el.classList.remove('hidden');
+  setAppInert(true);   // 模态：面板打开期间应用不可聚焦，Tab 由下面的陷阱限制在面板内
   const inp = $('#cmdkInput'); if (inp) { inp.value = ''; try { inp.focus(); } catch (e) {} }
   CMDK_ITEMS = _cmdkBuild(''); CMDK_IDX = 0; renderCmdk();
 }
-function closeCmdk() { const el = $('#cmdk'); if (el) el.classList.add('hidden'); }
+function closeCmdk() {
+  const el = $('#cmdk'); if (!el || el.classList.contains('hidden')) return;
+  el.classList.add('hidden');
+  // 抽屉 / 对话框仍开着时应用必须保持 inert，否则焦点会跑到遮罩后面
+  if (!$('#drawerMask') && !document.querySelector('.dialog-mask')) setAppInert(false);
+  const prev = CMDK_PREV; CMDK_PREV = null;
+  if (prev && prev !== document.body && document.contains(prev) && !(prev.closest && prev.closest('[inert]'))) { try { prev.focus(); } catch (e) {} }
+}
 document.addEventListener('keydown', e => {
+  const ck = $('#cmdk');
+  const open = !!(ck && !ck.classList.contains('hidden'));
   if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); openCmdk(); }
-  else if (e.key === 'Escape' && $('#cmdk') && !$('#cmdk').classList.contains('hidden')) { closeCmdk(); }
+  else if (open && e.key === 'Escape') { e.preventDefault(); closeCmdk(); }
+  else if (open && e.key === 'Tab') trapFocus(ck.querySelector('.cmdk-box'), e);
 });
 
 routeFromHash();

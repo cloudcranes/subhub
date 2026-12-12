@@ -155,7 +155,8 @@ function jobsTable(js, opts) {
   opts = opts || {};
   if (!js || !js.length) return '<div class="empty">暂无任务</div>';
   return `<div class="table-wrap"><table class="jobs-table"><thead><tr><th>时间</th><th>类型</th><th>目标</th><th>状态</th><th>信息</th></tr></thead><tbody>` +
-    js.map(j => `<tr data-job="${esc(j.id)}" class="job-row" tabindex="0" role="button" onclick="openJobDetail(${Number(j.id)})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openJobDetail(${Number(j.id)});}">
+    // P3-48：保留 tr 的 row 语义（读屏仍可「第几行/列头」导航），只加 tabindex + Enter/空格打开
+    js.map(j => `<tr data-job="${esc(j.id)}" class="job-row" tabindex="0" title="按 Enter 查看任务详情" onclick="openJobDetail(${Number(j.id)})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openJobDetail(${Number(j.id)});}">
       <td class="mono nowrap" data-label="时间">${esc(fmtTime(j.ts))}</td>
       <td data-label="类型"><span class="tag">${esc(j.kind || '')}</span></td>
       <td class="ellipsis" data-label="目标">${esc(j.target || '')}</td>
