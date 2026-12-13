@@ -84,12 +84,15 @@ async function loadFeiniuItems(more) {
   const box = $('#fitemgrid');
   if (!box) return;
   const lib = FEINIU_LIB;
+  // P2-24：缓存键必须区分媒体库 guid 与搜索词 q，否则切换库/搜索会命中上一个库的缓存。
+  const q = ($('#fq') && $('#fq').value.trim()) || '';
+  // 「全部」按库分组横向展示；搜索或选中单个库时仍用平铺网格。
+  if (!more && lib.guid === 'all' && !q) { loadFeiniuGroups(); return; }
+  box.classList.remove('grouped');
   const my = ++ITEM_REQ;
   if (ITEM_CTRL) ITEM_CTRL.abort();
   ITEM_CTRL = new AbortController();
   const offset = more ? FEINIU_OFF : 0;
-  // P2-24：缓存键必须区分媒体库 guid 与搜索词 q，否则切换库/搜索会命中上一个库的缓存。
-  const q = ($('#fq') && $('#fq').value.trim()) || '';
   const _ck = 'media:' + lib.guid + ':' + q;
   let _cacheHit = false;
   if (!more && !FEINIU_ITEMS.length) {
@@ -132,6 +135,55 @@ async function loadFeiniuItems(more) {
   }
 }
 
+/* 「全部」视图：每个媒体库一行，横向排列；标题可点进该库的平铺网格。 */
+async function loadFeiniuGroups() {
+  const box = $('#fitemgrid');
+  if (!box) return;
+  box.classList.add('grouped');
+  const my = ++ITEM_REQ;
+  if (ITEM_CTRL) ITEM_CTRL.abort();
+  ITEM_CTRL = new AbortController();
+  FEINIU_ITEMS = []; FEINIU_OFF = 0;
+  if ($('#fmore')) $('#fmore').classList.add('hidden');
+  const total = FEINIU_LIBS.reduce((n, x) => n + (x.count || (x.tv_count || 0) + (x.movie_count || 0)), 0);
+  FEINIU_TOTAL = total;
+  if ($('#fitemtitle')) $('#fitemtitle').textContent = '全部 · ' + total + ' 条';
+  box.innerHTML = '<div class="loading-block">正在读取媒体库…</div>';
+  const GROUP_N = 12;
+  try {
+    const rows = await Promise.all(FEINIU_LIBS.map(async lib => {
+      try {
+        const r = await api('/api/feiniu/items?library=' + encodeURIComponent(lib.guid) +
+          '&offset=0&limit=' + GROUP_N + '&q=', {signal: ITEM_CTRL.signal, timeout: 30000});
+        return {lib, items: r.items || [], total: r.total || 0};
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        return {lib, items: [], total: 0, error: e.message};
+      }
+    }));
+    if (my !== ITEM_REQ) return;
+    box.innerHTML = rows.map(feiniuGroup).join('');
+  } catch (e) {
+    if (e.name === 'AbortError' || my !== ITEM_REQ) return;
+    stateView(box, {error: e.message, retry: () => loadFeiniuGroups()});
+    toast('媒体库加载失败：' + e.message, 'err');
+  }
+}
+
+function feiniuGroup(g) {
+  const title = g.lib.title || '';
+  const cards = g.items.length
+    ? g.items.map(feiniuCard).join('')
+    : `<div class="small">${g.error ? esc(g.error) : '暂无条目'}</div>`;
+  return `<div class="fgroup">
+    <div class="fgrouphead">
+      <button type="button" class="fgroup-title" onclick="openFeiniuLib('${attrJS(g.lib.guid || '')}','${attrJS(title)}')">${esc(title)}<span>›</span></button>
+      <span class="fgroup-count">${g.total || g.items.length} 条</span>
+    </div>
+    <div class="frow">${cards}</div>
+  </div>`;
+}
+
 function feiniuName(x) {
   const t = (x.title || '').trim(), o = (x.original_title || '').trim();
   return (o && /[\u4e00-\u9fa5]/.test(o) && !/[\u4e00-\u9fa5]/.test(t)) ? o : (t || o || '未命名');
@@ -148,14 +200,31 @@ function mediaSrc(u) {
   return u.startsWith('/api/') ? BASE + u : u;
 }
 
+function feiniuRating(x) {
+  const n = Number(x.vote_average);
+  return n > 0 ? `<span class="frate">${n.toFixed(1)}</span>` : '';
+}
+
+function feiniuMeta(x) {
+  const parts = [];
+  if (x.type === 'TV') {
+    const s = int(x.number_of_seasons), e = int(x.number_of_episodes);
+    if (s > 1) parts.push('共 ' + s + ' 季');
+    else if (e) parts.push('共 ' + e + ' 集');
+    else if (s) parts.push('共 ' + s + ' 季');
+  }
+  if (x.year) parts.push(x.year);
+  return parts.join(' · ');
+}
+
 function feiniuCard(x, i) {
   const name = feiniuName(x);
   const initial = esc(name.slice(0, 1));
   const img = x.poster ? `<img src="${esc(mediaSrc(x.poster))}" alt="${esc(name)}" loading="lazy" onerror="this.remove()">` : '';
   return `<button class="fitem" onclick="openFeiniuItem('${attrJS(x.guid)}','${attrJS(name)}')">
-    <div class="fposter"><span class="fph">${initial}</span>${img}</div>
+    <div class="fposter"><span class="fph">${initial}</span>${feiniuRating(x)}${img}</div>
     <div class="fname">${esc(name)}</div>
-    <div class="fmeta">${esc(x.kind || '')}${x.year ? ' · ' + esc(x.year) : ''}${x.type === 'TV' && x.number_of_seasons ? ' · ' + esc(x.number_of_seasons) + ' 季' : ''}${x.type === 'TV' && int(x.number_of_episodes) ? ' · ' + int(x.number_of_episodes) + ' 集' : ''}</div>
+    <div class="fmeta">${esc(feiniuMeta(x))}</div>
   </button>`;
 }
 
