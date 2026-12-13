@@ -11,6 +11,7 @@ from services import notify
 def _cfg(monkeypatch, **over):
     vals = {
         "NOTIFY_PUSH_URL": "",
+        "NOTIFY_TASK_TYPES": "",
         "NOTIFY_FEISHU_WEBHOOK": "",
         "NOTIFY_TG_TOKEN": "",
         "NOTIFY_TG_CHAT": "",
@@ -150,6 +151,50 @@ def test_send_task_keeps_poster_inline_in_single_message(monkeypatch):
                      poster="https://image.tmdb.org/t/p/w500/p.jpg")
     assert seen["md"].startswith("![海报](https://image.tmdb.org/t/p/w500/p.jpg)\n")
     assert "image" not in seen
+
+
+def test_send_task_skips_unselected_type(monkeypatch):
+    _cfg(monkeypatch, NOTIFY_TASK_TYPES="ok,magnet")
+    called = []
+
+    def _send(*a, **k):
+        called.append(1)
+        return {"ok": True, "queued": True}
+
+    monkeypatch.setattr(notify, "send", _send)
+    r = notify.send_task("skip", "某剧", "123 无可用候选")
+    assert r.get("skipped") is True and r.get("ok") is True
+    assert called == []
+
+
+def test_send_task_sends_selected_type(monkeypatch):
+    _cfg(monkeypatch, NOTIFY_TASK_TYPES="skip")
+    seen = {}
+
+    def _send(text, title="", on_done=None, md=None):
+        seen.update(text=text, title=title, md=md)
+        return {"ok": True, "queued": True}
+
+    monkeypatch.setattr(notify, "send", _send)
+    notify.send_task("skip", "某剧", "123 无可用候选")
+    assert "订阅：某剧" in seen["text"]
+    assert seen["title"].startswith("⏭️ SubHub 跳过 · 某剧")
+
+
+def test_send_task_none_disables_all_types(monkeypatch):
+    _cfg(monkeypatch, NOTIFY_TASK_TYPES="none")
+    called = []
+    monkeypatch.setattr(notify, "send", lambda *a, **k: called.append(1) or {"ok": True})
+    assert notify.send_task("ok", "某剧", "完成").get("skipped") is True
+    assert called == []
+
+
+def test_settings_validates_task_types():
+    from api import settings as st
+    assert st._chk_notify_types("NOTIFY_TASK_TYPES", "") is None
+    assert st._chk_notify_types("NOTIFY_TASK_TYPES", "ok,skip") is None
+    assert st._chk_notify_types("NOTIFY_TASK_TYPES", "none") is None
+    assert st._chk_notify_types("NOTIFY_TASK_TYPES", "ok,bogus")
 
 
 def test_transfer_task_notifications_go_through_template():

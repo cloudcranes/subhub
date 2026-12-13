@@ -324,6 +324,20 @@ def _chk_source_list(key, sv):
     return None
 
 
+def _chk_notify_types(key, sv):
+    """任务通知类型：逗号分隔且必须是已知类型；允许留空（全部）与 none（全部关闭）。"""
+    s = str(sv or "").strip()
+    if not s or s.lower() == "none":
+        return None
+    from services import notify as _n
+    allowed = set(_n.TASK_TYPES)
+    bad = [p.strip() for p in re.split(r"[,;\s]+", s)
+           if p.strip() and p.strip().lower() not in allowed]
+    if bad:
+        return "字段 %s 含未知通知类型：%s" % (key, ", ".join(bad[:8]))
+    return None
+
+
 def _chk_abs_path_opt(key, sv):
     """v2.28.1：允许留空（留空 = 用默认 Cookie 路径），非空时必须是绝对路径。"""
     if not sv:
@@ -347,6 +361,8 @@ _ENV_CHECKS["TMDB_API_BASE"] = _chk_http_url
 _ENV_CHECKS["JIAOFU_COOKIE_FILE"] = _chk_abs_path_opt
 # v2.29.0：PanSou 排除源列表
 _ENV_CHECKS["PANSOU_EXCLUDE_SOURCES"] = _chk_source_list
+# v2.37.0：任务通知类型白名单
+_ENV_CHECKS["NOTIFY_TASK_TYPES"] = _chk_notify_types
 # B4-P0-4：路径语义校验（允许留空 = 用默认值；非空必须绝对路径、无 ..、无空白控制字符）。
 # 「谁能改」由 _LOCAL_ONLY_KEYS 在 POST 循环里另行收紧。
 _ENV_CHECKS["STRM_ROOT"] = _chk_abs_path_opt
