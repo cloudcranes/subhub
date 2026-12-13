@@ -1,0 +1,3 @@
+# fnOS 命令脚本必须保持 LF：Windows 检出的 CRLF 会让 bash 报语法错误。
+cmd/* text eol=lf
+*.sh text eol=lf
