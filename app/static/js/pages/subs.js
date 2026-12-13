@@ -649,16 +649,55 @@ function _subValidateRequired() {
   if (first) { try { first.focus(); } catch (e) {} return false; }
   return true;
 }
+/* 新增订阅：类型由 TMDB 条目带出时，同步按条目信息自动识别分类；
+   识别失败或用户已手选时保持原值，分类仍可修改。 */
+let ADD_CAT_REQ = 0;
+async function autoPickCat(name, mediaType, tmdbId) {
+  const pc = $('#pc');
+  if (!pc || pc.value) return;
+  const my = ++ADD_CAT_REQ;
+  const hint = $('#pcHint');
+  if (hint) { hint.hidden = false; hint.textContent = '正在自动识别分类…'; }
+  const cat = await guessCat(name, mediaType, tmdbId);
+  if (my !== ADD_CAT_REQ) return;
+  const cur = $('#pc');
+  if (!cur || cur !== pc || cur.value) {
+    if (hint && (!cur || !cur.value)) { hint.textContent = ''; hint.hidden = true; }
+    return;
+  }
+  if (cat) {
+    cur.value = cat;
+    cur.dataset.auto = '1';
+    _subFieldError('pc', '');
+    if (hint) { hint.textContent = '已按条目信息自动选择，可修改'; hint.hidden = false; }
+  } else if (hint) {
+    hint.textContent = '未能自动识别，请手动选择';
+    hint.hidden = false;
+  }
+}
+function autoPickCatFromForm() {
+  const name = ((($('#pn') || {}).value || '').trim()) || ((($('#pk') || {}).value || '').trim());
+  const mt = ($('#pmt') || {}).value || 'tv';
+  if (name) autoPickCat(name, mt, 0);
+}
+function catTouched() {
+  ADD_CAT_REQ++;
+  _subFieldError('pc', '');
+  const pc = $('#pc'); if (pc) delete pc.dataset.auto;
+  const h = $('#pcHint'); if (h) { h.hidden = true; h.textContent = ''; }
+}
+
 function openAddSub() {
   _EDITING = 0;
+  ADD_CAT_REQ++;
   const pcOpts = '<option value="">请选择分类</option>' + CATS.map(c => `<option value="${attr(c)}">${esc(c)}</option>`).join('');
   openDrawer('新增订阅', `
     <div class="small" style="margin-bottom:8px">名称和关键词必填，规则可留空</div>
     <div class="form-grid">
-      <label class="field"><span>名称</span><input id="pn" required aria-required="true" aria-describedby="pnErr" placeholder="例如：末路兼职" oninput="_subFieldError('pn','')"><span class="field-err" id="pnErr" role="alert" hidden></span></label>
-      <label class="field"><span>搜索关键词</span><input id="pk" required aria-required="true" aria-describedby="pkErr" placeholder="剧名 / 关键词" oninput="_subFieldError('pk','')"><span class="field-err" id="pkErr" role="alert" hidden></span></label>
+      <label class="field"><span>名称</span><input id="pn" required aria-required="true" aria-describedby="pnErr" placeholder="例如：末路兼职" oninput="_subFieldError('pn','')" onblur="autoPickCatFromForm()"><span class="field-err" id="pnErr" role="alert" hidden></span></label>
+      <label class="field"><span>搜索关键词</span><input id="pk" required aria-required="true" aria-describedby="pkErr" placeholder="剧名 / 关键词" oninput="_subFieldError('pk','')" onblur="autoPickCatFromForm()"><span class="field-err" id="pkErr" role="alert" hidden></span></label>
       <label class="field"><span>类型</span><select id="pmt"><option value="tv" selected>剧集</option><option value="movie">电影</option></select></label>
-      <label class="field"><span>分类</span><select id="pc" required aria-required="true" aria-describedby="pcErr"></select><span class="field-err" id="pcErr" role="alert" hidden></span></label>
+      <label class="field"><span>分类</span><select id="pc" required aria-required="true" aria-describedby="pcErr" onchange="catTouched()"></select><span class="field-err" id="pcErr" role="alert" hidden></span><span class="small" id="pcHint" hidden></span></label>
       <label class="field"><span>清晰度</span><select id="pq"><option value="2160p" selected>2160p / 4K 优先</option><option value="1080p">1080p 优先</option><option value="auto">自动</option></select></label>
       <label class="field" id="pseasonField"><span>第几季（0=全部季）</span><input id="pseason" type="number" value="0" min="0" placeholder="例如：2"></label>
       <label class="field"><span>间隔（小时）</span><input id="pi" type="number" value="3" min="1"></label>
@@ -680,7 +719,14 @@ function openAddSub() {
   const pi = $('#pi'); if (pi) pi.value = '12';
   const pq = $('#pq'); if (pq) pq.value = '2160p';
   const ps = $('#pseason'); if (ps) ps.value = '0';
-  const pmt = $('#pmt'); if (pmt) { pmt.onchange = syncSeasonField; }
+  const pmt = $('#pmt'); if (pmt) {
+    pmt.onchange = function () {
+      syncSeasonField();
+      // 类型改变后，若分类是上次自动识别的，清空并按新类型重识别。
+      const pc = $('#pc');
+      if (pc && pc.dataset.auto === '1') { pc.value = ''; delete pc.dataset.auto; autoPickCatFromForm(); }
+    };
+  }
   syncSeasonField();
   setTimeout(() => { const e = $('#pn'); if (e) e.focus(); }, 50);
 }

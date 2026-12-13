@@ -195,6 +195,20 @@ def test_guess_category(env):
     assert ret is True and h.code == 200 and h.obj["category"] == "日番"
 
 
+def test_guess_category_forwards_media(env, monkeypatch):
+    seen = {}
+
+    def fake(name, media_type="", tmdb_id=0):
+        seen.update({"name": name, "media_type": media_type, "tmdb_id": tmdb_id})
+        return "动画电影"
+
+    monkeypatch.setattr(env.tmdb, "guess_category", fake)
+    ret, h = _call(env, "/api/pan/guess_category", "GET",
+                   q={"name": ["某电影"], "media_type": ["movie"], "tmdb_id": ["42"]})
+    assert ret is True and h.code == 200 and h.obj["category"] == "动画电影"
+    assert seen == {"name": "某电影", "media_type": "movie", "tmdb_id": 42}
+
+
 def test_share_parse(env, monkeypatch):
     monkeypatch.setattr(env.pan, "parse_share",
                         lambda u, p: {"shareCode": "abc", "receiveCode": ""})

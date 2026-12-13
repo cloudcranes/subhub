@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub
 desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
-changelog = 2.39.2 Media "All" view now shows each library as a horizontal row with rating and episode counts; 2.39.1 Fix media posters returning 401 under the /app/subhub gateway prefix; 2.39.0 Media library can connect to the Feiniu Media HTTP API (login, request signing, poster proxy), falling back to the local database when unavailable
+changelog = 2.39.3 Auto-detect the category when adding a subscription from a TMDB entry (still editable); 2.39.2 Media "All" view now shows each library as a horizontal row with rating and episode counts; 2.39.1 Fix media posters returning 401 under the /app/subhub gateway prefix; 2.39.0 Media library can connect to the Feiniu Media HTTP API (login, request signing, poster proxy), falling back to the local database when unavailable
 
 [entry]
 title = SubHub

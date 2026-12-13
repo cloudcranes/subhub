@@ -134,9 +134,11 @@ function tmdbSub(i, btn) {
   setTimeout(() => {
     const pn = $('#pn'); if (pn) pn.value = t;
     const pk = $('#pk'); if (pk) pk.value = t;
-    const pmt = $('#pmt'); if (pmt) { pmt.value = c.media_type === 'movie' ? 'movie' : 'tv'; if (pmt.onchange) pmt.onchange(); }
+    const mt = c.media_type === 'movie' ? 'movie' : 'tv';
+    const pmt = $('#pmt'); if (pmt) pmt.value = mt;
+    if (typeof syncSeasonField === 'function') syncSeasonField();
     const pf = $('#ptmdb'); if (pf) pf.value = String(c.id);
-    const pc = $('#pc'); if (pc && c.media_type === 'movie') pc.value = '';
+    autoPickCat(t, mt, c.id);
     if (pn) pn.focus();
   }, 60);
 }
@@ -187,9 +189,15 @@ async function search123(kw) {
     return null;
   }
 }
-async function guessCat(name) {
+async function guessCat(name, mediaType, tmdbId) {
   name = (name || '').trim(); if (!name) return '';
-  try { const r = await api('/api/pan/guess_category?name=' + encodeURIComponent(name)); return (r && r.category) || ''; } catch (e) { return ''; }
+  try {
+    let u = '/api/pan/guess_category?name=' + encodeURIComponent(name);
+    if (mediaType) u += '&media_type=' + encodeURIComponent(mediaType);
+    if (tmdbId) u += '&tmdb_id=' + encodeURIComponent(tmdbId);
+    const r = await api(u);
+    return (r && r.category) || '';
+  } catch (e) { return ''; }
 }
 async function searchPreview(i) {
   const l = SEARCH[i];
@@ -568,9 +576,11 @@ function discSub(i) {
   setTimeout(() => {
     const pn = $('#pn'); if (pn) pn.value = c.title;
     const pk = $('#pk'); if (pk) pk.value = c.title;
-    const pmt = $('#pmt'); if (pmt) { pmt.value = c.media_type === 'movie' ? 'movie' : 'tv'; if (pmt.onchange) pmt.onchange(); }
+    const mt = c.media_type === 'movie' ? 'movie' : 'tv';
+    const pmt = $('#pmt'); if (pmt) pmt.value = mt;
+    if (typeof syncSeasonField === 'function') syncSeasonField();
     const pf = $('#ptmdb'); if (pf) pf.value = String(c.id || '');
-    const pc = $('#pc'); if (pc && c.media_type === 'movie') pc.value = '';
+    autoPickCat(c.title, mt, c.id || 0);
     if (pn) pn.focus();
   }, 60);
 }

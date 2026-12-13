@@ -794,7 +794,7 @@ def discover(kind="trending", page=1, media="all"):
 
 
 # ── 分类自动判断（供手动 123 分享 / 搜索转存默认分类）──────────────────────────
-def guess_category(name, media_type=""):
+def guess_category(name, media_type="", tmdb_id=0):
     """根据标题用 TMDB 推断应转入的分类（国漫/日番/国产剧/日韩剧/欧美剧/华语电影/外语电影/动画电影）。
 
     日本动画 → 日番；国产动画 → 国漫；日本/韩国真人剧 → 日韩剧；
@@ -806,7 +806,11 @@ def guess_category(name, media_type=""):
     cand = None
     mt = str(media_type or "").lower()
     if mt in ("tv", "movie"):
-        cand = {"media_type": mt, "id": 0, "title": name}
+        try:
+            tid = int(tmdb_id or 0)
+        except Exception:
+            tid = 0
+        cand = {"media_type": mt, "id": tid, "title": name}
     else:
         try:
             rows = search_candidates(name, 6)
