@@ -89,6 +89,7 @@ def test_check_newer_and_cache(monkeypatch):
     r2 = updater.check()
     assert r2["cached"] is True
     assert len(calls) == 1, "缓存期内不应重复请求 GitHub"
+    assert "?t=" in calls[0], "latest 请求必须带时间戳绕过 CDN 缓存"
 
 
 def test_check_rejects_bad_sha(monkeypatch):
@@ -135,6 +136,22 @@ def test_extract_and_validate_ok(tmp_path, monkeypatch):
     assert (Path(stage) / "app" / ".env.example").is_file()
     assert (Path(stage) / "root" / "manifest").is_file()
     assert (Path(stage) / "root" / "cmd" / "self_update").is_file()
+
+
+def test_prepare_runner_prefers_stage_and_normalizes(tmp_path, monkeypatch):
+    monkeypatch.setattr(updater, "UPDATE_DIR", str(tmp_path / "updates"))
+    stage_cmd = tmp_path / "updates" / "2.39.0" / "stage" / "root" / "cmd"
+    stage_cmd.mkdir(parents=True)
+    (stage_cmd / "self_update").write_bytes(
+        b"#!/bin/bash\r\nset -u\r\necho ok\r\n")
+    here_cmd = tmp_path / "app" / "cmd"
+    here_cmd.mkdir(parents=True)
+    (here_cmd / "self_update").write_bytes(b"#!/bin/bash\nset -u\n")
+    monkeypatch.setattr(updater, "HERE", str(tmp_path / "app"))
+    dst = updater._prepare_runner("2.39.0")
+    data = Path(dst).read_bytes()
+    assert b"\r" not in data
+    assert data == b"#!/bin/bash\nset -u\necho ok\n", "应优先使用安装包自带执行器"
 
 
 def test_extract_rejects_wrong_version(tmp_path, monkeypatch):

@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub 统一订阅
 desc = 影视统一订阅控制台：MoviePilot(PT/BT) + 网盘(搜索/转存) + CloudDrive2 + SmartStrm + 飞牛影视 一体化编排
-changelog = 2.38.1 应用更新卡片显示上次检查时间；用于验证 GitHub Actions 发布与应用内升级链路
+changelog = 2.38.2 检查更新加时间戳绕过 GitHub CDN 缓存；更新执行器统一 LF 并优先使用安装包自带版本，修复 CRLF 导致的安装失败
 
 [entry]
 title = SubHub 统一订阅

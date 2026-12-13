@@ -154,7 +154,9 @@ def check(force=False):
         out = dict(_CACHE["data"])
         out["cached"] = True
         return out
-    raw, err = _fetch_json(_asset_url("version.json"))
+    # GitHub 的 latest/download 重定向会被 CDN 缓存数分钟；新 Release 发布后
+    # 直接请求常拿到上一版 version.json。追加时间戳绕开缓存（tag 级下载不受影响）。
+    raw, err = _fetch_json(_asset_url("version.json") + "?t=%d" % int(now))
     if raw is None:
         return {"ok": False, "current": VERSION, "error": err}
     meta, err = _normalize_check(raw)
@@ -455,8 +457,14 @@ def _validate_no_secrets(base):
 
 
 def _prepare_runner(ver):
-    """把执行器复制到持久化目录，避免覆盖 APPDEST/cmd 时截断正在运行的脚本。"""
-    candidates = (os.path.join(HERE, "cmd", "self_update"),
+    """把执行器复制到持久化目录，避免覆盖 APPDEST/cmd 时截断正在运行的脚本。
+
+    优先使用本次安装包自带的执行器（与目标版本配套），并统一转为 LF：
+    Windows 检出或手工部署的旧执行器可能是 CRLF，bash 会直接语法报错。
+    """
+    work = os.path.join(UPDATE_DIR, ver)
+    candidates = (os.path.join(work, "stage", "root", "cmd", "self_update"),
+                  os.path.join(HERE, "cmd", "self_update"),
                   os.path.join(os.path.dirname(HERE), "cmd", "self_update"))
     src = ""
     for p in candidates:
@@ -465,11 +473,23 @@ def _prepare_runner(ver):
             break
     if not src:
         raise RuntimeError("安装包缺少 cmd/self_update 执行器")
-    work = os.path.join(UPDATE_DIR, ver)
     os.makedirs(work, exist_ok=True)
     dst = os.path.join(work, "self_update.sh")
-    shutil.copy2(src, dst)
+    with open(src, "rb") as f:
+        data = f.read()
+    data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    with open(dst, "wb") as f:
+        f.write(data)
     os.chmod(dst, 0o755)
+    if shutil.which("bash"):
+        try:
+            chk = subprocess.run(["bash", "-n", dst], capture_output=True,
+                                 timeout=10)
+        except Exception as e:
+            raise RuntimeError("更新执行器校验失败：%s" % e)
+        if chk.returncode != 0:
+            msg = (chk.stderr or b"").decode("utf-8", "replace").strip()
+            raise RuntimeError("更新执行器语法错误：%s" % msg[:300])
     return dst
 
 

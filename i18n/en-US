@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub
 desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
-changelog = 2.38.1 Update card shows the last check time; verifies the GitHub Actions release and in-app upgrade path
+changelog = 2.38.2 Update check bypasses GitHub CDN cache with a timestamp; the update runner is normalized to LF and taken from the package, fixing CRLF install failures
 
 [entry]
 title = SubHub
