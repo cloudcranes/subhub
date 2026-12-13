@@ -22,3 +22,20 @@ def test_quark_download_source_is_disabled(monkeypatch):
     monkeypatch.setitem(config.ENV, "PAN_TRANSFER_SOURCES", "123,xunlei")
     assert downloads_api._download_source_allowed("quark") is False
     assert downloads_api._download_source_allowed("123") is True
+
+
+def test_source_advice_only_lists_allowed_sources(monkeypatch):
+    monkeypatch.setitem(config.ENV, "PAN_TRANSFER_SOURCES", "quark,123")
+    monkeypatch.setattr(transfer.pan, "link_type_stats",
+                        lambda kw: {"123": 0, "quark": 239, "baidu": 162, "xunlei": 57})
+    adv, st = transfer._source_advice("某剧")
+    assert adv == "123云盘 0条、夸克 239条"
+    assert st["baidu"] == 162
+    assert "百度" not in adv and "迅雷" not in adv
+
+
+def test_source_advice_silent_when_only_123_allowed(monkeypatch):
+    monkeypatch.setitem(config.ENV, "PAN_TRANSFER_SOURCES", "123")
+    monkeypatch.setattr(transfer.pan, "link_type_stats",
+                        lambda kw: {"123": 0, "quark": 239})
+    assert transfer._source_advice("某剧")[0] == ""
