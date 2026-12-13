@@ -504,6 +504,8 @@ def apply_for_sub(sub, job_id=None, cancel=None):
     moved = []
     moved_labels = []
     errors = []
+    size_bytes = 0
+    file_count = 0
     skipped = 0
     stopped = False
     infra_err = 0
@@ -552,6 +554,13 @@ def apply_for_sub(sub, job_id=None, cancel=None):
             # 上层 _run_pan 用 len(moved) 当「新增 N 集」，记标题会把 12 集报成 1 集。
             moved.extend(done or labels)
             moved_labels.extend(done or labels)
+            # 通知元数据：种子体积（含包内全部文件）+ 实际移入转移目录的文件数。
+            _detail = (r or {}).get("detail") or {}
+            try:
+                size_bytes += int(_detail.get("size") or 0)
+            except Exception:
+                pass
+            file_count += len((r or {}).get("files") or []) or len(done or labels)
             if _h:
                 try:
                     # 只记「已移入转移目录」，不记 ok：此刻文件还没经 CD2 上传到
@@ -648,6 +657,8 @@ def apply_for_sub(sub, job_id=None, cancel=None):
         "show_dir": show_dir,
         "moved": moved,
         "moved_count": len(moved_labels),
+        "size_bytes": size_bytes,
+        "file_count": file_count,
         "skipped_count": skipped,
         "missing_count": missing_count,
         "still_missing": still_missing,

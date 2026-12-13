@@ -1265,6 +1265,34 @@ def _alert_sub_fail(sub, fc, msg):
         pass
 
 
+def _size_text(n):
+    """字节数转通知里的短体积（4.5G / 900M）；无效或 0 返回空串。"""
+    try:
+        n = float(n or 0)
+    except Exception:
+        return ""
+    if n <= 0:
+        return ""
+    for unit in ("B", "K", "M", "G", "T"):
+        if n < 1024 or unit == "T":
+            if unit == "B":
+                return "%d%s" % (int(n), unit)
+            return ("%.1f%s" % (n, unit)).replace(".0", "")
+        n /= 1024.0
+    return ""
+
+
+def _sub_poster(sub):
+    """任务通知头图：优先 TMDB 横版剧照，无则竖版海报；查询失败不影响通知。"""
+    try:
+        from services import tmdb
+        name = str((sub or {}).get("name") or (sub or {}).get("keyword") or "").strip()
+        return tmdb.backdrop_url(name, (sub or {}).get("media_type") or "tv",
+                                 int((sub or {}).get("tmdb_id") or 0))
+    except Exception:
+        return ""
+
+
 def _auto_archive(sid):
     """完成后自动归档：该季已播集齐全且无未播集时，停用并归档（记录保留）。"""
     try:
@@ -1276,8 +1304,12 @@ def _auto_archive(sid):
         if r.get("complete") and int(r.get("future") or 0) == 0 and int(r.get("extra") or 0) == 0:
             db.update_pan_sub(sid, enabled=0, archived=1)
             try:
-                notify.send("「%s」已全部补齐（%s/%s），已自动归档。" % (
-                    sub.get("name"), r.get("existing"), r.get("expected")), title="SubHub 已归档")
+                notify.send_task(
+                    "archive", sub.get("name"),
+                    "剧集已全部补齐，已自动停用并归档。",
+                    title_suffix="（%s/%s）" % (r.get("existing"), r.get("expected")),
+                    stats=[("进度", "%s/%s 集" % (r.get("existing"), r.get("expected")))],
+                    poster=_sub_poster(sub))
             except Exception:
                 pass
             try:
@@ -1593,8 +1625,11 @@ def _run_pan(sid, apply, job_id=None):
                     pass
                 if _fail >= 2:
                     try:
-                        notify.send("订阅「%s」心跳续约连续失败 %d 次：%s" % (sub.get("name"), _fail, _he),
-                                    title="SubHub 租约续约异常")
+                        notify.send_task(
+                            "heartbeat", sub.get("name"),
+                            "租约续约连续失败 %d 次：%s" % (_fail, _he),
+                            title_suffix="（连续失败 %d 次）" % _fail,
+                            poster=_sub_poster(sub))
                     except Exception:
                         pass
 
@@ -1729,8 +1764,12 @@ def _run_pan(sid, apply, job_id=None):
                     pass
                 set_progress(sid, running=False, phase="timeout", moved=0, msg=res["msg"])
                 try:
-                    notify.send(res["msg"], title="SubHub 运行超时 · %s（第 %d 次，%s 后重试）"
-                                % (sub.get("name"), fc, nr))
+                    notify.send_task(
+                        "timeout", sub.get("name"), res["msg"],
+                        title_suffix="（第 %d 次，%s 后重试）" % (fc, nr),
+                        attempt=fc, retry=nr,
+                        stats=[("超时", "%ds" % _limit)],
+                        poster=_sub_poster(sub))
                 except Exception:
                     pass
                 try:
@@ -1752,7 +1791,11 @@ def _run_pan(sid, apply, job_id=None):
                 db.set_pan_sched(sid, last_run=db.now(), last_status="stopped", last_moved=_nmv)
                 set_progress(sid, running=False, phase="stopped", moved=_nmv, msg=_mmsg)
                 try:
-                    notify.send("「%s」已按请求停止（已转存 %d 集）" % (sub.get("name"), _nmv), title="SubHub 已停止")
+                    notify.send_task(
+                        "stopped", sub.get("name"), _mmsg,
+                        title_suffix="（已转存 %d 集）" % _nmv,
+                        stats=[("已转存", "%d 集" % _nmv)],
+                        poster=_sub_poster(sub))
                 except Exception:
                     pass
                 return True
@@ -1786,13 +1829,67 @@ def _run_pan(sid, apply, job_id=None):
                     if nmoved > 0:
                         # 磁力只是「已下载并移入转移目录」，还要等 CD2 上传 123 才算入库，
                         # 通知标题不能报「转存完成 / 已新增」，否则上传失败也会显示成功。
+                        _errs = res.get("errors") if isinstance(res.get("errors"), list) else None
+                        _labels = [str(x).strip() for x in (res.get("moved_labels") or res.get("moved") or [])
+                                   if str(x).strip()]
+                        _lead = _labels[0] if len(_labels) == 1 else ""
+                        _sname = str(sub.get("name") or "").strip()
+                        _is_movie = str(sub.get("media_type") or "").lower() == "movie"
                         if res.get("via") == "magnet":
-                            _nt = "SubHub 磁力下载 · %s（%d 集等待 CD2 上传）" % (sub.get("name"), nmoved)
+                            _st = "magnet"
+                            _sfx = ("（%s 等待 CD2 上传）" % _lead) if (_lead and not _is_movie) \
+                                else "（%d 集等待 CD2 上传）" % nmoved
+                            if _is_movie:
+                                _head = "%s 已下载，等待入库" % _sname
+                            elif _lead:
+                                _head = "%s %s 已下载，等待入库" % (_sname, _lead)
+                            else:
+                                _head = "%s 新增 %d 集，等待入库" % (_sname, nmoved)
                         else:
-                            _nt = "SubHub 转存完成 · %s（新增 %d 集）" % (sub.get("name"), nmoved)
-                        notify.send(res.get("msg", ""), title=_nt)
+                            _st = "partial" if (partial or _errs) else "ok"
+                            _sfx = ("（%s 已入库）" % _lead) if (_lead and not _is_movie) \
+                                else "（新增 %d 集）" % nmoved
+                            if _is_movie:
+                                _head = "%s 已入库" % _sname
+                            elif _lead:
+                                _head = "%s %s 已入库" % (_sname, _lead)
+                            else:
+                                _head = "%s 新增 %d 集" % (_sname, nmoved)
+                        _stats = [("新增", "%d 集" % nmoved)]
                         try:
-                            db.add_notif("ok", _nt, kind="pan_run", target=sub.get("name") or "")
+                            _miss_n = int(_miss or 0)
+                        except Exception:
+                            _miss_n = 0
+                        if _miss_n > 0:
+                            _stats.append(("仍缺", "%d 集" % _miss_n))
+                        # 成功卡只留「头图 + 自然标题 + 一行元数据」；有失败/仍缺集时
+                        # 退回完整字段卡，避免把未完成说成干净入库。
+                        _compact = (_st in ("ok", "magnet") and not _errs and _miss_n == 0)
+                        _kw = {"title_suffix": _sfx,
+                               "target": res.get("target") or res.get("show_dir") or "",
+                               "errors": _errs, "poster": _sub_poster(sub)}
+                        if _compact:
+                            _media_cn = "电影" if _is_movie else "电视剧"
+                            _meta = [("类型", _media_cn), ("类别", sub.get("category")),
+                                     ("质量", sub.get("quality"))]
+                            try:
+                                _fc = int(res.get("file_count") or 0) or nmoved
+                            except Exception:
+                                _fc = nmoved
+                            if _fc > 0:
+                                _meta.append(("文件", "%d 个" % _fc))
+                            _sz = _size_text(res.get("size_bytes"))
+                            if _sz:
+                                _meta.append(("大小", _sz))
+                            _kw.update(headline=_head, meta=_meta, compact=True)
+                        else:
+                            _kw["stats"] = _stats
+                        _nt = notify.task_title(_st, sub.get("name"), _sfx)
+                        notify.send_task(_st, sub.get("name"),
+                                         "" if _compact else res.get("msg", ""), **_kw)
+                        try:
+                            db.add_notif("warn" if _st == "partial" else "ok", _nt,
+                                         kind="pan_run", target=sub.get("name") or "")
                         except Exception:
                             pass
                     _auto_archive(sid)
@@ -1825,9 +1922,11 @@ def _run_pan(sid, apply, job_id=None):
                                  fail_count=0, next_retry=nr)
                 set_progress(sid, running=False, phase="infra", moved=0, msg=res.get("msg", ""))
                 if _prev != "infra":
-                    notify.send(res.get("infra_msg") or res.get("msg", ""),
-                                title="SubHub 环境异常 · %s（磁盘/权限/网络，%d 分钟后重试）"
-                                      % (sub.get("name"), _ih))
+                    notify.send_task(
+                        "infra", sub.get("name"),
+                        res.get("infra_msg") or res.get("msg", ""),
+                        title_suffix="（磁盘/权限/网络，%d 分钟后重试）" % _ih,
+                        retry=nr, poster=_sub_poster(sub))
             elif skip_kind:
                 hrs = int(config.g("NOSOURCE_RETRY_H", "12") or 12)
                 nr = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + hrs * 3600))
@@ -1838,7 +1937,10 @@ def _run_pan(sid, apply, job_id=None):
                 # 状态未变时不重复推送：nosource 每 12h 重试一次，33 条订阅会刷出
                 # 每天 ~66 条同样内容的通知（线上实测），只保留"首次进入该状态"。
                 if _prev != st:
-                    notify.send(res.get("msg", ""), title="SubHub 跳过 · %s（%s 后重试）" % (sub.get("name"), nr))
+                    notify.send_task(
+                        "skip", sub.get("name"), res.get("msg", ""),
+                        title_suffix="（%s 后重试）" % nr, retry=nr,
+                        poster=_sub_poster(sub))
             elif res.get("source_error"):
                 # D-11：上游源异常（任一搜索源抛错）→ 5–15 分钟短退避，区别于 no_source 的 12h。
                 try:
@@ -1855,7 +1957,10 @@ def _run_pan(sid, apply, job_id=None):
                 nr = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + _mins * 60))
                 db.set_pan_sched(sid, last_run=db.now(), last_status="sourceerror", fail_count=0, next_retry=nr)
                 set_progress(sid, running=False, phase="source_error", moved=0, msg=res.get("msg", ""))
-                notify.send(res.get("msg", ""), title="SubHub 源异常 · %s（%d 分钟后重试）" % (sub.get("name"), _mins))
+                notify.send_task(
+                    "sourceerror", sub.get("name"), res.get("msg", ""),
+                    title_suffix="（%d 分钟后重试）" % _mins, retry=nr,
+                    poster=_sub_poster(sub))
             else:
                 try:
                     fc = db.bump_fail_count(sid)
@@ -1865,7 +1970,10 @@ def _run_pan(sid, apply, job_id=None):
                 _alert_sub_fail(sub, fc, res.get("msg", ""))
                 db.set_pan_sched(sid, last_run=db.now(), last_status="fail", fail_count=fc, next_retry=nr)
                 set_progress(sid, running=False, phase="fail", moved=0, msg=res.get("msg", ""))
-                notify.send(res.get("msg", ""), title="SubHub 转存失败 · %s（第 %d 次，%s 后重试）" % (sub.get("name"), fc, nr))
+                notify.send_task(
+                    "fail", sub.get("name"), res.get("msg", ""),
+                    title_suffix="（第 %d 次，%s 后重试）" % (fc, nr),
+                    attempt=fc, retry=nr, poster=_sub_poster(sub))
                 try:
                     db.add_notif("err", "转存失败 · %s：%s" % (sub.get("name"), (res.get("msg") or "")[:120]),
                                  kind="pan_run", target=sub.get("name") or "")
@@ -1896,7 +2004,10 @@ def _run_pan(sid, apply, job_id=None):
             except Exception:
                 pass
             try:
-                notify.send(str(e), title="SubHub 异常 · %s（第 %d 次，%s 后重试）" % (sub.get("name"), fc, nr))
+                notify.send_task(
+                    "error", sub.get("name"), str(e),
+                    title_suffix="（第 %d 次，%s 后重试）" % (fc, nr),
+                    attempt=fc, retry=nr, poster=_sub_poster(sub))
             except Exception:
                 pass
             try:

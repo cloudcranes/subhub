@@ -9,6 +9,7 @@
 """
 import json
 import threading
+import time
 import urllib.request
 import urllib.parse
 
@@ -170,21 +171,220 @@ def _get(url, params, timeout=8):
         return r.read().decode("utf-8", "ignore")
 
 
-def send(text, title="", on_done=None):
-    """向所有已配置渠道发送纯文本通知，吞掉异常，返回 {ok, errors[]}。
+# ── 任务通知模板 ───────────────────────────────────────────────────────────
+# 通用推送端点按 Markdown 渲染（type=markdown）；飞书/Telegram 仍走纯文本，
+# 所以每条任务通知同时给「纯文本兜底」和「Markdown 正文」两份，渠道各取所需。
+# 模板只负责排版，不改变业务判断：状态、重试时间、失败明细都由调用方传入。
+_TASK_ST = {
+    "ok":          ("✅", "转存完成"),
+    "magnet":      ("🧲", "磁力下载"),
+    "partial":     ("⚠️", "部分完成"),
+    "fail":        ("❌", "转存失败"),
+    "error":       ("❌", "运行异常"),
+    "timeout":     ("⏱️", "运行超时"),
+    "stopped":     ("⏹️", "已停止"),
+    "skip":        ("⏭️", "跳过"),
+    "pending":     ("⏳", "等待入库"),
+    "infra":       ("🛠️", "环境异常"),
+    "sourceerror": ("📡", "源异常"),
+    "archive":     ("📦", "已归档"),
+    "heartbeat":   ("⚠️", "心跳异常"),
+}
 
+
+def _task_meta(status):
+    return _TASK_ST.get(str(status or "").strip().lower(),
+                        ("•", str(status or "").strip() or "任务"))
+
+
+def _clip(s, n):
+    """限制单字段长度：推送走 GET，正文过长会被网关截断或直接 414。"""
+    s = str(s or "").strip()
+    if len(s) <= n:
+        return s
+    return s[:max(1, n - 1)].rstrip() + "…"
+
+
+def _md_escape(s):
+    """转义正文里的 Markdown 控制字符，避免订阅名/错误文本把排版打断。"""
+    s = str(s or "")
+    for ch in ("\\", "`", "*", "_", "[", "]", "<", ">"):
+        s = s.replace(ch, "\\" + ch)
+    return s
+
+
+def _md_code(s):
+    """路径/名称放进行内代码；值里自带反引号时改用双反引号包裹。"""
+    s = str(s or "").strip()
+    if not s:
+        return "—"
+    if "`" in s:
+        return "`` %s ``" % s.replace("``", "` `")
+    return "`%s`" % s
+
+
+def _md_img(url):
+    """只接受 http(s) 图片地址，并转义会截断 Markdown 链接的字符。"""
+    u = str(url or "").strip()
+    if not (u.startswith("https://") or u.startswith("http://")):
+        return ""
+    return u.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+
+
+def _err_pair(e):
+    if isinstance(e, dict):
+        return (str(e.get("title") or e.get("name") or "").strip(),
+                str(e.get("error") or e.get("msg") or "").strip())
+    return ("", str(e or "").strip())
+
+
+def _task_lines(status, name, detail="", *, stats=None, target="", retry="",
+                attempt=0, errors=None, extra_lines=None, poster="",
+                headline="", meta=None, compact=False):
+    """生成 (Markdown 行, 纯文本行)；两边字段顺序一致。
+
+    headline/meta/compact 用于「入库成功」这类结果卡：头图 + 自然标题 + 一行元数据，
+    不再逐条罗列订阅/详情；失败类通知仍用完整字段卡。
+    """
+    icon, label = _task_meta(status)
+    md = []
+    _pic = _md_img(poster)
+    if _pic:
+        md.extend(["![海报](%s)" % _pic, ""])
+    headline = _clip(headline, 160)
+    if headline:
+        md.append("**%s**" % _md_escape(headline))
+    else:
+        md.append("**%s %s**" % (icon, label))
+    _meta = []
+    for k, v in (meta or []):
+        if v is None or str(v).strip() == "":
+            continue
+        _meta.append("%s：%s" % (_clip(k, 12), _clip(v, 80)))
+    if _meta:
+        md.append(_md_escape(" · ".join(_meta)))
+    md.append("")
+    txt = [headline or ("%s %s" % (icon, label))]
+    if _meta:
+        txt.append(" · ".join(_meta))
+    try:
+        attempt = int(attempt or 0)
+    except Exception:
+        attempt = 0
+    if not compact:
+        if name:
+            md.append("- **订阅**：%s" % _md_code(_clip(name, 120)))
+            txt.append("订阅：%s" % _clip(name, 120))
+        if attempt:
+            md.append("- **次数**：第 %d 次" % attempt)
+            txt.append("次数：第 %d 次" % attempt)
+        for k, v in (stats or []):
+            if v is None or str(v).strip() == "":
+                continue
+            k = _clip(k, 20)
+            v = _clip(v, 200)
+            md.append("- **%s**：%s" % (_md_escape(k), _md_escape(v)))
+            txt.append("%s：%s" % (k, v))
+        if detail:
+            detail = _clip(detail, 600)
+            md.append("- **详情**：%s" % _md_escape(detail))
+            txt.append("详情：%s" % detail)
+    elif attempt:
+        md.append("- **次数**：第 %d 次" % attempt)
+        txt.append("次数：第 %d 次" % attempt)
+    if errors:
+        errors = list(errors)
+        md.append("- **失败明细**：")
+        txt.append("失败明细：")
+        for e in errors[:5]:
+            t, m = _err_pair(e)
+            t, m = _clip(t, 80), _clip(m, 240)
+            if t and m:
+                md.append("  - **%s**：%s" % (_md_escape(t), _md_escape(m)))
+                txt.append("  · %s：%s" % (t, m))
+            elif m:
+                md.append("  - %s" % _md_escape(m))
+                txt.append("  · %s" % m)
+        if len(errors) > 5:
+            md.append("  - …另有 %d 条" % (len(errors) - 5))
+            txt.append("  · …另有 %d 条" % (len(errors) - 5))
+    if target:
+        target = _clip(target, 240)
+        if compact:
+            md.append("目标：%s" % _md_code(target))
+        else:
+            md.append("- **目标**：%s" % _md_code(target))
+        txt.append("目标：%s" % target)
+    if retry:
+        retry = _clip(retry, 40)
+        md.append("- **重试**：%s" % _md_escape(retry))
+        txt.append("重试：%s" % retry)
+    for line in (extra_lines or []):
+        if line is None or str(line).strip() == "":
+            continue
+        md.append(str(line))
+        txt.append(str(line).replace("**", "").replace("`", ""))
+    _ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    md.append("")
+    md.append("*%s*" % _ts)
+    txt.append("时间：%s" % _ts)
+    return md, txt
+
+
+def task_md(status, name, detail="", **kw):
+    """任务通知的 Markdown 正文（通用推送 channel 使用）。"""
+    return "\n".join(_task_lines(status, name, detail, **kw)[0])
+
+
+def task_text(status, name, detail="", **kw):
+    """任务通知的纯文本正文（飞书/Telegram 使用，避免它们显示 ** 符号）。"""
+    return "\n".join(_task_lines(status, name, detail, **kw)[1])
+
+
+def task_title(status, name, suffix=""):
+    """状态图标 + 动作 + 订阅名，标题与正文共用同一套状态文案。"""
+    icon, label = _task_meta(status)
+    who = _clip(name, 120) or "—"
+    return "%s SubHub %s · %s%s" % (icon, label, who, suffix or "")
+
+
+def send_task(status, name, detail="", *, title_suffix="", stats=None,
+              target="", retry="", attempt=0, errors=None, extra_lines=None,
+              poster="", headline="", meta=None, compact=False, on_done=None):
+    """发送一条任务通知：Markdown 给通用推送，纯文本给飞书/Telegram。"""
+    md, txt = _task_lines(status, name, detail, stats=stats, target=target,
+                          retry=retry, attempt=attempt, errors=errors,
+                          extra_lines=extra_lines, poster=poster,
+                          headline=headline, meta=meta, compact=compact)
+    md_s = "\n".join(md)
+    txt_s = "\n".join(txt)
+    # 飞书/Telegram 的正文会另起一行拼上 title；简洁卡片里 title 已带剧名与集号，
+    # 正文再重复一遍 headline 就成了两行同义标题，去掉正文首行。
+    if compact and headline:
+        _h = _clip(headline, 160)
+        if txt_s.startswith(_h + "\n"):
+            txt_s = txt_s[len(_h) + 1:]
+    return send(txt_s, title=task_title(status, name, title_suffix),
+                md=md_s, on_done=on_done)
+
+
+def send(text, title="", on_done=None, md=None):
+    """向所有已配置渠道发送通知，吞掉异常，返回 {ok, errors[]}。
+
+    text 是纯文本兜底（飞书/Telegram）；md 是给通用推送端点的 Markdown 正文。
     D1-P2：实际 HTTP 发送投递到后台线程，本函数立即返回（不再阻塞调用方持锁主流程）。
     R5A-03：on_done(res) 在真正发送完成后由 worker 回调（res 为 _send_sync 的返回）；
     alert.fire 用它把冷却记账从「入队成功」挪到「真正送达」，否则投递失败会被静默抑制一整个冷却窗。
     """
     text = (text or "").strip()
-    if not text and not title:
+    md = (md or "").strip()
+    if not text and not title and not md:
         return {"ok": False, "errors": ["empty"]}
     if not configured():
         return {"ok": True, "sent": 0, "errors": [], "queued": False}
 
     def _job():
-        res = _send_sync(text, title)
+        res = _send_sync(text, title, md=md)
         if on_done is not None:
             try:
                 on_done(res)
@@ -201,10 +401,11 @@ def send(text, title="", on_done=None):
     return {"ok": True, "queued": True}
 
 
-def _send_sync(text, title=""):
+def _send_sync(text, title="", md=None):
     """同步发送（仅供后台 worker 调用）。"""
     text = (text or "").strip()
-    if not text and not title:
+    md = (md or "").strip()
+    if not text and not title and not md:
         return {"ok": False, "errors": ["empty"]}
     body = ((title + "\n") if title else "") + text
     errors = []
@@ -233,7 +434,9 @@ def _send_sync(text, title=""):
         try:
             # 推送端点会单独渲染 title；content 若再拼一遍 title（body）会造成
             #「SubHub 转存失败 · xxx」在每条通知里重复两行（线上截图实测）。
-            raw = _get(pu, {"title": title or "SubHub", "content": text or title, "type": "markdown"})
+            # 有 Markdown 正文时优先用它，飞书/Telegram 仍用上面的纯文本 body。
+            raw = _get(pu, {"title": title or "SubHub",
+                            "content": md or text or title, "type": "markdown"})
             # 与飞书同类问题：自建推送服务业务失败时也可能回 HTTP 200，
             # 只在响应体里给 success=false / code!=200。这里解析响应体判失败并带上 message。
             try:
