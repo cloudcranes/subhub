@@ -1369,8 +1369,13 @@ def _magnet_apply(sub, job_id=None):
     """教父磁力补集执行（最后兜底）：逐集建子任务并下载，失败返回 None。"""
     try:
         from services import sub_magnet
+        # 停止请求可能落在转存循环中途（循环 break 后 moved==0 仍会走到这里）；
+        # 已在取消态时不得再新起一次最长数小时的磁力下载。
+        if is_cancelled(sub.get("id")):
+            return None
         for _i in range(2):
-            _r = sub_magnet.apply_for_sub(sub, job_id=job_id)
+            _r = sub_magnet.apply_for_sub(
+                sub, job_id=job_id, cancel=lambda: is_cancelled(sub.get("id")))
             if _r:
                 return _r
             _tflog("magnet apply: empty attempt %d" % (_i + 1))
@@ -1779,10 +1784,15 @@ def _run_pan(sid, apply, job_id=None):
                     set_progress(sid, running=False, phase="done", moved=nmoved,
                                  missing=_miss, msg=res.get("msg", ""))
                     if nmoved > 0:
-                        notify.send(res.get("msg", ""), title="SubHub 转存完成 · %s（新增 %d 集）" % (sub.get("name"), nmoved))
+                        # 磁力只是「已下载并移入转移目录」，还要等 CD2 上传 123 才算入库，
+                        # 通知标题不能报「转存完成 / 已新增」，否则上传失败也会显示成功。
+                        if res.get("via") == "magnet":
+                            _nt = "SubHub 磁力下载 · %s（%d 集等待 CD2 上传）" % (sub.get("name"), nmoved)
+                        else:
+                            _nt = "SubHub 转存完成 · %s（新增 %d 集）" % (sub.get("name"), nmoved)
+                        notify.send(res.get("msg", ""), title=_nt)
                         try:
-                            db.add_notif("ok", "转存完成 · %s（新增 %d 集）" % (sub.get("name"), nmoved),
-                                         kind="pan_run", target=sub.get("name") or "")
+                            db.add_notif("ok", _nt, kind="pan_run", target=sub.get("name") or "")
                         except Exception:
                             pass
                     _auto_archive(sid)
@@ -2988,8 +2998,12 @@ def _apply_best(sub, season=None, job_id=None):
                         "ranking": [], "via": "skip",
                         "msg": "库内已齐全（%s/%s 集），无需转存，跳过" % (_c.get("existing"), _c.get("expected"))}
             _sname = (sub.get("name") or "").strip()
+            # 完成度扫描已解析出真实库内目录名时优先用它触发：订阅名与目录不一致
+            #（如「奇遇」vs「奇遇 (2026)」、本地同名空壳目录）时，按订阅名触发会让
+            # SmartStrm 扫描空目录/不存在的路径，永远「strm 未增长」。
+            _sfolder = str(_c.get("folder") or "").strip()
             try:
-                _sr = _strm.trigger_and_wait(sub.get("category"), _sname)
+                _sr = _strm.trigger_and_wait(sub.get("category"), _sfolder or _sname)
             except Exception as _se:
                 _sr = {"ok": False, "error": str(_se)}
             if _sr.get("ok"):

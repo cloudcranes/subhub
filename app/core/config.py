@@ -17,6 +17,8 @@ _DEFAULTS = {
     "PANSOU_EXCLUDE_SOURCES": "dy4k,kkv",
     "PANSOU_HEALTH_TTL": "60",
     "MAGNET_SEARCH_TIMEOUT": "6",
+    # 磁力下载移入转移目录后等待 CD2 上传 123 的冷却；超时仍未入库才重新下载。
+    "MAGNET_MOVED_TTL_H": "12",
     # v2.28.1：教父登录态复用。Cookie 文件统一一份（多进程/多环境共用），
     # 并对真实登录加冷却 + 总开关，避免在教父后台不断新增登录设备。
     "JIAOFU_COOKIE_FILE": "",

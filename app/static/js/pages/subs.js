@@ -47,6 +47,8 @@ function subStatus(x) {
     if (st === 'noreuse') return ['无 123 哈希', 'warn'];
     if (st === 'noepisode') return ['未识别集号', 'warn'];
     if (st === 'nosource' || st === 'skip') return ['无源', 'warn'];
+    if (st === 'infra') return ['环境异常', 'err'];
+    if (st === 'sourceerror') return ['源站异常', 'warn'];
     if (st === 'fail' || st === 'error' || st === 'timeout') return ['异常', 'err'];
     return ['缺 ' + int(c.missing) + ' 集', 'warn'];
   }
@@ -56,6 +58,8 @@ function subStatus(x) {
   if (st === 'noreuse') return ['无 123 哈希', 'warn'];
   if (st === 'noepisode') return ['未识别集号', 'warn'];
   if (st === 'nosource' || st === 'skip') return ['无源', 'warn'];
+  if (st === 'infra') return ['环境异常', 'err'];
+  if (st === 'sourceerror') return ['源站异常', 'warn'];
   if (x._metaPending && (!c || !int(c.expected))) return ['同步中', 'idle'];
   if (c && c.pending_air) return ['未开播 ' + c.pending_air, 'idle'];
   if (x._metaFailed) return ['状态未知', 'idle'];
@@ -87,12 +91,14 @@ function subStatusInfo(x) {
     }
   }
   else if (sc === 'err') {
-    tip = '最近一次运行异常（' + (raw || 'error') + '）'
+    if (raw === 'infra') tip = '本机下载 / 磁盘 / 权限等环境异常，未计入失败次数，已按短退避自动重试' + nr;
+    else tip = '最近一次运行异常（' + (raw || 'error') + '）'
       + (int(x.fail_count) ? '，已连续失败 ' + int(x.fail_count) + ' 次' : '') + nr;
   } else if (sc === 'warn') {
     if (raw === 'noreuse') tip = '源文件缺少 123 秒传哈希，需要重新上传';
     else if (raw === 'noepisode') tip = '源文件名无法识别集号，无法自动归档';
     else if (raw === 'nosource' || raw === 'skip') tip = '本次未找到可用分享源' + (x.last_run ? '（检查于 ' + ago(x.last_run) + '）' : '');
+    else if (raw === 'sourceerror') tip = '上游搜索源异常，已按短退避自动重试';
     else if (int(c.missing) > 0) tip = '缺少 ' + int(c.missing) + ' 集（已有 ' + int(c.existing) + '/' + total + '）';
     else tip = st;
     tip += nr;
@@ -902,7 +908,7 @@ function renderPlan(id, p) {
     html += `<div class="plan-summary"><div class="plan-box">已有集数<b>${ex.length}</b></div><div class="plan-box">本次可补<b>${cov.length}</b></div><div class="plan-box miss">仍缺<b>${miss.length}</b></div></div>`;
     html += `<div class="small">已有：</div>${epChips(ex)}<div class="small">可补：</div>${epChips(cov)}<div class="small">仍缺：</div>${epChips(miss, 'miss')}`;
   }
-  if (p.via === 'magnet') html += `<div class="notice" style="margin-top:10px">来源：教父磁力（本机 qBittorrent → CD2 上传 123）</div>`;
+  if (p.via === 'magnet') html += `<div class="notice" style="margin-top:10px">来源：教父磁力（本机 qBittorrent → 转移目录 → CD2 → 123）</div>`;
   if (Array.isArray(p.magnet) && p.magnet.length) html += `<div class="small" style="margin-top:6px">磁力候选 ${p.magnet.length} 条</div>`;
   if (!ok && p.msg) html += `<div class="notice warn" style="margin-top:10px">${esc(p.msg)}</div>`;
   openDrawer('预演 · ' + (p.target_name || ('订阅 #' + id)), html, {

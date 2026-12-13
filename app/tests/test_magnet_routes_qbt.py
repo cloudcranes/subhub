@@ -229,7 +229,9 @@ def test_magnet_route_creates_magnet_job(monkeypatch):
     assert h.last[0] == 200
     assert h.last[1]["ok"] is True
     assert h.last[1]["mode"] == "qbt_local"
-    assert captured["kind"] == "magnet"
+    # 手动磁力用 magnet_dl，与订阅磁力（kind=magnet）区分，任务页只对手动任务
+    # 提供停止/重试；订阅子任务由订阅停止统一收口。
+    assert captured["kind"] == "magnet_dl"
     captured["runner"](7, threading.Event())
     assert called and called[0][0][1] == MAGNET
 

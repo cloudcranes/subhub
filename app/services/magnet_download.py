@@ -14,6 +14,24 @@ from services import qbt_local
 
 DISABLED_MSG = "磁力下载链路未启用（QBT_LOCAL_ENABLED=0）；请先在设置中启用本机 qBittorrent"
 
+# 环境类失败判定：qB 连接/鉴权、路径映射、磁盘/权限问题不应计入订阅内容失败，
+# 否则一次 NAS 故障会让每条订阅 fail_count++ 并指数退避。qbt_local 已为已知失败
+# 标 infra，这里再兜底识别它没覆盖到的错误文本。
+_INFRA_RE = re.compile(
+    r"no\s+space\s+left|disk\s+full|quota\s+exceeded|read-only\s+file\s+system|"
+    r"permission\s+denied|connection\s+refused|connection\s+timed\s+out|"
+    r"network\s+is\s+unreachable|name\s+or\s+service\s+not\s+known|getaddrinfo\s+failed|"
+    r"no\s+such\s+file\s+or\s+directory|HTTP\s+40[13]|"
+    r"磁盘|空间不足|只读|权限不足|连接失败|连接超时|无法连接|拒绝连接|"
+    r"登录失败|鉴权失败|网络不可达|未配置|找不到|文件不存在", re.I)
+
+
+def _infra_error(err):
+    try:
+        return bool(err) and bool(_INFRA_RE.search(str(err)))
+    except Exception:
+        return False
+
 _GROUP_RE = re.compile(r"^\s*[\[【][^\]】]{1,40}[\]】]\s*")
 _EP_CUT_RE = re.compile(r"(?i)(?:\bS\d{1,2}E\d{1,4}\b|第\s*\d{1,4}\s*[集话話回]|\s-\s*\d{1,4}(?:v\d)?\b)")
 _QUAL_CUT_RE = re.compile(r"(?i)(?:[\[\(【]\s*(?:2160p|1080p|720p|480p|4k|8k)"
@@ -72,7 +90,7 @@ def _magnet_plan(name, category):
             target = ""
     return {"show": show, "year": year, "season": int(season or 1),
             "episode": int(ep or 0), "quality": quality, "ext": ext,
-            "target_name": target, "category": category}
+            "target_name": target, "title": title, "category": category}
 
 
 def _override_plan(plan, show_dir=None, season=None, episode=None):
@@ -80,9 +98,12 @@ def _override_plan(plan, show_dir=None, season=None, episode=None):
 
     磁力标题里的剧名/年份常常与库内目录不一致（「大理寺日志3」vs「大理寺日志 (2020)」），
     订阅侧已定位好真实目录时，用它覆盖 plan 的 show/year/season，避免建出平行目录。
+    show_dir 同时保留原文：123 上若已有全角括号目录，转移目录必须同名，不能重拼成
+    半角另建一份。
     """
     p = dict(plan or {})
     if show_dir:
+        p["show_dir"] = str(show_dir).strip()
         m = re.match(r"^(.*?)\s*[（(]\s*(\d{4})\s*[)）]\s*$", str(show_dir).strip())
         if m:
             p["show"] = m.group(1).strip() or p.get("show") or ""
@@ -94,6 +115,27 @@ def _override_plan(plan, show_dir=None, season=None, episode=None):
         p["season"] = int(season)
     if episode is not None and int(episode or 0) > 0:
         p["episode"] = int(episode)
+    return p
+
+
+def _recompute_target(plan):
+    """show_dir 覆盖 show/year/season/episode 后重算 target_name。
+
+    target_name 在 _magnet_plan 里按磁力标题的剧名生成；若只覆盖 show/year
+    不重算，单文件重命名仍会带磁力标题的旧剧名（与库内目录不一致）。
+    """
+    p = dict(plan or {})
+    if not p.get("target_name"):
+        return p
+    try:
+        from services import normalize as _nz
+        p["target_name"] = _nz._std_name(
+            str(p.get("show") or ""), int(p.get("season") or 1),
+            int(p.get("episode") or 0), str(p.get("title") or ""),
+            str(p.get("quality") or ""), str(p.get("ext") or "mkv"),
+            year=str(p.get("year") or ""))
+    except Exception:
+        pass
     return p
 
 
@@ -112,11 +154,12 @@ def run_job(job_id, url, name, category, dry_run=False, cancel=None,
     _update(jid, "running", "本机 qBittorrent 任务开始", dict(detail))
 
     if not qbt_local.enabled():
-        d = dict(detail, phase="qbt_disabled")
+        d = dict(detail, phase="qbt_disabled", infra=True)
         _update(jid, "fail", DISABLED_MSG, d)
-        return {"ok": False, "error": DISABLED_MSG, "detail": d}
+        return {"ok": False, "error": DISABLED_MSG, "infra": True, "detail": d}
 
-    plan = _override_plan(_magnet_plan(name, category), show_dir, season, episode)
+    plan = _recompute_target(
+        _override_plan(_magnet_plan(name, category), show_dir, season, episode))
     if pack:
         plan["target_name"] = ""
 
@@ -138,7 +181,11 @@ def run_job(job_id, url, name, category, dry_run=False, cancel=None,
         status, msg = "skipped", (r.get("error") or "已在下载队列，跳过")
     else:
         status, msg = "fail", (r.get("error") or "本机 qBittorrent 下载失败")
+        if not r.get("infra") and _infra_error(msg):
+            r["infra"] = True
     det = r.get("detail") or dict(detail, phase="qbt_done" if r.get("ok") else "qbt_failed")
+    if r.get("infra") and isinstance(det, dict) and not det.get("infra"):
+        det = dict(det, infra=True)
     r["detail"] = det
     _update(jid, status, msg, det)
     return r

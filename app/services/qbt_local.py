@@ -407,14 +407,20 @@ def _is_video(name):
 
 
 def _dest_dir(tr_root, category, plan):
-    """转移目录内的落点：<T>/<分类相对路径>/<show (year)>/Season <N>。"""
-    show = _safe_component(plan.get("show") or "")
-    year = _safe_component(plan.get("year") or "", "")
+    """转移目录内的落点：<T>/<分类相对路径>/<show (year)>/Season <N>。
+
+    订阅磁力会带上 123 上已存在的 show_dir 原文：优先用它，避免全角/半角括号
+    被重拼成另一种写法，CD2 上传后在同一部剧下建出两个近似目录。
+    """
+    folder = _safe_component(plan.get("show_dir") or "", "")
+    if not folder:
+        show = _safe_component(plan.get("show") or "")
+        year = _safe_component(plan.get("year") or "", "")
+        folder = "%s (%s)" % (show, year) if year else show
     try:
         season = int(plan.get("season") or 0)
     except Exception:
         season = 0
-    folder = "%s (%s)" % (show, year) if year else show
     parts = [tr_root, _safe_rel(categories.rel(category)), folder]
     if season > 0:
         parts.append("Season %d" % season)
@@ -492,6 +498,7 @@ def _plan_moves(files, host_dir, dest_dir, plan, name_map, pack):
         by_base = {}
         for f in files:
             by_base.setdefault(os.path.basename(str(f.get("name") or "").replace("\\", "/")), []).append(f)
+        used = set()
         for nm in name_map:
             src_name = str((nm or {}).get("src") or "")
             base = os.path.basename(src_name.replace("\\", "/"))
@@ -504,9 +511,37 @@ def _plan_moves(files, host_dir, dest_dir, plan, name_map, pack):
             if not got:
                 continue
             rel, src = got
+            used.add(rel)
             dst = _with_ext(_safe_component((nm or {}).get("dst") or "", base),
                             os.path.splitext(base)[1])
             items.append((rel, src, dst, (nm or {}).get("label")))
+        # 整季包里的字幕、nfo 等不在 name_map 中的文件也要随视频一起移走，
+        # 否则会留在临时目录，CD2 永远上传不到 123。保留包内子目录结构，
+        # 但去掉所有文件共同的种子根目录，落点与单集模式一致。
+        rels = [str(f.get("name") or "").replace("\\", "/") for f in files]
+        prefix = ""
+        try:
+            common = os.path.commonpath([r for r in rels if r]) if len(rels) > 1 else ""
+            common = str(common or "").rstrip("/")
+            if common and all(r.startswith(common + "/") for r in rels if r):
+                prefix = common + "/"
+        except ValueError:
+            prefix = ""
+        for f in files:
+            rel = str(f.get("name") or "").replace("\\", "/")
+            if not rel or rel in used:
+                continue
+            try:
+                if float(f.get("progress") or 1) < 0.999:
+                    continue
+            except Exception:
+                pass
+            src = os.path.join(host_dir, rel)
+            if not _inside(host_dir, src) or not os.path.isfile(src):
+                continue
+            dst = _safe_rel(rel[len(prefix):] if rel.startswith(prefix) else rel)
+            if dst:
+                items.append((rel, src, dst, ""))
         return items, failed
 
     videos = [f for f in files if _is_video(f.get("name"))]
@@ -723,6 +758,9 @@ def run_job(job_id, url, name, category, plan=None, name_map=None, pack=False, c
     for rel, src, dst_name, label in items:
         dest = os.path.join(dest_dir, dst_name)
         try:
+            parent = os.path.dirname(dest)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
             res = _move_file(src, dest)
         except Exception as e:
             # 移动失败：保留源文件、临时目录与 qB 种子，绝不删除已下载内容。

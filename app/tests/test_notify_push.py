@@ -84,6 +84,19 @@ def test_send_sync_counts_success(monkeypatch):
     assert "正文" in calls[0][1]["content"]
 
 
+def test_send_sync_does_not_duplicate_title_in_content(monkeypatch):
+    """推送端点会单独渲染 title，content 再拼一遍会在每条通知里重复两行。"""
+    _cfg(monkeypatch)
+    calls = []
+    monkeypatch.setattr(
+        notify, "_get",
+        lambda url, params, timeout=8: calls.append(params) or json.dumps({"success": True}))
+    notify._send_sync("正文", "SubHub 转存失败 · 某剧")
+    assert calls[0]["title"] == "SubHub 转存失败 · 某剧"
+    assert calls[0]["content"] == "正文"
+    assert "SubHub 转存失败" not in calls[0]["content"]
+
+
 def test_send_sync_uses_default_title(monkeypatch):
     _cfg(monkeypatch)
     calls = []

@@ -25,7 +25,7 @@ def _read(rel):
 # (报告编号, 文件, 必须存在的片段)
 _WIRING = [
     # 40 任务类型图标不再用 emoji（无 emoji 字体的系统会显示豆腐块）
-    ("#40", "static/js/pages/tasks.js", "magnet:       { label: '磁力下载', icon: '⇊'"),
+    ("#40", "static/js/pages/tasks.js", "magnet:       { label: '磁力补集', icon: '⇊'"),
     ("#40", "static/js/pages/tasks.js", "cloud_delete: { label: '云删除',   icon: '⌦'"),
     ("#40", "static/js/pages/tasks.js", "category_paths:{ label: '分类路径', icon: '▤'"),
     # 41 同一状态同色
