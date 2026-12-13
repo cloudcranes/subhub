@@ -293,7 +293,7 @@ _META_POOL = ThreadPoolExecutor(max_workers=_META_WORKERS, thread_name_prefix="m
 # 原先 batch/plan 每个请求自建 _TPE、posters 每请求 `with ThreadPoolExecutor(8)`，
 # 高并发下会重复建/毁线程池。收敛为模块级常驻池，随进程退出统一 shutdown（见 _shutdown_pools）。
 _BPLAN_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="bplan")
-_POSTER_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="poster")
+_POSTER_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="poster")
 # sync 预演分支专用池：恢复 8 并发（后台 job 仍用 _BPLAN_POOL(4)），可经 PAN_SYNC_PLAN_WORKERS 覆盖
 _SYNC_PLAN_POOL = ThreadPoolExecutor(
     max_workers=int(config.g("PAN_SYNC_PLAN_WORKERS", "8") or 8), thread_name_prefix="splan")

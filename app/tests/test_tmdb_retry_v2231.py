@@ -42,9 +42,56 @@ def _isolated(monkeypatch, tmp_path):
     """隔离 .env（所有写入落 tmp_path）并清空进程内缓存。"""
     monkeypatch.setenv("SUBHUB_ENV", str(tmp_path / ".env"))
     monkeypatch.setitem(config.ENV, "TMDB_API_KEY", "unit-test-key")
-    for cache in (tmdb._SEARCH, tmdb._DETAIL, tmdb._AIR, tmdb._DISCOVER):
+    for cache in (tmdb._SEARCH, tmdb._DETAIL, tmdb._POSTER, tmdb._AIR, tmdb._DISCOVER):
         cache.clear()
     yield
+
+
+# ────────────────────────── 海报缓存 ──────────────────────────
+def test_poster_url_caches_success(monkeypatch):
+    """同一订阅重复取海报只打一次 TMDB，并落缓存。"""
+    calls = []
+    posted = []
+
+    def fake_get(url, params=None, timeout=None):
+        calls.append(url)
+        return {"id": 42, "poster_path": "/p.jpg"}
+
+    monkeypatch.setattr(tmdb, "_get", fake_get)
+    monkeypatch.setattr(tmdb, "_disk_fresh", lambda ck, now: None)
+    monkeypatch.setattr(tmdb, "_disk_put", lambda ck, out: posted.append((ck, out)))
+    u1 = tmdb.poster_url("缓存测试剧", "tv", 42)
+    u2 = tmdb.poster_url("缓存测试剧", "tv", 42)
+    assert u1 == u2 == tmdb._IMG + "/p.jpg"
+    assert len(calls) == 1
+    assert posted and posted[0][1] == u1
+
+
+def test_poster_url_reuses_details_cache(monkeypatch):
+    """details() 已取过海报时，海报接口不再发请求。"""
+    calls = []
+    monkeypatch.setattr(tmdb, "_get", lambda *a, **k: calls.append(1) or {})
+    monkeypatch.setattr(tmdb, "_disk_fresh", lambda ck, now: None)
+    tmdb._DETAIL[("tv", "详情缓存剧", 0, tmdb._SCHEMA)] = (
+        {"poster": "https://image.tmdb.org/t/p/w500/x.jpg"}, tmdb.time.time())
+    assert tmdb.poster_url("详情缓存剧", "tv") == \
+        "https://image.tmdb.org/t/p/w500/x.jpg"
+    assert calls == []
+
+
+def test_poster_url_does_not_cache_failure(monkeypatch):
+    """TMDB 失败不写 12h 海报缓存，下次仍会重试。"""
+    calls = []
+    monkeypatch.setattr(tmdb, "_get", lambda *a, **k: calls.append(1) or None)
+    monkeypatch.setattr(tmdb, "_disk_fresh", lambda ck, now: None)
+
+    def _no_cache(ck, out):
+        raise AssertionError("失败结果不应落缓存")
+
+    monkeypatch.setattr(tmdb, "_disk_put", _no_cache)
+    assert tmdb.poster_url("失败测试剧", "tv", 42) == ""
+    assert tmdb.poster_url("失败测试剧", "tv", 42) == ""
+    assert len(calls) == 2
 
 
 # ────────────────────────── _get 重试语义 ──────────────────────────
