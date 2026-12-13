@@ -103,6 +103,7 @@ const STATUS_LABEL = {
   skip:'跳过', skipped:'跳过', cancelled:'已取消', nosource:'无可用源',
   no_reuse:'无 123 哈希', no_episode:'未识别集号',
   noreuse:'无 123 哈希', noepisode:'未识别集号', partial:'部分完成',
+  infra:'环境异常', sourceerror:'源站异常',
   fail:'失败', error:'异常', pending:'待运行', queued:'排队中', timeout:'超时'
 };
 const STATUS_CLASS = {
@@ -112,7 +113,8 @@ const STATUS_CLASS = {
   // 前端缺映射时徽标显示英文原文且被计入 pending。
   skip:'b-r', skipped:'b-r', cancelled:'b-w', nosource:'b-w',
   no_reuse:'b-w', no_episode:'b-w',
-  noreuse:'b-w', noepisode:'b-w', partial:'b-w', fail:'b-x', error:'b-x', timeout:'b-x',
+  noreuse:'b-w', noepisode:'b-w', partial:'b-w', infra:'b-x', sourceerror:'b-w',
+  fail:'b-x', error:'b-x', timeout:'b-x',
   pending:'b-r', queued:'b-r'
 };
 function normStatus(s) {

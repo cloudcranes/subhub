@@ -20,7 +20,7 @@ import os
 import re
 
 from core import config, db, log
-from services import episodes, magnet_download, magnet_search, normalize
+from services import episodes, magnet_download, magnet_search, normalize, qbt_local
 
 _YEAR_TAIL_RE = re.compile(r"\s*[（(]\s*(\d{4})\s*[)）]\s*$")
 _PIX_RANK = {"480p": 1, "720p": 2, "1080p": 3, "2160p": 4}
@@ -63,10 +63,29 @@ def _retry_h():
         return 24
 
 
-def _enabled():
+def _moved_ttl_h():
+    """已移入转移目录后的等待窗口（小时）：CD2 上传失败时不能按 ok 的 720h 卡住。"""
     try:
-        return str(config.g("MAGNET_SEARCH_ENABLED", "1")).strip().lower() not in (
-            "0", "false", "no", "off", "")
+        return max(1, int(config.g("MAGNET_MOVED_TTL_H", "12") or 12))
+    except Exception:
+        return 12
+
+
+def _enabled():
+    """磁力补集总开关：搜索开 + 本机 qBittorrent 执行端开。
+
+    QBT_LOCAL_ENABLED 默认 0；若只看 MAGNET_SEARCH_ENABLED，预演会承诺
+    「磁力源 · 教父 · 可补 N 集」，执行时每条都因「本机 qBittorrent 链路未启用
+    （QBT_LOCAL_ENABLED=0）」失败，推失败通知并污染 fail_count / 台账。
+    """
+    try:
+        if str(config.g("MAGNET_SEARCH_ENABLED", "1")).strip().lower() in (
+                "0", "false", "no", "off", ""):
+            return False
+    except Exception:
+        return False
+    try:
+        return bool(qbt_local.enabled())
     except Exception:
         return False
 
@@ -251,15 +270,19 @@ def _search_items(kw, season):
     return out
 
 
-def _pending_plan(sub, apply, led_skipped):
-    """台账全命中时的"已提交，等待落库"计划（不是失败，也不是无源）。"""
+def _pending_plan(sub, apply, led_skipped, moved_wait=0):
+    """台账全命中时的"已提交，等待落库/上传"计划（不是失败，也不是无源）。"""
+    if moved_wait:
+        msg = "磁力已下载并移入转移目录（%d 条），等待 CD2 上传 123 入库" % moved_wait
+    else:
+        msg = "磁力已提交过（%d 条在冷却窗口内），等待下载落库" % led_skipped
     return {"ok": True, "dry": not apply, "target_name": sub.get("name"),
             "show_dir": _show_dir(sub), "missing": [], "covered": [],
             "missing_count": 0, "still_missing": [], "existing": [],
             "existing_count": 0, "magnet": [], "shares": [], "shares_count": 0,
             "ranking": [], "via": "magnet", "ledger_skipped": led_skipped,
             "pending_ledger": True,
-            "msg": "磁力已提交过（%d 条在冷却窗口内），等待下载落库" % led_skipped}
+            "msg": msg}
 
 
 def plan_for_sub(sub, apply=False):
@@ -273,6 +296,7 @@ def plan_for_sub(sub, apply=False):
     sid = int(sub.get("id") or 0)
     retry_h = _retry_h()
     led_skipped = 0
+    led_moved = 0
     items = []
     seen_hash = set()
     _led_hashes = set()
@@ -287,12 +311,15 @@ def plan_for_sub(sub, apply=False):
                 # 幂等台账：同一订阅在冷却窗口内提交过的 info_hash 不再重投，
                 # 否则本机 qBittorrent 会判为种子已存在（重复投递无意义），
                 # 被当成硬失败后 fail_count 单调上升，进入永久失败循环。
-                _seen_led, _led_st = db.magnet_seen(sid, h, retry_h)
+                _seen_led, _led_st = db.magnet_seen(
+                    sid, h, retry_h, moved_ttl_hours=_moved_ttl_h())
                 if _seen_led:
                     # 多个关键词会命中同一条磁力，按 info_hash 去重计数
                     if h not in _led_hashes:
                         _led_hashes.add(h)
                         led_skipped += 1
+                        if _led_st == "moved":
+                            led_moved += 1
                     continue
                 seen_hash.add(h)
             items.append(it)
@@ -301,7 +328,7 @@ def plan_for_sub(sub, apply=False):
             sub.get("name") or "", kws, led_skipped))
         if led_skipped:
             # 所有候选都被台账拦下（上一轮已提交、正在下载/等待落库）
-            return _pending_plan(sub, apply, led_skipped)
+            return _pending_plan(sub, apply, led_skipped, moved_wait=led_moved)
         return None
 
     try:
@@ -384,7 +411,7 @@ def plan_for_sub(sub, apply=False):
         if led_skipped:
             # 有磁力被台账拦下：说明上一轮已提交、正在下载/等待落库。
             # 不能返回 None（会被上层当"无磁力源"记失败），改为"已提交，等待落库"。
-            return _pending_plan(sub, apply, led_skipped)
+            return _pending_plan(sub, apply, led_skipped, moved_wait=led_moved)
         return None
 
     groups = {}
@@ -439,8 +466,12 @@ def plan_for_sub(sub, apply=False):
     }
 
 
-def apply_for_sub(sub, job_id=None):
-    """按规划创建子任务并下载（真实下载由 magnet_download 负责）。"""
+def apply_for_sub(sub, job_id=None, cancel=None):
+    """按规划创建子任务并下载（真实下载由 magnet_download 负责）。
+
+    cancel：可选取消回调（transfer.is_cancelled 包装）。订阅停止后 qB 轮询
+    据此删除种子并退出，不再出现「已停止却仍新起一次下载」。
+    """
     plan = plan_for_sub(sub, apply=True)
     if not plan:
         return None
@@ -479,6 +510,9 @@ def apply_for_sub(sub, job_id=None):
     infra_msg = ""
     sid = int(sub.get("id") or 0)
     for m in magnets:
+        if cancel and cancel():
+            stopped = True
+            break
         labels = list(m.get("episodes") or [])
         title = m.get("title") or m.get("magnet") or (labels[0] if labels else "")
         try:
@@ -499,7 +533,7 @@ def apply_for_sub(sub, job_id=None):
         try:
             r = magnet_download.run_job(
                 child, m.get("magnet"), title, sub.get("category"),
-                show_dir=show_dir, season=int(m.get("season") or 0),
+                cancel=cancel, show_dir=show_dir, season=int(m.get("season") or 0),
                 episode=int(m.get("episode") or 0),
                 name_map=name_map or None, pack=bool(m.get("pack")))
         except Exception as e:
@@ -513,20 +547,34 @@ def apply_for_sub(sub, job_id=None):
             stopped = True
             break
         if r and r.get("ok"):
-            moved.append(title)
             done = [x for x in (r.get("labels") or []) if x]
+            # moved 记「集标签」而非磁力标题：整季包一个 magnet 覆盖多集，
+            # 上层 _run_pan 用 len(moved) 当「新增 N 集」，记标题会把 12 集报成 1 集。
+            moved.extend(done or labels)
             moved_labels.extend(done or labels)
             if _h:
                 try:
-                    db.magnet_mark(sid, _h, title, "ok", _se, _ep, job_id=child)
+                    # 只记「已移入转移目录」，不记 ok：此刻文件还没经 CD2 上传到
+                    # 123，若上传失败，ok 的 720h 冷却会让该磁力 30 天内不再重试。
+                    # moved 用短冷却（MAGNET_MOVED_TTL_H，默认 12h），入库后由
+                    # ex_pairs 过滤，不再重复下载。
+                    db.magnet_mark(sid, _h, title, "moved", _se, _ep, job_id=child)
                 except Exception:
                     pass
+            # 子任务必须落终态：qbt_local 正常会写，但异常路径下补充一次，
+            # 避免任务中心常驻「运行中」、runtime 的 magnet 活动数一直虚高。
+            try:
+                db.update_job(child, "done",
+                              str((r or {}).get("msg") or "磁力下载完成"),
+                              (r or {}).get("detail"))
+            except Exception:
+                pass
         elif r and r.get("infra"):
-            # 环境类失败（VPS 磁盘满/权限/网络）：不算订阅失败次数。
+            # 环境类失败（本机 qB 连接/路径/磁盘/权限）：不算订阅失败次数。
             # 记台账 infra（短冷却 1h 即可重试），并中断本批后续磁力——
             # 同一环境对后续磁力必然同样失败，继续投递只是徒增任务行。
             infra_err += 1
-            infra_msg = str((r or {}).get("error") or "VPS 环境故障")
+            infra_msg = str((r or {}).get("error") or "本机下载环境故障")
             if _h:
                 try:
                     db.magnet_mark(sid, _h, title, "infra", _se, _ep, job_id=child)
@@ -567,10 +615,19 @@ def apply_for_sub(sub, job_id=None):
     still_missing = [x for x in covered if x not in moved_labels]
     missing_count = int(plan.get("missing_count") or 0)
     existing_count = int(plan.get("existing_count") or 0)
-    ok = bool(moved_labels) and not errors
+    # 部分成功不再算整轮失败：有成功集即 ok=True，混合结果由 partial 表达；
+    # 否则一条磁力失败会让已下载的集也推「转存失败」并 fail_count++。
+    ok = bool(moved_labels)
     # 全部命中幂等跳过（已在下载队列 / 冷却窗口内）：不算失败，交由上层置 pending。
     _pending = (not moved_labels) and (not errors) and skipped > 0 and not stopped
-    msg = "磁力补集：成功 %d 集" % len(moved_labels)
+    if moved_labels:
+        msg = "磁力补集：已下载 %d 集，等待 CD2 上传 123 入库" % len(moved_labels)
+    elif _pending:
+        msg = "磁力补集：本轮未新增下载"
+    elif stopped:
+        msg = "磁力补集：已停止"
+    else:
+        msg = "磁力补集：未下载任何集"
     if skipped:
         msg += "，已在队列跳过 %d 条" % skipped
     if errors:
@@ -581,6 +638,7 @@ def apply_for_sub(sub, job_id=None):
         msg += "（已停止）"
     return {
         "ok": ok,
+        "stopped": stopped,
         "pending_magnet": _pending,
         "infra_error": bool(infra_err),
         "infra_msg": infra_msg,

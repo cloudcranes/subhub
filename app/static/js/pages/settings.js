@@ -16,6 +16,7 @@ const SET_META = {
   SMARTSTRM_PASS:  {label:'SmartStrm 密码', desc:'SmartStrm 登录密码', type:'password'},
   MAGNET_SEARCH_ENABLED: {label:'磁力搜索', desc:'资源页显示磁力搜索；关闭后仍可手动粘贴 magnet 链接', type:'select', options:[['1','开启'],['0','关闭']]},
   MAGNET_SEARCH_SOURCES: {label:'教父', desc:'仅使用教父站内磁力搜索；逗号分隔留空表示默认教父', ph:'jiaofu'},
+  MAGNET_MOVED_TTL_H: {label:'转移后等待入库（小时）', desc:'磁力下载移入转移目录后，等待 CD2 上传 123 的冷却时间；超时仍未入库才允许重新下载（1–720）', ph:'12'},
   QBT_LOCAL_ENABLED: {label:'本机 qBittorrent 磁力下载', desc:'开启后磁力交 NAS 本机 qBittorrent 下载，完成后移入转移专用目录，由 CD2 上传 123；关闭时提交磁力会直接报错，不回退其它链路', type:'select', options:[['0','关闭'],['1','开启']]},
   QBT_LOCAL_URL: {label:'qBittorrent WebUI 地址', desc:'NAS 本机 qBittorrent WebUI 基址，需以 http:// 或 https:// 开头；仅本机回环可改（SSRF 防护）', ph:'http://192.168.1.170:8079'},
   QBT_LOCAL_USER: {label:'qBittorrent 用户名', desc:'WebUI 登录用户名；留空表示匿名访问', ph:'admin'},
@@ -41,7 +42,7 @@ const SET_META = {
 const COMMON_ACCOUNT = ['PAN123_USER','PAN123_PASS','CLOUDSAVER_USER','CLOUDSAVER_PASS','JIAOFU_USER','JIAOFU_PASS'];
 const COMMON_OPTIONS = ['PAN_PREF'];
 const ADV_CONNECT = ['PANSOU_BASE','PANSOU_EXCLUDE_SOURCES','PANSOU_HEALTH_TTL','CLOUDSAVER_BASE','SMARTSTRM_BASE','SMARTSTRM_USER','SMARTSTRM_PASS','JIAOFU_BASE','TMDB_API_KEY','TMDB_API_BASE','JIAOFU_COOKIE_FILE','JIAOFU_LOGIN_MIN_INTERVAL','JIAOFU_LOGIN_DISABLED'];
-const MAGNET_SEARCH_KEYS = ['MAGNET_SEARCH_ENABLED','MAGNET_SEARCH_SOURCES'];
+const MAGNET_SEARCH_KEYS = ['MAGNET_SEARCH_ENABLED','MAGNET_SEARCH_SOURCES','MAGNET_MOVED_TTL_H'];
 const QBT_LOCAL_KEYS = ['QBT_LOCAL_ENABLED','QBT_LOCAL_URL','QBT_LOCAL_USER','QBT_LOCAL_PASS','QBT_LOCAL_SAVE_DIR','QBT_LOCAL_DOWNLOAD_DIR','QBT_LOCAL_TRANSFER_DIR','QBT_LOCAL_TIMEOUT','QBT_LOCAL_STALL','QBT_LOCAL_POLL'];
 const RUN_KEYS = ['SUBHUB_BATCH_PLAN_WAIT','SUBHUB_META_WARM_INTERVAL','STRM_WAIT_TIMEOUT','SUBHUB_SOCK_TIMEOUT','SUBHUB_BIND'];
 const DL_KEYS = ['SUBHUB_ENABLE_LEGACY_DOWNLOADER'];
@@ -83,7 +84,7 @@ async function loadSet() {
         <div id="catbody" class="small">加载中…</div>
         <div class="form-actions"><button class="act" onclick="saveCats(this)">保存分类位置</button></div></div>
       <div class="card" id="set-magnet"><div class="card-head"><h3>磁力下载 / 本机 qBittorrent</h3></div>
-        <p class="small">磁力搜索与手动粘贴的 magnet 统一交给 NAS 本机 qBittorrent：下载到临时目录，完成后停种并移入「转移专用目录」，由 CD2 监视并上传 123 云盘，成功后自动规范化并生成 strm。磁力只有 qBittorrent 一条链路，失败直接报错，<b>不回退</b>其它后端；凭据只从 .env 读取。</p>
+        <p class="small">磁力搜索与手动粘贴的 magnet 统一交给 NAS 本机 qBittorrent：下载到临时目录，完成后停种并按「分类相对路径 / 剧名 (年份)」移入「转移专用目录」（该目录对应 123 的 /123云盘/EMBY 根），由 CD2 监视并上传 123 云盘，成功后自动规范化并生成 strm。磁力只有 qBittorrent 一条链路，失败直接报错，<b>不回退</b>其它后端；凭据只从 .env 读取。</p>
         <div class="card-head" style="margin-top:14px"><h3 style="font-size:14px">磁力搜索开关</h3></div>
         <p class="small">磁力搜索结果与手动粘贴的 magnet 都走下方本机 qBittorrent 链路。</p>
         <div class="setgrid">${setFields(MAGNET_SEARCH_KEYS, s)}</div>

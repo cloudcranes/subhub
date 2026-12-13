@@ -1114,7 +1114,8 @@ def item_stats():
 # 本机 qBittorrent 对重复 add 直接回 error（"InfoHash ... is already registered"），
 # 被当成硬失败后 fail_count 单调上升并进入指数退避死循环。
 # 台账只记录「提交过什么、结果如何」，跳过判定仍以库内 existing 为准。
-MAGNET_OK_TTL_H = 720  # 成功记录的有效期（小时）：库内文件被删后仍可重补
+MAGNET_OK_TTL_H = 720  # 已确认入库记录的有效期（小时）：库内文件被删后仍可重补
+MAGNET_MOVED_TTL_H = 12  # 已移入转移目录、等待 CD2 上传的冷却（小时）
 def magnet_mark(sid, info_hash, title="", status="submitted", season=0, episode=0, job_id=0):
     """写入/刷新一条磁力提交记录（唯一键 sid+info_hash）。返回 True 表示首次。"""
     sid = int(sid or 0)
@@ -1160,11 +1161,14 @@ def _magnet_mark_locked(sid, info_hash, title, status, season, episode, job_id):
 
 
 def magnet_seen(sid, info_hash, ttl_hours=24, ok_ttl_hours=MAGNET_OK_TTL_H,
-                infra_ttl_hours=1):
+                infra_ttl_hours=1, moved_ttl_hours=MAGNET_MOVED_TTL_H):
     """判断该订阅是否已在冷却窗口内提交过该 info_hash。
 
     返回 (seen, status)：
-    - status='ok'：ok_ttl_hours 内跳过（成功也设上限，避免库内文件被删后永远补不回来）；
+    - status='ok'：ok_ttl_hours 内跳过（已确认入库，成功也设上限，避免库内文件被删后永远补不回来）；
+    - status='moved'：已下载并移入转移目录、等待 CD2 上传，moved_ttl_hours 内跳过；
+      超时仍未在库内出现则允许重新下载，不能按 ok 的 720h 冷却，否则 CD2 上传失败
+      后 30 天内都不会重试；
     - status='submitted'/'fail'：ttl_hours 内跳过，过期允许重试；
     - status='infra'：环境故障（磁盘满/权限/网络），infra_ttl_hours 后即可重试，
       不能按 24h 冷却，否则磁盘清理完仍要等一天。
@@ -1187,6 +1191,10 @@ def magnet_seen(sid, info_hash, ttl_hours=24, ok_ttl_hours=MAGNET_OK_TTL_H,
     except Exception:
         infra_ttl = 1
     try:
+        moved_ttl = int(moved_ttl_hours)
+    except Exception:
+        moved_ttl = MAGNET_MOVED_TTL_H
+    try:
         with connx() as c:
             r = c.execute("SELECT ts, status FROM magnet_ledger WHERE sid=? AND info_hash=?",
                           (sid, info_hash)).fetchone()
@@ -1199,6 +1207,8 @@ def magnet_seen(sid, info_hash, ttl_hours=24, ok_ttl_hours=MAGNET_OK_TTL_H,
     st = str(r["status"] or "")
     if st == "ok":
         win = ok_ttl
+    elif st == "moved":
+        win = moved_ttl
     elif st == "infra":
         win = infra_ttl
     else:

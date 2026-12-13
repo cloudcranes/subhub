@@ -15,6 +15,8 @@ from services import transfer as T
 
 def _on(monkeypatch, val="1"):
     monkeypatch.setitem(config.ENV, "MAGNET_SEARCH_ENABLED", val)
+    # 2.35.1：磁力补集要求本机 qBittorrent 执行端也已启用，避免预演承诺后执行必失败。
+    monkeypatch.setattr(sub_magnet.qbt_local, "enabled", lambda: True)
 
 
 def _item(title, magnet, ih, size=1_000_000, seeders=10):
@@ -180,7 +182,8 @@ def test_apply_truncates_and_counts(fresh_db, monkeypatch):
     assert len(runs) == 3  # 截断到 3 集
     assert r["errors"] and r["errors"][0]["error"] == "boom"
     assert r["still_missing"] == ["S01E02", "S01E04"]
-    assert r["ok"] is False and r["partial"] is True
+    # 2.35.1：部分成功不再让整轮失败；混合结果由 partial 表达。
+    assert r["ok"] is True and r["partial"] is True
 
 
 def test_apply_stops_on_stopped(fresh_db, monkeypatch):
@@ -244,7 +247,9 @@ def test_transfer_magnet_plan_wrapper(monkeypatch):
 
 
 def test_transfer_magnet_apply_wrapper(monkeypatch):
-    monkeypatch.setattr(sub_magnet, "apply_for_sub", lambda sub, job_id=None: {"ok": True, "via": "magnet"})
+    monkeypatch.setattr(
+        sub_magnet, "apply_for_sub",
+        lambda sub, job_id=None, cancel=None: {"ok": True, "via": "magnet"})
     assert T._magnet_apply(_sub(), 99)["ok"] is True
 
 

@@ -43,12 +43,24 @@ def _split_year(s):
     return (s, "")
 
 
+def _count_strm_dir(d):
+    """统计目录（含季子目录）下已有的 .strm 数；失败按 0。"""
+    import glob
+    try:
+        return len(glob.glob(os.path.join(d, "**", "*.strm"), recursive=True))
+    except Exception:
+        return 0
+
+
 def _strm_dir_for(category, name):
     """解析 strm 目标目录（D-21：年份精确匹配优先，避免同名不同年份串台）。
 
-    - 精确 `name` 目录存在 → 直接用。
+    - 精确 `name` 目录存在时作为候选之一。
     - 精确不存在时按年份归类：名称带年份的，只接受「同 base 且同年份」的目录（容忍中/英括号差异）；
       名称无年份的，才用别名/前缀兜底（兼容「剧名」与「剧名（年份）」不一致的历史命名）。
+    - 候选不止一个时按「已有 .strm 数」优先，精确名只作并列时的优先项：同名空壳目录
+      （如「奇遇」）不能遮蔽真实目录（如「奇遇 (2026)」），否则计数和 SmartStrm 目标
+      都会指向空壳，永远「strm 未增长」。
     - 返回匹配到的目录绝对路径；未命中返回 None。
     """
     root = config.g("STRM_ROOT", STRM_ROOT)
@@ -64,32 +76,40 @@ def _strm_dir_for(category, name):
     if ".." in cat.replace("\\", "/").split("/"):
         return None
     d = os.path.join(root, cat, name)
-    if os.path.isdir(d):
-        return d
     base, year = _split_year(name)
     cdir = os.path.join(root, cat)
     try:
         names = os.listdir(cdir)
     except Exception:
         names = []
+    # (目录名, 精确度权重)：2=精确同名，1=去掉年份后同名，0=前缀别名
+    cands = []
+    if os.path.isdir(d):
+        cands.append((name, 2))
     for nm in names:
-        if nm == name:
-            return os.path.join(cdir, nm)
-    if year:
-        # 有年份：只接受同 base 且同年份，绝不跨年份前缀匹配。
-        for nm in names:
-            nb, ny = _split_year(nm)
+        if nm == name or not os.path.isdir(os.path.join(cdir, nm)):
+            continue
+        nb, ny = _split_year(nm)
+        if year:
+            # 有年份：只接受同 base 且同年份，绝不跨年份前缀匹配。
             if nb == base and ny == year:
-                return os.path.join(cdir, nm)
+                cands.append((nm, 0))
+        elif base and nb == base:
+            cands.append((nm, 1))
+        elif base and (nm.startswith(base + " ") or nm.startswith(base + "(")
+                       or nm.startswith(base + "（")):
+            cands.append((nm, 0))
+    if not cands:
         return None
-    # 无年份：别名/前缀兜底（历史兼容）。
-    for nm in names:
-        nb, _ny = _split_year(nm)
-        if base and (nm == base or nb == base
-                     or nm.startswith(base + " ") or nm.startswith(base + "(")
-                     or nm.startswith(base + "（")):
-            return os.path.join(cdir, nm)
-    return None
+    if len(cands) == 1:
+        return os.path.join(cdir, cands[0][0])
+    best = None
+    for nm, rank in cands:
+        p = os.path.join(cdir, nm)
+        key = (_count_strm_dir(p), rank)
+        if best is None or key > best[0]:
+            best = (key, p)
+    return best[1] if best else None
 
 
 def _strm_count_for(category, name, detail=None):
@@ -97,7 +117,6 @@ def _strm_count_for(category, name, detail=None):
 
     detail 若为 dict，会写入 matched 目录路径（D-21 审计用）。
     """
-    import glob
     d = _strm_dir_for(category, name)
     if isinstance(detail, dict):
         detail["strm_dir"] = d or ""
@@ -106,7 +125,7 @@ def _strm_count_for(category, name, detail=None):
     # D3-P2：递归统计必须限定在本剧集目录内（季子目录正常计入），不能扫到同级
     # 其它剧集/其它年份目录（同名不同年份、目录名互为前缀时会把别人的增量算进来）。
     # _strm_dir_for 已保证 d 精确到本剧集目录，故这里的递归不会跨剧集。
-    return len(glob.glob(os.path.join(d, "**", "*.strm"), recursive=True))
+    return _count_strm_dir(d)
 
 
 def _has_strm(category, name):

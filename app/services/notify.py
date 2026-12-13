@@ -231,7 +231,9 @@ def _send_sync(text, title=""):
     pu = config.g("NOTIFY_PUSH_URL")
     if pu:
         try:
-            raw = _get(pu, {"title": title or "SubHub", "content": body, "type": "markdown"})
+            # 推送端点会单独渲染 title；content 若再拼一遍 title（body）会造成
+            #「SubHub 转存失败 · xxx」在每条通知里重复两行（线上截图实测）。
+            raw = _get(pu, {"title": title or "SubHub", "content": text or title, "type": "markdown"})
             # 与飞书同类问题：自建推送服务业务失败时也可能回 HTTP 200，
             # 只在响应体里给 success=false / code!=200。这里解析响应体判失败并带上 message。
             try:

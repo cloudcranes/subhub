@@ -330,7 +330,8 @@ def test_qbt_pack_destination_and_labels(fresh_db, monkeypatch, tmp_path):
     base = tr / "欧美剧" / "Show (2025)" / "Season 2"
     assert (base / "Show.S02E01.mkv").is_file()
     assert (base / "Show.S02E02.mkv").is_file()
-    assert not any(p.name == "extra.txt" for p in tr.rglob("*"))
+    # 不在 name_map 的字幕/说明文件也要随包移入转移目录，否则 CD2 永远传不到 123。
+    assert (base / "extra.txt").is_file()
 
 
 # ---------------------------------------------------------------- E8

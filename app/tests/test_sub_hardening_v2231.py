@@ -42,6 +42,7 @@ def _item(title, ih, magnet="magnet:?xt=urn:btih:" + "a" * 40):
 
 def _patch_search(monkeypatch, items):
     monkeypatch.setitem(config.ENV, "MAGNET_SEARCH_ENABLED", "1")
+    monkeypatch.setattr(sub_magnet.qbt_local, "enabled", lambda: True)
     monkeypatch.setattr(sub_magnet.episodes, "resolve_show_dir",
                         lambda category, name: (None, name))
     monkeypatch.setattr(sub_magnet.episodes, "existing_episodes", lambda c, n: set())

@@ -58,7 +58,8 @@ const TASK_KIND_META = {
   reap_apply:   { label: '文件清理', icon: '✦', color: '#34d399', bg: 'rgba(52,211,153,.14)', bd: 'rgba(52,211,153,.34)' },
   reap_scan:    { label: '清理扫描', icon: '◇', color: '#34d399', bg: 'rgba(52,211,153,.12)', bd: 'rgba(52,211,153,.30)' },
   reap_purge:   { label: '回收站清空', icon: '✕', color: '#f87171', bg: 'rgba(248,113,113,.14)', bd: 'rgba(248,113,113,.34)' },
-  magnet:       { label: '磁力下载', icon: '⇊', color: '#22d3ee', bg: 'rgba(34,211,238,.14)', bd: 'rgba(34,211,238,.34)' },
+  magnet:       { label: '磁力补集', icon: '⇊', color: '#22d3ee', bg: 'rgba(34,211,238,.14)', bd: 'rgba(34,211,238,.34)' },
+  magnet_dl:    { label: '磁力下载', icon: '⇊', color: '#22d3ee', bg: 'rgba(34,211,238,.14)', bd: 'rgba(34,211,238,.34)' },
   download:     { label: '下载',     icon: '⭳', color: '#38bdf8', bg: 'rgba(56,189,248,.12)', bd: 'rgba(56,189,248,.30)' },
   parse:        { label: '解析',     icon: '⌕', color: '#fbbf24', bg: 'rgba(251,191,36,.12)', bd: 'rgba(251,191,36,.30)' },
   strm:         { label: 'STRM 生成', icon: '⌗', color: '#22d3ee', bg: 'rgba(34,211,238,.12)', bd: 'rgba(34,211,238,.30)' },
@@ -160,12 +161,20 @@ function taskVisual(j) {
     add('跳过', 'skipped', '');
     if (mj.dry_run === true) v.note = '预演模式（未实际删除）';
     if (mj.root) v.note = (v.note ? v.note + ' · ' : '') + '范围 ' + mj.root;
-  } else if (j.kind === 'magnet') {
+  } else if (j.kind === 'magnet' || j.kind === 'magnet_dl') {
     if (d.url) v.note = '链接：' + d.url;
-    if (d.phase) v.metrics.push({ label: '阶段', value: d.phase, tone: d.phase === 'done' ? 'ok' : '' });
-    if (isFinite(Number(d.progress))) v.metrics.push({ label: '进度', value: Number(d.progress) + '%', tone: Number(d.progress) >= 100 ? 'ok' : '' });
+    if (d.phase) v.metrics.push({ label: '阶段', value: d.phase, tone: /(?:qbt_done|done)$/.test(String(d.phase)) ? 'ok' : '' });
+    if (isFinite(Number(d.progress))) {
+      const raw = Number(d.progress);
+      const pc = Math.round(raw <= 1 ? raw * 100 : raw);
+      v.metrics.push({ label: '进度', value: pc + '%', tone: pc >= 100 ? 'ok' : '' });
+    }
+    const _sp = Number(d.speed_bps || d.dlspeed || 0);
+    if (_sp > 0) v.metrics.push({ label: '下载速度', value: _sp >= 1048576 ? (_sp / 1048576).toFixed(1) + ' MB/s' : Math.round(_sp / 1024) + ' KB/s', tone: '' });
+    if (d.eta && Number(d.eta) > 0) v.metrics.push({ label: '剩余', value: Math.round(Number(d.eta) / 60) + ' 分钟', tone: '' });
     if (isFinite(Number(d.file_count))) v.metrics.push({ label: '文件数', value: Number(d.file_count), tone: Number(d.file_count) > 0 ? 'ok' : '' });
     if (d.target) v.note = (v.note ? v.note + ' · ' : '') + '目标 ' + d.target;
+    if (d.transfer_path) v.note = (v.note ? v.note + ' · ' : '') + '转移 ' + d.transfer_path;
   } else if (!v.metrics.length) {
     // 兜底：detail 里挑数字字段
     Object.keys(d).forEach(k => {
@@ -611,24 +620,24 @@ function jobDrawerParts(j) {
     if (String(j.status) === 'stopping') footer += `<button class="ghost" disabled>停止中…</button>`;
     else if (active) footer += `<button class="ghost" onclick="jobPanTransferStop(${Number(j.id)})">停止</button>`;
   }
-  const isMag = j.kind === 'magnet';
-  if (isMag) {
+  // 手动磁力任务：/api/xunlei/stop 只认识本进程 _ACTIVE 队列里的任务。
+  // 订阅磁力子任务（kind=magnet）由订阅停止统一收口，不在此提供停止/重试。
+  const isMagnetDl = j.kind === 'magnet_dl';
+  if (isMagnetDl) {
     if (String(j.status) === 'stopping') footer += `<button class="ghost" disabled>停止中…</button>`;
     else if (active) footer += `<button class="ghost" onclick="jobMagnetStop(${Number(j.id)})">停止</button>`;
-    else if (!sid) {
-      // 手动磁力（sid=0）才显示重试；订阅磁力（sid>0）由订阅页重跑，保住订阅上下文。
-      const _du = (v.det && (v.det.url || (v.det.detail && v.det.detail.url))) || '';
-      const _tu = /^magnet:/i.test(String(j.target || '')) ? String(j.target || '') : '';
-      if (_du || _tu) footer += `<button class="ghost danger" onclick="jobMagnetRetry(${Number(j.id)})">重试</button>`;
-      else footer += `<button class="ghost" onclick="toast('缺少原始链接，请去资源页重新提交','warn')">重试（缺链接）</button>`;
+    else {
+      const _du = (v.det && v.det.url) || '';
+      if (_du) footer += `<button class="ghost danger" onclick="jobMagnetRetry(${Number(j.id)})">重试</button>`;
+      else footer += `<button class="ghost" onclick="toast('缺少原始磁力链接，请去资源页重新提交','warn')">重试（缺链接）</button>`;
     }
   }
   const _pt = j.kind === 'pan_transfer';
-  const _dest = isPan ? 'subs' : (_pt ? 'search' : (j.kind === 'reap_apply' ? 'reap' : (isMag ? 'search' : 'tasks')));
-  const _destLabel = isPan ? '去订阅' : (_pt ? '去资源页' : (j.kind === 'reap_apply' ? '去清理' : (isMag ? '去资源页' : '回任务列表')));
-  // P3-49：pan_run 带上 sid 直达该订阅详情，不再落到未筛选的整页列表
-  if (isPan && sid) footer += `<button class="ghost" onclick="closeDrawer();goPage('subs');setTimeout(function(){detailSub(${sid});},60)">去订阅</button>`;
-  else if (isMag && sid) footer += `<button class="ghost" onclick="closeDrawer();goPage('subs');setTimeout(function(){detailSub(${sid});},60)">去订阅</button>`;
+  const _toSubs = j.kind === 'magnet' && sid;
+  const _dest = isPan || _toSubs ? 'subs' : (_pt ? 'search' : (j.kind === 'reap_apply' ? 'reap' : (isMagnetDl ? 'search' : 'tasks')));
+  const _destLabel = isPan || _toSubs ? '去订阅' : (_pt ? '去资源页' : (j.kind === 'reap_apply' ? '去清理' : (isMagnetDl ? '去资源页' : '回任务列表')));
+  // P3-49：pan_run / 订阅磁力子任务带上 sid 直达该订阅详情，不再落到未筛选的整页列表
+  if ((isPan || _toSubs) && sid) footer += `<button class="ghost" onclick="closeDrawer();goPage('subs');setTimeout(function(){detailSub(${sid});},60)">去订阅</button>`;
   else footer += `<button class="ghost" onclick="closeDrawer();goPage('${_dest}')">${_destLabel}</button>`;
   footer += `<button class="ghost" data-close="1">关闭</button>`;
   return { v: v, body: body, footer: footer, active: active };

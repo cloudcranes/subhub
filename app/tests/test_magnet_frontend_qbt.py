@@ -94,10 +94,13 @@ def test_magnet_kind_meta():
     _node(r"""
 const c = tasksCtx();
 assert.ok(run(c, "Object.prototype.hasOwnProperty.call(TASK_KIND_META, 'magnet')"));
-const m = J(run(c, "taskKindMeta('magnet')"));
-assert.strictEqual(m.label, '磁力下载');
-assert.strictEqual(m.icon, '⇊');
-assert.strictEqual(m.color, '#22d3ee');
+assert.ok(run(c, "Object.prototype.hasOwnProperty.call(TASK_KIND_META, 'magnet_dl')"));
+const sub = J(run(c, "taskKindMeta('magnet')"));
+assert.strictEqual(sub.label, '磁力补集');
+const dl = J(run(c, "taskKindMeta('magnet_dl')"));
+assert.strictEqual(dl.label, '磁力下载');
+assert.strictEqual(dl.icon, '⇊');
+assert.strictEqual(dl.color, '#22d3ee');
 console.log('OK');
 """)
 
@@ -106,7 +109,7 @@ console.log('OK');
 def test_magnet_retry_posts_magnet_route():
     _node(r"""
 const c = tasksCtx();
-run(c, "TASKS = [{id: 11, kind: 'magnet', status: 'fail', message: 'x', ts: 0, target: 'Show', sid: 0, detail: {url: 'magnet:?xt=urn:btih:abc', name: 'Show', category: '欧美剧'}}];");
+run(c, "TASKS = [{id: 11, kind: 'magnet_dl', status: 'fail', message: 'x', ts: 0, target: 'Show', sid: 0, detail: {url: 'magnet:?xt=urn:btih:abc', name: 'Show', category: '欧美剧'}}];");
 run(c, "api = async function(path, opt){ __S.calls.push([path, opt && opt.body ? JSON.parse(opt.body) : null]); return {ok: true, job_id: 12}; };");
 run(c, "loadTasks = async function(){};");
 const footer = run(c, "jobDrawerParts(TASKS[0]).footer");
@@ -126,7 +129,7 @@ console.log('OK');
 def test_magnet_stop_posts_stop_route():
     _node(r"""
 const c = tasksCtx();
-run(c, "TASKS = [{id: 5, kind: 'magnet', status: 'running', message: 'm', ts: 0, target: 'Show', sid: 0, detail: {url: 'magnet:?xt=urn:btih:a', phase: 'qbt_download', progress: 42}}];");
+run(c, "TASKS = [{id: 5, kind: 'magnet_dl', status: 'running', message: 'm', ts: 0, target: 'Show', sid: 0, detail: {url: 'magnet:?xt=urn:btih:a', phase: 'qbt_download', progress: 42}}];");
 run(c, "api = async function(path, opt){ __S.calls.push([path, opt && opt.body ? JSON.parse(opt.body) : null]); return {ok: true}; };");
 run(c, "loadTasks = async function(){};");
 const footer = run(c, "jobDrawerParts(TASKS[0]).footer");
@@ -147,7 +150,7 @@ def test_settings_shows_only_qbt_local():
     for key in ("QBT_LOCAL_ENABLED", "QBT_LOCAL_URL", "QBT_LOCAL_USER",
                 "QBT_LOCAL_PASS", "QBT_LOCAL_SAVE_DIR", "QBT_LOCAL_DOWNLOAD_DIR",
                 "QBT_LOCAL_TRANSFER_DIR", "QBT_LOCAL_TIMEOUT", "QBT_LOCAL_STALL",
-                "QBT_LOCAL_POLL"):
+                "QBT_LOCAL_POLL", "MAGNET_MOVED_TTL_H"):
         assert key in s, "设置页缺少 %s" % key
     for tok in ("XUNLEI_", "ARIA2_", "QBT_VPS_", "CD2_OFFLINE_", "迅雷回收站"):
         assert tok not in s, "设置页仍含 %s" % tok
@@ -176,7 +179,7 @@ def test_index_copy_qbt_local():
 # ---------------------------------------------------------------- H7
 def test_subs_magnet_source_copy():
     s = _read("js/pages/subs.js")
-    assert "来源：教父磁力（本机 qBittorrent → CD2 上传 123）" in s
+    assert "来源：教父磁力（本机 qBittorrent → 转移目录 → CD2 → 123）" in s
     assert "VPS aria2-pro" not in s
 
 

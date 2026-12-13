@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub 统一订阅
 desc = 影视统一订阅控制台：MoviePilot(PT/BT) + 网盘(搜索/转存) + CloudDrive2 + SmartStrm + 飞牛影视 一体化编排
-changelog = 2.35.0 磁力链路重构：彻底移除迅雷下载、迅雷云盘离线与 aria2/VPS qBittorrent，改由本机 qBittorrent 下载后移入转移目录，交 CD2 上传 123
+changelog = 2.35.1 磁力下载移入转移目录后按分类/剧名分层，台账改记 moved（默认 12 小时冷却），CD2 上传失败可自动重试；修复通知标题重复与 strm 空壳目录误判
 
 [entry]
 title = SubHub 统一订阅

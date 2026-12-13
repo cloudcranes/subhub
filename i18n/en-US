@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub
 desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
-changelog = 2.35.0 Magnet pipeline rework: Xunlei download, Xunlei cloud offline and aria2/VPS qBittorrent removed; magnets now download via local qBittorrent into the transfer folder for CD2 upload to 123
+changelog = 2.35.1 Magnet downloads now land in category/show folders; the ledger records moved (12h cooldown) so failed CD2 uploads can retry. Also fixes duplicated notification titles and empty-shell strm directories
 
 [entry]
 title = SubHub

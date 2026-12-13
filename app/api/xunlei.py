@@ -168,7 +168,7 @@ def handle(h, path, method, q, body):
         def runner(jid, ev):
             return magnet_download.run_job(jid, url, name, category, dry_run=dry, cancel=ev.is_set)
 
-        jid, reused = _launch("magnet", name, "magnet:" + url, runner)
+        jid, reused = _launch("magnet_dl", name, "magnet:" + url, runner)
         return _ok(h, job_id=jid, name=name, category=category,
                    dry_run=dry, reused=reused, mode="qbt_local")
     if path in ("/api/xunlei/stop", "/api/xunlei/cancel") and method == "POST":

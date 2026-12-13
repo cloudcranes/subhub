@@ -36,21 +36,28 @@ def _label(season, episode):
     return "S%02dE%02d" % (int(season), int(episode))
 
 
-def _existing_set(sub, detail, expected=0):
+def _existing_set(sub, detail, expected=0, out=None):
     """Find the show's existing episode set on the 123 drive, with aliases.
 
     The 123 list API can transiently return a partial page.  Resolve the show
     folder once, scan it a couple of times, and keep the largest result instead
     of reporting a whole show as missing because one request was truncated.
+
+    out 若为 dict，会写入解析到的真实库内目录名（folder），供上层 strm 回补时
+    按同一目录触发 SmartStrm，避免订阅名命中本地空壳目录导致「strm 未增长」。
     """
     names = [sub.get("name"), sub.get("keyword")]
     if detail:
         names += [detail.get("title"), detail.get("original_title")]
     cat = sub.get("category") or ""
     try:
-        folder, _ = episodes.resolve_show_dir_multi(cat, names)
+        folder, folder_name = episodes.resolve_show_dir_multi(cat, names)
     except Exception:
-        folder = None
+        folder, folder_name = None, None
+    if isinstance(out, dict):
+        # 只有真正匹配到目录才记录；resolve_show_dir_multi 未命中时也会回传
+        # 请求名，不能拿来当 SmartStrm 的目标路径。
+        out["folder"] = (folder_name or "") if folder else ""
     if not folder:
         return set()
     best = set()
@@ -258,6 +265,11 @@ def _describe_movie(sub, detail):
             "expected": expected, "existing": existing, "missing": missing, "extra": 0,
             "complete": bool(expected) and present, "source": src, "total_seasons": 0,
             "media_type": "movie", "future": 0,
+            # A-08 的 strm 口径对电影同样适用：只有本地 strm 已存在才算 strm 齐全。
+            # 此前电影 completion 不带 strm_ok，_apply_best 会把「已齐全且 strm 已生成」
+            # 的电影当成 strm 缺失，每轮都触发 a_task；电影只有 1 个文件，SmartStrm
+            # 增量不会再出片 → 永远「strm 未增长（1 → 1）」，fail_count 一路涨到 20。
+            "strm_ok": (src == "strm"),
             "expected_by_season": [], "existing_by_season": [], "missing_by_season": [],
         },
     }
@@ -346,13 +358,14 @@ def _describe(sub, existing_labels=None, force=False):
 
     src = "drive"
     scan_error = False
+    _folder_out = {}
     if existing_labels is not None:
         ex = _labels_to_set(existing_labels)
     else:
         ex = _strm_existing(sub, detail)
         if ex is None:
             # 本地 strm 尚未生成：回落到 123 目录扫描
-            ex = _existing_set(sub, detail, len(expected))
+            ex = _existing_set(sub, detail, len(expected), out=_folder_out)
             if ex is None:
                 ex = set()
                 scan_error = True
@@ -360,7 +373,7 @@ def _describe(sub, existing_labels=None, force=False):
             src = "strm"
             # strm 可能是补集前的旧快照；若 123 目录已有更多集，以实际库为准。
             try:
-                drive_ex = _existing_set(sub, detail, len(expected))
+                drive_ex = _existing_set(sub, detail, len(expected), out=_folder_out)
                 if drive_ex is None:
                     scan_error = True
                 elif len(drive_ex) > len(ex):
@@ -453,6 +466,7 @@ def _describe(sub, existing_labels=None, force=False):
             "complete": bool(expected_set) and not missing_set,
             "source": src,
             "strm_ok": (src == "strm"),
+            "folder": _folder_out.get("folder") or "",
             "scan_error": bool(scan_error),
             "media_type": "tv",
             "season": want_season,
