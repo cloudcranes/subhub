@@ -11,6 +11,7 @@ from services import notify
 def _cfg(monkeypatch, **over):
     vals = {
         "NOTIFY_PUSH_URL": "",
+        "NOTIFY_PUSH_IMAGE_EXTRA": "",
         "NOTIFY_FEISHU_WEBHOOK": "",
         "NOTIFY_TG_TOKEN": "",
         "NOTIFY_TG_CHAT": "",
@@ -100,8 +101,8 @@ def test_task_title_uses_same_status_words():
 def test_send_task_passes_markdown_and_plain_fallback(monkeypatch):
     seen = {}
 
-    def _send(text, title="", on_done=None, md=None):
-        seen.update(text=text, title=title, md=md)
+    def _send(text, title="", on_done=None, md=None, image=""):
+        seen.update(text=text, title=title, md=md, image=image)
         return {"ok": True, "queued": True}
 
     monkeypatch.setattr(notify, "send", _send)
@@ -135,6 +136,85 @@ def test_send_sync_routes_markdown_to_push_and_plain_to_feishu(monkeypatch):
     assert feishu[0]["msg_type"] == "text"
     assert feishu[0]["content"]["text"].startswith("✅ SubHub 转存完成 · 某剧")
     assert "**" not in feishu[0]["content"]["text"]
+
+
+def test_send_sync_posts_image_extra_before_text_card(monkeypatch):
+    _cfg(monkeypatch,
+         NOTIFY_PUSH_URL="http://push.local/api/push/tok",
+         NOTIFY_PUSH_IMAGE_EXTRA='{"qqbot":{"channelType":"media","file_type":1,"url":"{url}"}}')
+    posts, gets = [], []
+
+    monkeypatch.setattr(notify, "_post_json",
+                        lambda url, payload, timeout=8: posts.append(payload) or json.dumps({"success": True, "code": 200}))
+    monkeypatch.setattr(notify, "_get",
+                        lambda url, params, timeout=8: gets.append(params) or json.dumps({"success": True}))
+
+    r = notify._send_sync("正文", "标题", md="**正文**",
+                          image="https://image.tmdb.org/t/p/w500/a.jpg")
+    assert r["ok"] is True and r["sent"] == 1
+    assert posts[0]["content"] == "https://image.tmdb.org/t/p/w500/a.jpg"
+    assert posts[0]["extraData"]["qqbot"]["channelType"] == "media"
+    assert posts[0]["extraData"]["qqbot"]["url"].endswith("/a.jpg")
+    assert gets[0]["content"] == "**正文**"
+
+
+def test_send_sync_image_failure_keeps_text_push(monkeypatch):
+    _cfg(monkeypatch,
+         NOTIFY_PUSH_URL="http://push.local/api/push/tok",
+         NOTIFY_PUSH_IMAGE_EXTRA='{"qqbot":{"channelType":"media","file_type":1,"url":"{url}"}}')
+    monkeypatch.setattr(notify, "_post_json",
+                        lambda url, payload, timeout=8: json.dumps({"success": False, "code": 500, "message": "upload failed"}))
+    monkeypatch.setattr(notify, "_get", lambda url, params, timeout=8: json.dumps({"success": True}))
+
+    r = notify._send_sync("正文", "标题", md="**正文**", image="https://x/a.jpg")
+    assert r["ok"] is True and r["sent"] == 1
+    assert any(e.startswith("push_image:") for e in r["errors"])
+
+
+def test_send_task_separates_poster_when_image_extra_configured(monkeypatch):
+    _cfg(monkeypatch,
+         NOTIFY_PUSH_URL="http://push.local/api/push/tok",
+         NOTIFY_PUSH_IMAGE_EXTRA='{"qqbot":{"channelType":"media","file_type":1,"url":"{url}"}}')
+    seen = {}
+
+    def _send(text, title="", on_done=None, md=None, image=""):
+        seen.update(text=text, title=title, md=md, image=image)
+        return {"ok": True, "queued": True}
+
+    monkeypatch.setattr(notify, "send", _send)
+    notify.send_task("ok", "某剧", "完成", stats=[("新增", "1 集")],
+                     poster="https://image.tmdb.org/t/p/w500/p.jpg")
+    assert seen["image"] == "https://image.tmdb.org/t/p/w500/p.jpg"
+    assert "![海报]" not in seen["md"]
+
+
+def test_send_task_keeps_markdown_poster_without_image_extra(monkeypatch):
+    _cfg(monkeypatch)
+    seen = {}
+
+    def _send(text, title="", on_done=None, md=None, image=""):
+        seen.update(text=text, title=title, md=md, image=image)
+        return {"ok": True, "queued": True}
+
+    monkeypatch.setattr(notify, "send", _send)
+    notify.send_task("ok", "某剧", "完成", poster="https://image.tmdb.org/t/p/w500/p.jpg")
+    assert seen["image"] == ""
+    assert seen["md"].startswith("![海报](https://image.tmdb.org/t/p/w500/p.jpg)\n")
+
+
+def test_send_task_skips_poster_for_skip_status(monkeypatch):
+    _cfg(monkeypatch)
+    seen = {}
+
+    def _send(text, title="", on_done=None, md=None, image=""):
+        seen.update(text=text, title=title, md=md, image=image)
+        return {"ok": True, "queued": True}
+
+    monkeypatch.setattr(notify, "send", _send)
+    notify.send_task("skip", "某剧", "123 无可用候选",
+                     poster="https://image.tmdb.org/t/p/w500/p.jpg")
+    assert seen["image"] == ""
+    assert "![海报]" not in seen["md"]
 
 
 def test_transfer_task_notifications_go_through_template():
