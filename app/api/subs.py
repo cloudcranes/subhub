@@ -827,7 +827,11 @@ def _h_guess_category(h, path, method, q, body, mg):
     name_ = (q.get("name") or [""])[0]
     mt_ = (q.get("media_type") or [""])[0]
     try:
-        cat_ = tmdb.guess_category(name_, mt_)
+        tid_ = int((q.get("tmdb_id") or ["0"])[0] or 0)
+    except Exception:
+        tid_ = 0
+    try:
+        cat_ = tmdb.guess_category(name_, mt_, tid_)
     except Exception:
         cat_ = ""
     h._json(200, {"ok": True, "category": cat_, "name": name_})
