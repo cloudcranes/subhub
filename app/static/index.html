@@ -10,7 +10,7 @@
   var p = location.pathname.indexOf('/app/')===0 ? location.pathname.replace(/\/$/,'') : '';
   window.__P = p;
   try { var _tm = localStorage.getItem('subhub.theme'); var _lt = _tm === 'light' || (_tm === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches); if (_lt) { document.documentElement.classList.add('light'); } } catch (e) {}
-  var V='2.40.0'; window.V=V;
+  var V='2.41.0'; window.V=V;
   /* 令牌层必须先于 app.css：app.css 不再声明任何自定义属性，所有 token 与材质开关都来自 tokens.css */
   var tk=document.createElement('link'); tk.rel='stylesheet'; tk.href=p+'/static/css/tokens.css?v='+V; document.head.appendChild(tk);
   var l=document.createElement('link'); l.rel='stylesheet'; l.href=p+'/static/css/app.css?v='+V; document.head.appendChild(l);
@@ -89,7 +89,7 @@
       </section>
 
       <section id="subs">
-        <div class="section-head"><div><p class="small">管理搜索关键词、转存计划和命名规则</p></div><span class="small" id="subcount"></span></div>
+        <div class="section-head sub-head"><div><p class="small">管理搜索关键词、转存计划和命名规则</p></div><div class="sub-head-side"><span class="small" id="subcount"></span><button type="button" class="act sub-add-btn" onclick="openAddSub()" aria-label="新增订阅">＋ 新增订阅</button></div></div>
         <button class="fab" id="addSubFab" onclick="openAddSub()" aria-label="新增订阅" title="新增订阅">＋</button>
         <div class="toolbar sub-toolbar">
           <div class="tb-row tb-filters">
@@ -144,7 +144,7 @@
         </div>
         <div id="subcards" class="subgrid subcards-grid"></div>
         <!-- display:none 必须保留为内联：js/pages/subs.js:239 直接写 table.style.display 切换，换成 .hidden 会被 !important 压住 -->
-        <div id="subtableWrap" class="table-wrap" style="display:none"><table class="sub-table"><thead><tr><th>名称</th><th>关键词</th><th>分类</th><th>计划</th><th>状态</th><th>上次运行</th><th>操作</th></tr></thead><tbody id="suball"></tbody></table></div>
+        <div id="subtableWrap" class="table-wrap" style="display:none"><table class="sub-table"><thead><tr><th>名称</th><th>分类</th><th>计划</th><th>状态</th><th>操作</th></tr></thead><tbody id="suball"></tbody></table></div>
         <div id="submenu"></div>
       </section>
 
