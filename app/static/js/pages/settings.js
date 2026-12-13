@@ -384,15 +384,17 @@ async function checkUpdate(btn, quiet) {
     if (!r || !r.ok) throw new Error((r && r.error) || '检查失败');
     const cur = $('#updcur');
     if (cur) cur.textContent = '当前版本 ' + (r.current || '未知');
+    const when = r.checked_at ? new Date(Number(r.checked_at) * 1000).toLocaleTimeString() : '';
+    const whenText = when ? ' · 检查于 ' + esc(when) : '';
     if (!r.update_available) {
       _UPD_LATEST = null;
-      b.innerHTML = `<div class="statline"><span class="dot" style="background:var(--ok)"></span><b>已是最新版本</b><span class="small">${esc(r.current || '')}${r.cached ? ' · 缓存结果' : ''}</span></div>`;
+      b.innerHTML = `<div class="statline"><span class="dot" style="background:var(--ok)"></span><b>已是最新版本</b><span class="small">${esc(r.current || '')}${r.cached ? ' · 缓存结果' : ''}${whenText}</span></div>`;
       return;
     }
     _UPD_LATEST = r.latest;
     const notes = String(r.notes || '').replace(/^[0-9][0-9.]*\s*/, '') || '（无更新说明）';
     b.innerHTML = `<div class="notice" style="border-color:var(--gold)">
-      <div class="statline"><span class="dot" style="background:var(--gold)"></span><b>发现新版本 ${esc(r.latest)}</b><span class="small">当前 ${esc(r.current || '')}</span></div>
+      <div class="statline"><span class="dot" style="background:var(--gold)"></span><b>发现新版本 ${esc(r.latest)}</b><span class="small">当前 ${esc(r.current || '')}${whenText}</span></div>
       <div class="small" style="white-space:pre-wrap;margin:8px 0">${esc(notes)}</div>
       <button class="act" onclick="installUpdate(this)">下载并安装 ${esc(r.latest)}</button></div>`;
   } catch (e) {
