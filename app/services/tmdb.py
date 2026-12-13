@@ -12,6 +12,7 @@ from core.cache import LRUDict
 
 _SEARCH = LRUDict(512)   # R-15 有界化
 _DETAIL = LRUDict(1024)  # R-15 有界化
+_POSTER = LRUDict(2048)  # 海报地址独立缓存：订阅页批量拉取不再逐卡打 TMDB
 _AIR = LRUDict(1024)     # R-15 有界化
 _DISCOVER = LRUDict(256)  # M-21：榜单短 TTL 缓存
 _DISCOVER_TTL = 300
@@ -432,16 +433,61 @@ def search_candidates(title, limit=12):
 
 
 def poster_url(title, media_type="tv", tmdb_id=0):
-    """Return a direct TMDB image URL, or '' when unavailable. Cached for 12h."""
-    ov = int(tmdb_id or 0) or _override_id(title)
-    if ov:
-        data = _get("/%s/%s" % (_kind(media_type), ov), {})
-        p = ((data or {}).get("poster_path") or "").strip()
+    """Return a direct TMDB image URL, or '' when unavailable. Cached for 12h.
+
+    订阅页会一次为几十到几百个订阅取海报；旧实现每条都打一次 TMDB 详情，
+    冷启动要十几秒。这里按 (标题, 类型, tmdb_id) 做内存 + 磁盘缓存，并复用
+    details() 已取到的海报。失败结果不落 12h 缓存，靠 _get 的短负缓存重试。
+    """
+    title = (title or "").strip()
+    tmdb_id = int(tmdb_id or 0)
+    kind = _kind(media_type)
+    ck = ("poster", kind, title, tmdb_id)
+    now = time.time()
+    hit = _POSTER.get(ck)
+    if hit and now - hit[1] < _TTL:
+        return hit[0]
+    fresh = _disk_fresh(ck, now)
+    if fresh is not None:
+        _POSTER[ck] = (fresh, now)
+        return fresh
+    # 详情缓存通常已由订阅 meta 预取；有海报就直接复用，省一次 TMDB 请求。
+    dck = (kind, title, tmdb_id, _SCHEMA)
+    dh = _DETAIL.get(dck)
+    if dh and now - dh[1] < _TTL:
+        p = str((dh[0] or {}).get("poster") or "")
         if p:
-            return _IMG + p
-    item = _search_item(title, media_type, int(tmdb_id or 0)) or {}
-    p = (item.get("poster_path") or "").strip()
-    return _IMG + p if p else ""
+            _POSTER[ck] = (p, now)
+            return p
+    df = _disk_fresh(dck, now)
+    if df:
+        p = str((df or {}).get("poster") or "")
+        if p:
+            _POSTER[ck] = (p, now)
+            return p
+    url = ""
+    failed = False
+    ov = tmdb_id or _override_id(title)
+    if ov:
+        data = _get("/%s/%s" % (kind, ov), {})
+        if data is None:
+            failed = True
+        else:
+            p = ((data.get("poster_path") or "")).strip()
+            if p:
+                url = _IMG + p
+    if not url:
+        item = _search_item(title, media_type, tmdb_id)
+        if item is None:
+            failed = True
+        else:
+            p = (item.get("poster_path") or "").strip()
+            if p:
+                url = _IMG + p
+    if not failed:
+        _POSTER[ck] = (url, now)
+        _disk_put(ck, url)
+    return url
 
 
 def _season_rows(data):
@@ -673,7 +719,8 @@ def details(title, media_type="tv", tmdb_id=0):
         "original_language": data.get("original_language") or "",
         "number_of_seasons": len(seasons) if seasons else int(data.get("number_of_seasons") or 0),
         "number_of_episodes": total_eps,
-        "poster": (_IMG + data["poster_path"]) if data.get("poster_path") else poster_url(title, media_type, tmdb_id),
+        "poster": (_IMG + data["poster_path"]) if data.get("poster_path") else (
+            (_IMG + item["poster_path"]) if item.get("poster_path") else ""),
         "backdrop": (_BACK + data["backdrop_path"]) if data.get("backdrop_path") else "",
         "seasons": seasons,
     }
