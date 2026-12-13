@@ -88,13 +88,16 @@ async function loadSet() {
     if (_gen !== _SET_GEN) return;
     $('#setbody').innerHTML = `
       <div class="section-head"><div><p class="small">常用账号与开关在前；服务地址和内部参数收在高级设置</p></div></div>
-      <div class="set-anchors"><a href="#set-cat" onclick="setAnchor(event,'set-cat')">分类</a><a href="#set-magnet" onclick="setAnchor(event,'set-magnet')">磁力</a><a href="#set-common" onclick="setAnchor(event,'set-common')">常用</a><a href="#set-notify" onclick="setAnchor(event,'set-notify')">通知</a><a href="#set-account" onclick="setAnchor(event,'set-account')">账号</a><a href="#set-advanced" onclick="setAnchor(event,'set-advanced')">高级</a></div>
+      <div class="set-anchors"><a href="#set-update" onclick="setAnchor(event,'set-update')">更新</a><a href="#set-cat" onclick="setAnchor(event,'set-cat')">分类</a><a href="#set-magnet" onclick="setAnchor(event,'set-magnet')">磁力</a><a href="#set-common" onclick="setAnchor(event,'set-common')">常用</a><a href="#set-notify" onclick="setAnchor(event,'set-notify')">通知</a><a href="#set-account" onclick="setAnchor(event,'set-account')">账号</a><a href="#set-advanced" onclick="setAnchor(event,'set-advanced')">高级</a></div>
       <div class="card"><div class="card-head"><h3>网盘登录状态</h3><button class="ghost" onclick="loadCloudStatus()">重新检测</button></div><div id="statusbody" class="small">检测中…</div></div>
       <div class="card"><div class="card-head"><h3>资源站源</h3></div><p class="small">教父资源站用于搜索站点内的 123 网盘资源。</p><div id="srcbody" class="small">加载中…</div></div>
       <div class="card"><div class="card-head"><h3>局域网访问</h3><button class="ghost" id="showTokBtn" onclick="loadToken()">显示令牌</button></div>
         <div class="setrow" style="grid-column:1/-1"><div><b>要求访问令牌</b><div class="small">开启后局域网其它设备需输入令牌；关闭时默认免认证，局域网内可直接访问</div></div><button id="authbtn" class="ghost" onclick="toggleAuth()">加载中…</button></div>
         <p class="small" id="authhint">加载中…</p>
         <div id="tokbody" class="small">点击「显示令牌」查看当前访问令牌。</div></div>
+      <div class="card" id="set-update"><div class="card-head"><h3>应用更新</h3><span class="small" id="updcur">当前版本读取中…</span><button class="ghost" onclick="checkUpdate(this)">检查更新</button></div>
+        <p class="small">从 GitHub Release 获取自动构建的飞牛安装包，可在应用内直接升级；升级会短暂重启应用，失败会自动回滚。</p>
+        <div id="updbody" class="small">正在读取版本…</div></div>
       <div class="card" id="set-cat"><div class="card-head"><h3>分类设置</h3><button class="ghost" onclick="loadCats()">重新加载</button></div>
         <p class="small">为 10 个分类指定 123 云盘目标位置（需位于 /123云盘/EMBY 下）。新增订阅、手动转存和补集都按这里的位置入库。</p>
         <div id="catbody" class="small">加载中…</div>
@@ -127,7 +130,7 @@ async function loadSet() {
           <div class="form-actions"><button class="ghost" onclick="restartApp()">重启应用（端口变更后需要）</button></div></div>
       </details>
       <div class="sticky-save"><button class="act" id="setSaveBtn" onclick="saveSet(this)">保存修改</button><span class="small">保存后立即生效，只有端口变更需要重启</span><span class="small dirty-flag hidden" id="setDirty">● 未保存更改</span></div>`;
-    loadSources(); loadCloudStatus(); loadAuto(); loadCycle(); loadAuth(); loadCats();
+    loadSources(); loadCloudStatus(); loadAuto(); loadCycle(); loadAuth(); loadCats(); loadUpdate();
     initSetDirty();
   } catch (e) { if (_gen === _SET_GEN) $('#setbody').innerHTML = `<div class="notice warn">设置加载失败：${esc(e.message)}</div>`; }
 }
@@ -329,6 +332,114 @@ async function toggleAuth() {
     loadAuth();
   } catch (e) { toast('切换失败：' + e.message, 'err'); }
   finally { window._authBusy = false; }
+}
+
+/* 应用更新：检查 GitHub Release → 下载并安装 → 轮询状态 */
+let _UPD_POLL = null, _UPD_LATEST = null;
+function updLabel(st) {
+  const v = st && st.version ? ' v' + st.version : '';
+  switch (st && st.state) {
+    case 'downloading': return '正在下载' + v + '…';
+    case 'extracting': return '正在校验并解包' + v + '…';
+    case 'installing': return '正在替换文件' + v + '…';
+    case 'restarting': return '正在启动' + v + '…';
+    case 'rolling_back': return '安装失败，正在回滚…';
+    case 'success': return '已更新到' + v;
+    case 'failed': return '更新失败';
+    default: return '更新状态未知';
+  }
+}
+function renderUpdateInstall(st) {
+  const b = $('#updbody'); if (!b || !st) return;
+  const active = ['downloading','extracting','installing','restarting','rolling_back'].includes(st.state);
+  const color = st.state === 'failed' ? 'var(--err)' : (st.state === 'success' ? 'var(--ok)' : 'var(--gold)');
+  b.innerHTML = `<div class="notice ${st.state === 'failed' ? 'warn' : ''}">
+    <div class="statline"><span class="dot" style="background:${color}"></span><b>${esc(updLabel(st))}</b>
+    <span class="small">${esc(st.message || '')}</span></div>
+    ${active ? '<p class="small" style="margin:8px 0 0">更新期间页面会短暂断开，完成后自动刷新；请勿关闭本页。</p>' : ''}
+    ${st.state === 'failed' ? '<p class="small" style="margin:8px 0 0">可重新点击「检查更新」重试；若服务异常，请查看应用数据目录下的 self-update.log。</p>' : ''}</div>`;
+}
+async function loadUpdate() {
+  const b = $('#updbody'); if (!b) return;
+  try {
+    const st = await api('/api/update/status');
+    const cur = $('#updcur');
+    if (cur) cur.textContent = '当前版本 ' + (st.current || '未知');
+    if (st.install) {
+      renderUpdateInstall(st.install);
+      if (['downloading','extracting','installing','restarting','rolling_back'].includes(st.install.state)) { pollUpdate(); return; }
+      if (st.install.state === 'failed') return;
+    }
+    checkUpdate(null, true);
+  } catch (e) {
+    b.innerHTML = `<div class="notice warn">读取更新状态失败：${esc(e.message)}</div>`;
+  }
+}
+async function checkUpdate(btn, quiet) {
+  const b = $('#updbody'); if (!b) return;
+  if (btn) setBusy(btn, true, '检查中…');
+  if (!quiet) b.innerHTML = '<span class="small">正在检查 GitHub Release…</span>';
+  try {
+    const r = await api('/api/update/check' + (quiet ? '' : '?force=1'));
+    if (!r || !r.ok) throw new Error((r && r.error) || '检查失败');
+    const cur = $('#updcur');
+    if (cur) cur.textContent = '当前版本 ' + (r.current || '未知');
+    if (!r.update_available) {
+      _UPD_LATEST = null;
+      b.innerHTML = `<div class="statline"><span class="dot" style="background:var(--ok)"></span><b>已是最新版本</b><span class="small">${esc(r.current || '')}${r.cached ? ' · 缓存结果' : ''}</span></div>`;
+      return;
+    }
+    _UPD_LATEST = r.latest;
+    const notes = String(r.notes || '').replace(/^[0-9][0-9.]*\s*/, '') || '（无更新说明）';
+    b.innerHTML = `<div class="notice" style="border-color:var(--gold)">
+      <div class="statline"><span class="dot" style="background:var(--gold)"></span><b>发现新版本 ${esc(r.latest)}</b><span class="small">当前 ${esc(r.current || '')}</span></div>
+      <div class="small" style="white-space:pre-wrap;margin:8px 0">${esc(notes)}</div>
+      <button class="act" onclick="installUpdate(this)">下载并安装 ${esc(r.latest)}</button></div>`;
+  } catch (e) {
+    b.innerHTML = `<div class="notice warn">检查更新失败：${esc(e.message)}</div>`;
+  } finally { if (btn) setBusy(btn, false); }
+}
+async function installUpdate(btn) {
+  if (!_UPD_LATEST) { toast('请先检查更新', 'warn'); return; }
+  if (!(await confirmDialog('更新到 v' + _UPD_LATEST + '？应用会短暂重启，期间页面断开；失败会自动回滚。', {
+    title: '应用更新', confirmText: '立即更新', danger: true
+  }))) return;
+  if (btn) setBusy(btn, true, '提交中…');
+  try {
+    const r = await api('/api/update/install', {method: 'POST', body: JSON.stringify({version: _UPD_LATEST})});
+    if (!r || !r.ok) throw new Error((r && r.error) || '提交失败');
+    toast('已开始下载 v' + _UPD_LATEST + '，完成后自动刷新', 'ok');
+    pollUpdate();
+  } catch (e) {
+    toast('更新失败：' + e.message, 'err');
+    if (btn) setBusy(btn, false);
+  }
+}
+function pollUpdate() {
+  if (_UPD_POLL) clearInterval(_UPD_POLL);
+  let failures = 0;
+  _UPD_POLL = setInterval(async () => {
+    try {
+      const st = await api('/api/update/status');
+      failures = 0;
+      if (!st.install) return;
+      renderUpdateInstall(st.install);
+      if (st.install.state === 'success') {
+        clearInterval(_UPD_POLL); _UPD_POLL = null;
+        toast('已更新到 v' + (st.install.version || ''), 'ok');
+        setTimeout(() => location.reload(), 2000);
+      } else if (st.install.state === 'failed') {
+        clearInterval(_UPD_POLL); _UPD_POLL = null;
+      }
+    } catch (e) {
+      failures++;
+      if (failures > 120) {
+        clearInterval(_UPD_POLL); _UPD_POLL = null;
+        const b = $('#updbody');
+        if (b) b.innerHTML = '<div class="notice warn">更新期间长时间无法连接服务，请刷新页面或查看 self-update.log。</div>';
+      }
+    }
+  }, 3000);
 }
 
 /* T-03：设置页 dirty 提示 + 分组锚点 */

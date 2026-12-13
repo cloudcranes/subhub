@@ -11,7 +11,7 @@ import socketserver
 from core import config, db, state, log
 from core.state import HERE, STATIC, PORT, AUTO
 from services.scheduler import _scheduler
-from api import overview, subs, search, cloud, cd2api, tasks, settings, dashboard, feiniu, downloads, review, runtime, xunlei, library
+from api import overview, subs, search, cloud, cd2api, tasks, settings, dashboard, feiniu, downloads, review, runtime, xunlei, library, update
 from api import reap as reap_api
 from services import downloader
 
@@ -85,7 +85,7 @@ except Exception as _e:
     except Exception:
         pass
 
-_API_GROUPS = (cd2api, overview, search, subs, cloud, feiniu, tasks, settings, reap_api, dashboard, downloads, review, runtime, xunlei, library)
+_API_GROUPS = (cd2api, overview, search, subs, cloud, feiniu, tasks, settings, reap_api, dashboard, downloads, review, runtime, xunlei, library, update)
 
 # M-11：请求体上限，防止超大 body 打满内存/阻塞处理线程。
 _MAX_BODY = 8 * 1024 * 1024  # 8MB
@@ -443,7 +443,7 @@ def _provided_token(headers, query_token="", allow_query=True):
 
 # 管理/敏感接口前缀（匹配模块或子路径）
 _MGMT_PREFIXES = ("/api/settings", "/api/app/restart", "/api/cloudstatus", "/api/auto", "/api/sources",
-                  "/api/cd2", "/api/reap", "/api/cloud")
+                  "/api/cd2", "/api/reap", "/api/cloud", "/api/update")
 
 # 只读预演用的 POST 路径白名单：这里只放「真正无副作用」的路径。
 # Phase4：batch/plan 与 batch/plan/cancel 并非只读——batch/plan 会写 DB job 并异步

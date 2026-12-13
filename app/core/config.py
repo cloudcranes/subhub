@@ -85,6 +85,9 @@ _DEFAULTS = {
     "NOTIFY_PUSH_URL": "",
     # 任务通知类型（逗号分隔）；留空=全部，none=全部关闭。
     "NOTIFY_TASK_TYPES": "",
+    # 应用内更新：Release 仓库与检查缓存秒数（version.json 由 GitHub Actions 发布）。
+    "UPDATE_GH_REPO": "cloudcranes/subhub",
+    "UPDATE_CHECK_TTL": "600",
     # 告警：总开关 / 同 key 冷却秒数 / 订阅连续失败升级阈值。
     "ALERT_ENABLED": "1",
     "ALERT_COOLDOWN_SEC": "3600",
