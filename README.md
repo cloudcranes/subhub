@@ -40,6 +40,17 @@ python3 build_clean.py
 
 构建产物为 `subhub.fpk`，不纳入版本控制。
 
+## 自动发布与应用内更新
+
+- `.github/workflows/release.yml` 在每次推送 `main` 后安装 fnpack 1.2.3、执行
+  `build_clean.py`，并把 `subhub.fpk`、`subhub.fpk.sha256`、`version.json` 上传到
+  `v<version>` Release；版本取自 `app/core/version.py`，Release 不存在时自动创建。
+- 设置页「应用更新」读取
+  `https://github.com/<UPDATE_GH_REPO>/releases/latest/download/version.json`，下载并
+  校验 SHA256 后由 `cmd/self_update` 停服、备份、覆盖代码、起服并做版本健康校验；
+  失败自动回滚到旧版本。日志在应用数据目录的 `self-update.log`。
+- 国内网络访问 GitHub 失败时，检查更新会直接报错，不影响应用其它功能。
+
 ## 配置与安全
 
 - 默认启用访问认证并只监听 `127.0.0.1`。

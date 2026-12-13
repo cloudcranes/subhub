@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub 统一订阅
 desc = 影视统一订阅控制台：MoviePilot(PT/BT) + 网盘(搜索/转存) + CloudDrive2 + SmartStrm + 飞牛影视 一体化编排
-changelog = 2.37.1 订阅页海报加内存/磁盘缓存并复用详情结果，批量取海报不再逐卡请求 TMDB
+changelog = 2.38.0 GitHub Actions 自动构建 fpk 并发布 Release；设置页可检查更新并在应用内安装，失败自动回滚
 
 [entry]
 title = SubHub 统一订阅

@@ -49,6 +49,8 @@ EXCLUDE_DIRS = {
     # R5-G-03：内部审查报告与 CI 配置不属于运行产物。
     "reports",
     ".gitea",
+    # 2.38.0：GitHub Actions 构建/发布配置同样不进 fpk。
+    ".github",
 }
 
 # 按 basename 匹配排除（大小写敏感）；注意只排除 ".env" 本身，
@@ -153,7 +155,7 @@ FORBIDDEN_IN_ARTIFACT = [
 
 # 打包产物中绝不允许出现的目录名（任意层级）
 FORBIDDEN_DIRS_IN_ARTIFACT = {"__pycache__", ".pytest_cache", "tests", "data",
-                              "reports", ".gitea"}
+                              "reports", ".gitea", ".github"}
 
 # 产物中必须存在的安全种子
 REQUIRED_IN_ARTIFACT = [".env.example", "index.html"]

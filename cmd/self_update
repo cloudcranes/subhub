@@ -1,0 +1,185 @@
+#!/bin/bash
+# SubHub 应用内更新执行器（services/updater.py 以独立会话启动）。
+#
+# 用法：self_update.sh <stage> <version> <appdest> <pkgvar> <port> <python> <status> <log>
+#   stage   包含 app/（app.tgz 内容）与 root/（manifest、cmd、config、i18n、wizard、图标）
+# 流程：备份 → 停服 → 覆盖代码 → 起服 → 健康/版本校验；失败自动回滚并写状态。
+set -u
+
+STAGE="${1:?stage required}"
+VER="${2:?version required}"
+APPDEST="${3:?appdest required}"
+PKGVAR="${4:?pkgvar required}"
+PORT="${5:?port required}"
+PY="${6:?python required}"
+STATUS="${7:?status required}"
+LOG="${8:?log required}"
+
+BK="${PKGVAR}/self-update-backup"
+mkdir -p "${PKGVAR}" "${BK}" 2>/dev/null || true
+# 日志超过 2MB 时留最后 1MB，避免无限增长。
+if [ -f "${LOG}" ] && [ "$(wc -c < "${LOG}" 2>/dev/null || echo 0)" -gt 2097152 ]; then
+  tail -c 1048576 "${LOG}" > "${LOG}.tmp" 2>/dev/null && mv -f "${LOG}.tmp" "${LOG}" 2>/dev/null || true
+fi
+exec >>"${LOG}" 2>&1
+echo "[$(date '+%F %T')] self-update start version=${VER} stage=${STAGE}"
+
+_write_status() {
+  "${PY}" -c '
+import json, os, sys, time
+path, state, version, message = sys.argv[1:5]
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump({"state": state, "version": version, "message": message,
+               "ts": int(time.time())}, f, ensure_ascii=False)
+os.replace(tmp, path)
+' "${STATUS}" "$1" "${VER}" "${2:-}" 2>/dev/null || true
+}
+
+_fail_before_stop() {
+  _write_status failed "$1"
+  echo "[$(date '+%F %T')] FAILED (service untouched): $1"
+  exit 1
+}
+
+_port_open() { (exec 3<>"/dev/tcp/127.0.0.1/${PORT}") 2>/dev/null; }
+
+_wait_port_free() {
+  local i=0
+  while [ "${i}" -lt 30 ]; do
+    _port_open || return 0
+    i=$((i+1)); sleep 1
+  done
+  return 1
+}
+
+_stop() {
+  appcenter-cli stop subhub >/dev/null 2>&1 || {
+    if [ -f "${PKGVAR}/app.pid" ]; then
+      kill -TERM "$(cat "${PKGVAR}/app.pid")" 2>/dev/null || true
+    fi
+  }
+}
+
+_start() {
+  appcenter-cli start subhub >/dev/null 2>&1 || bash "${APPDEST}/cmd/main" start
+}
+
+_health() {
+  local want="$1" body=""
+  body="$(curl -fsS -m 3 "http://127.0.0.1:${PORT}/api/health" 2>/dev/null || true)"
+  echo "${body}" | grep -q '"ok": *true' || return 1
+  [ -z "${want}" ] && return 0
+  echo "${body}" | grep -q "\"version\": *\"${want}\""
+}
+
+_wait_health() {
+  local i=0
+  while [ "${i}" -lt 30 ]; do
+    _health "$1" && return 0
+    i=$((i+1)); sleep 2
+  done
+  return 1
+}
+
+_fix_perm() {
+  chown -R root:root "${APPDEST}" 2>/dev/null || true
+  find "${APPDEST}" -path "${APPDEST}/venv" -prune -o -name '*.py' -exec chmod 644 {} + 2>/dev/null || true
+  find "${APPDEST}" -path "${APPDEST}/venv" -prune -o -type d -exec chmod 755 {} + 2>/dev/null || true
+}
+
+# 覆盖代码时排除运行时资产；回滚也用同一组排除，避免删掉 .env/数据库/令牌。
+SYNC_EXC=(
+  --exclude=.env --exclude=.env.example --exclude=*.db --exclude=*.db-wal --exclude=*.db-shm
+  --exclude=*.db-* --exclude=access_token.txt --exclude=app.log* --exclude=*.log
+  --exclude=*.log.lock --exclude=*token*.json --exclude=*cookie*.json --exclude=*.login.json
+  --exclude=data/ --exclude=data.* --exclude=*.sock --exclude=*.lock --exclude=__pycache__
+  --exclude=*.pyc --exclude=.pytest_cache --exclude=reports/ --exclude=tests/
+  --exclude=.env.* --exclude=*.pem --exclude=*.key --exclude=id_rsa* --exclude=*.bak
+  --exclude=*.crt --exclude=*.cer
+)
+BK_EXC=(--exclude='*.sock' --exclude='app.log*' --exclude='*.log' --exclude='*.log.lock'
+        --exclude='__pycache__' --exclude='*.pyc' --exclude='venv')
+
+# ── 前置校验（未动服务）──────────────────────────────────────────────────────
+[ -f "${STAGE}/app/app.py" ] || _fail_before_stop "更新包缺少 app/app.py"
+[ -f "${STAGE}/root/manifest" ] || _fail_before_stop "更新包缺少 manifest"
+OLD_VER="$(sed -n -E "s/^VERSION[[:space:]]*=[[:space:]]*['\"]([^'\"]+)['\"].*/\1/p" "${APPDEST}/core/version.py" 2>/dev/null | head -1)"
+echo "old_version=${OLD_VER:-unknown}"
+
+# ── 备份 + 停服 ──────────────────────────────────────────────────────────────
+_write_status installing "正在备份当前代码…"
+rm -rf "${BK}/app.old"
+mkdir -p "${BK}/app.old" || _fail_before_stop "无法创建备份目录"
+if ! rsync -a "${BK_EXC[@]}" "${APPDEST}/" "${BK}/app.old/"; then
+  _fail_before_stop "备份当前代码失败"
+fi
+echo "backup -> ${BK}/app.old"
+
+# 让触发更新的 HTTP 响应先写完，再停服。
+sleep 2
+_write_status installing "正在停止服务并替换文件…"
+_stop
+if ! _wait_port_free; then
+  _write_status failed "停服超时（端口 ${PORT} 仍被占用），未替换任何文件"
+  echo "[$(date '+%F %T')] FAILED: stop timeout"
+  exit 1
+fi
+echo "service stopped, port ${PORT} free"
+
+_rollback() {
+  local why="$1"
+  echo "[$(date '+%F %T')] ROLLBACK: ${why}"
+  _write_status rolling_back "安装失败，正在回滚：${why}"
+  _stop
+  _wait_port_free || true
+  if ! rsync -a --delete "${BK_EXC[@]}" "${BK}/app.old/" "${APPDEST}/"; then
+    _write_status failed "回滚失败（${why}），需人工处理"
+    echo "[$(date '+%F %T')] ROLLBACK FAILED"
+    _start || true
+    exit 1
+  fi
+  _fix_perm
+  _start || true
+  if _wait_health "${OLD_VER}"; then
+    _write_status failed "更新到 ${VER} 失败，已回滚到 ${OLD_VER:-旧版本}：${why}"
+    echo "[$(date '+%F %T')] rolled back to ${OLD_VER:-old version}"
+  else
+    _write_status failed "回滚后健康检查失败，需人工处理：${why}"
+    echo "[$(date '+%F %T')] ROLLBACK HEALTH FAILED"
+  fi
+  exit 1
+}
+
+# ── 替换代码 ─────────────────────────────────────────────────────────────────
+_write_status installing "正在安装 ${VER}…"
+if ! rsync -a "${SYNC_EXC[@]}" "${STAGE}/app/" "${APPDEST}/"; then
+  _rollback "同步 app 失败"
+fi
+for item in cmd config i18n wizard; do
+  [ -d "${STAGE}/root/${item}" ] || continue
+  mkdir -p "${APPDEST}/${item}" 2>/dev/null || _rollback "创建 ${item} 目录失败"
+  rsync -a "${SYNC_EXC[@]}" "${STAGE}/root/${item}/" "${APPDEST}/${item}/" \
+    || _rollback "同步 ${item} 失败"
+done
+for item in manifest ICON.PNG ICON_256.PNG; do
+  [ -f "${STAGE}/root/${item}" ] || continue
+  rsync -a "${STAGE}/root/${item}" "${APPDEST}/" || _rollback "同步 ${item} 失败"
+done
+_fix_perm
+echo "code synced -> ${APPDEST} (${VER})"
+
+# ── 起服 + 健康/版本校验 ─────────────────────────────────────────────────────
+_write_status restarting "正在启动 ${VER}…"
+_start || true
+if _wait_health "${VER}"; then
+  _write_status success "已更新到 ${VER}"
+  echo "[$(date '+%F %T')] SUCCESS ${OLD_VER:-?} -> ${VER}"
+  # 只保留最近两份更新目录（当前 + 上一份），安装包本体不再需要。
+  ls -1dt "${PKGVAR}"/updates/*/ 2>/dev/null | tail -n +3 | while read -r old; do
+    rm -rf "${old}" 2>/dev/null || true
+  done
+  exit 0
+fi
+
+_rollback "新版本健康检查失败"

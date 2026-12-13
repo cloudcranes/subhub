@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub
 desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
-changelog = 2.37.1 Subscription posters now use memory/disk caches and reuse detail results, so batch poster loading no longer hits TMDB per card
+changelog = 2.38.0 GitHub Actions builds the fpk and publishes a Release; Settings can check for updates and install in-app with automatic rollback
 
 [entry]
 title = SubHub
