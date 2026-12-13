@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub
 desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
-changelog = 2.35.1 Magnet downloads now land in category/show folders; the ledger records moved (12h cooldown) so failed CD2 uploads can retry. Also fixes duplicated notification titles and empty-shell strm directories
+changelog = 2.36.0 Task notifications restyled after MoviePilot: wide backdrop, natural headline and one metadata line; magnet notices include file count and size, with de-duplicated plain text for Feishu/Telegram
 
 [entry]
 title = SubHub

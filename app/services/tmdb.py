@@ -444,6 +444,25 @@ def poster_url(title, media_type="tv", tmdb_id=0):
     return _IMG + p if p else ""
 
 
+def backdrop_url(title, media_type="tv", tmdb_id=0):
+    """通知头图：优先 TMDB 横版剧照（backdrop），没有则回落竖版海报。"""
+    ov = int(tmdb_id or 0) or _override_id(title)
+    if ov:
+        data = _get("/%s/%s" % (_kind(media_type), ov), {}) or {}
+        p = (data.get("backdrop_path") or "").strip()
+        if p:
+            return _BACK + p
+        p = (data.get("poster_path") or "").strip()
+        if p:
+            return _IMG + p
+    item = _search_item(title, media_type, int(tmdb_id or 0)) or {}
+    p = (item.get("backdrop_path") or "").strip()
+    if p:
+        return _BACK + p
+    p = (item.get("poster_path") or "").strip()
+    return _IMG + p if p else ""
+
+
 def _season_rows(data):
     rows = []
     for s in (data.get("seasons") or []):
