@@ -278,14 +278,22 @@ _CNET = {"123": "123云盘", "quark": "夸克", "xunlei": "迅雷", "baidu": "�
 
 
 def _source_advice(kw):
-    """无 123 源时，统计该关键词在其它网盘的可获取量，给出换源建议。"""
+    """按允许的转存来源统计资源量；通知里只展示白名单来源（如 quark/123）。"""
     try:
         st = pan.link_type_stats(kw) or {}
     except Exception:
         st = {}
-    parts = ["%s %d条" % (_CNET.get(k, k), v)
-             for k, v in sorted(st.items(), key=lambda x: -x[1]) if v and k != "123" and k in _CNET]
-    return ("; ".join(parts[:6]), st)
+    allow = []
+    for k in _transfer_sources():
+        if k in _CNET and k not in allow:
+            allow.append(k)
+    # 只允许 123 时保持原行为：不额外提示其它云盘，避免误导换源。
+    if not any(k != "123" for k in allow):
+        return ("", st)
+    order = [k for k in ("123", "quark", "xunlei", "aliyun") if k in allow]
+    order += [k for k in allow if k not in order]
+    parts = ["%s %d条" % (_CNET[k], int(st.get(k) or 0)) for k in order]
+    return ("、".join(parts), st)
 
 
 def _chan_report(cands_n, stats, qp, xt_n, ap):
@@ -992,7 +1000,7 @@ def _plan_compute(sub, apply=False):
             return _qp_fb
         msg = "123 无可用候选"
         if adv:
-            msg += "；该剧在 " + adv + " 有资源，建议换源或提供 123 文件夹分享"
+            msg += "；来源统计：" + adv
         _mp = _magnet_plan(sub)
         if _mp:
             return _mp
@@ -1043,7 +1051,7 @@ def _plan_compute(sub, apply=False):
         if any("无 list" in x for x in reasons):
             msg += "（候选多为空分享或已失效）"
         if adv:
-            msg += "；该剧在 " + adv + " 有资源，建议换源或提供 123 文件夹分享"
+            msg += "；来源统计：" + adv
         _mp = _magnet_plan(sub)
         if _mp:
             return _mp
@@ -1096,7 +1104,7 @@ def _plan_compute(sub, apply=False):
         _flush_info_errors("preview")
         msg = "预览失败：候选分享均不可用"
         if adv:
-            msg += "；该剧在 " + adv + " 有资源，建议换源或提供 123 文件夹分享"
+            msg += "；来源统计：" + adv
         _mp = _magnet_plan(sub)
         if _mp:
             return _mp
@@ -3113,7 +3121,7 @@ def _apply_best(sub, season=None, job_id=None):
         adv, _st = _source_advice(_sub_keyword(sub))
         msg = "123 无可用候选"
         if adv:
-            msg += "；该剧在 " + adv + " 有资源，建议换源或提供 123 文件夹分享"
+            msg += "；来源统计：" + adv
         _ma = _magnet_apply(sub, job_id)
         if _ma:
             return _deco(_ma)
@@ -3140,7 +3148,7 @@ def _apply_best(sub, season=None, job_id=None):
         if any("无 list" in x for x in reasons):
             msg += "（候选多为空分享或已失效）"
         if adv:
-            msg += "；该剧在 " + adv + " 有资源，建议换源或提供 123 文件夹分享"
+            msg += "；来源统计：" + adv
         _ma = _magnet_apply(sub, job_id)
         if _ma:
             return _deco(_ma)
@@ -3179,7 +3187,7 @@ def _apply_best(sub, season=None, job_id=None):
             adv, _st = _source_advice(_sub_keyword(sub))
             msg = "预览失败：候选分享均不可用"
             if adv:
-                msg += "；该剧在 " + adv + " 有资源，建议换源或提供 123 文件夹分享"
+                msg += "；来源统计：" + adv
             _ma = _magnet_apply(sub, job_id)
             if _ma:
                 return _deco(_ma)

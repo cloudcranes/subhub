@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub
 desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
-changelog = 2.36.2 Notification posters now use a separate image message (MagicPush/QQ bot), avoiding literal "[海报]" Markdown fallback; unchanged when no image channel is configured
+changelog = 2.36.3 Source stats in skip notifications now list only whitelisted transfer sources (123, Quark) instead of every cloud drive
 
 [entry]
 title = SubHub
