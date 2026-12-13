@@ -652,16 +652,19 @@ function _subValidateRequired() {
 /* 新增订阅：类型由 TMDB 条目带出时，同步按条目信息自动识别分类；
    识别失败或用户已手选时保持原值，分类仍可修改。 */
 let ADD_CAT_REQ = 0;
+let ADD_CAT_T = 0;
 async function autoPickCat(name, mediaType, tmdbId) {
   const pc = $('#pc');
-  if (!pc || pc.value) return;
+  if (!pc) return;
+  // 用户手选过分类就绝不覆盖；自动值可随名称/类型变化刷新。
+  if (pc.value && pc.dataset.auto !== '1') return;
   const my = ++ADD_CAT_REQ;
   const hint = $('#pcHint');
   if (hint) { hint.hidden = false; hint.textContent = '正在自动识别分类…'; }
   const cat = await guessCat(name, mediaType, tmdbId);
   if (my !== ADD_CAT_REQ) return;
   const cur = $('#pc');
-  if (!cur || cur !== pc || cur.value) {
+  if (!cur || cur !== pc || (cur.value && cur.dataset.auto !== '1')) {
     if (hint && (!cur || !cur.value)) { hint.textContent = ''; hint.hidden = true; }
     return;
   }
@@ -676,11 +679,20 @@ async function autoPickCat(name, mediaType, tmdbId) {
   }
 }
 function autoPickCatFromForm() {
+  clearTimeout(ADD_CAT_T);
   const name = ((($('#pn') || {}).value || '').trim()) || ((($('#pk') || {}).value || '').trim());
   const mt = ($('#pmt') || {}).value || 'tv';
   if (name) autoPickCat(name, mt, 0);
 }
+// 输入停顿即识别，不必等输入框失焦；用户手选过分类时不打扰。
+function scheduleAutoPickCat() {
+  clearTimeout(ADD_CAT_T);
+  const pc = $('#pc');
+  if (pc && pc.value && pc.dataset.auto !== '1') return;
+  ADD_CAT_T = setTimeout(autoPickCatFromForm, 600);
+}
 function catTouched() {
+  clearTimeout(ADD_CAT_T);
   ADD_CAT_REQ++;
   _subFieldError('pc', '');
   const pc = $('#pc'); if (pc) delete pc.dataset.auto;
@@ -690,12 +702,13 @@ function catTouched() {
 function openAddSub() {
   _EDITING = 0;
   ADD_CAT_REQ++;
+  clearTimeout(ADD_CAT_T);
   const pcOpts = '<option value="">请选择分类</option>' + CATS.map(c => `<option value="${attr(c)}">${esc(c)}</option>`).join('');
   openDrawer('新增订阅', `
     <div class="small" style="margin-bottom:8px">名称和关键词必填，规则可留空</div>
     <div class="form-grid">
-      <label class="field"><span>名称</span><input id="pn" required aria-required="true" aria-describedby="pnErr" placeholder="例如：末路兼职" oninput="_subFieldError('pn','')" onblur="autoPickCatFromForm()"><span class="field-err" id="pnErr" role="alert" hidden></span></label>
-      <label class="field"><span>搜索关键词</span><input id="pk" required aria-required="true" aria-describedby="pkErr" placeholder="剧名 / 关键词" oninput="_subFieldError('pk','')" onblur="autoPickCatFromForm()"><span class="field-err" id="pkErr" role="alert" hidden></span></label>
+      <label class="field"><span>名称</span><input id="pn" required aria-required="true" aria-describedby="pnErr" placeholder="例如：末路兼职" oninput="_subFieldError('pn','');scheduleAutoPickCat()" onblur="autoPickCatFromForm()"><span class="field-err" id="pnErr" role="alert" hidden></span></label>
+      <label class="field"><span>搜索关键词</span><input id="pk" required aria-required="true" aria-describedby="pkErr" placeholder="剧名 / 关键词" oninput="_subFieldError('pk','');scheduleAutoPickCat()" onblur="autoPickCatFromForm()"><span class="field-err" id="pkErr" role="alert" hidden></span></label>
       <label class="field"><span>类型</span><select id="pmt"><option value="tv" selected>剧集</option><option value="movie">电影</option></select></label>
       <label class="field"><span>分类</span><select id="pc" required aria-required="true" aria-describedby="pcErr" onchange="catTouched()"></select><span class="field-err" id="pcErr" role="alert" hidden></span><span class="small" id="pcHint" hidden></span></label>
       <label class="field"><span>清晰度</span><select id="pq"><option value="2160p" selected>2160p / 4K 优先</option><option value="1080p">1080p 优先</option><option value="auto">自动</option></select></label>
