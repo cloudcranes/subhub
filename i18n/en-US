@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub
 desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
-changelog = 2.36.3 Source stats in skip notifications now list only whitelisted transfer sources (123, Quark) instead of every cloud drive
+changelog = 2.36.4 Notification posters are inline in the card again, sent as one message instead of a separate image
 
 [entry]
 title = SubHub

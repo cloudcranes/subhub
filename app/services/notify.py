@@ -6,8 +6,6 @@
   NOTIFY_TG_CHAT          Telegram chat_id
   NOTIFY_PUSH_URL         通用推送端点（GET ?title=&content=&type=markdown），
                           如自建推送服务 http://host:port/api/push/<token>
-  NOTIFY_PUSH_IMAGE_EXTRA 可选：推送端点的图片消息 extraData（JSON，{url} 会替换为海报地址），
-                          如 MagicPush/QQ 机器人 {"qqbot":{"channelType":"media","file_type":1,"url":"{url}"}}
 """
 import json
 import threading
@@ -241,17 +239,6 @@ def _md_img(url):
     return u.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
 
 
-def _fill_url(obj, url):
-    """把配置里的 {url} 占位符递归替换成实际图片地址。"""
-    if isinstance(obj, dict):
-        return {k: _fill_url(v, url) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_fill_url(v, url) for v in obj]
-    if isinstance(obj, str):
-        return obj.replace("{url}", url)
-    return obj
-
-
 def _err_pair(e):
     if isinstance(e, dict):
         return (str(e.get("title") or e.get("name") or "").strip(),
@@ -343,32 +330,21 @@ def task_title(status, name, suffix=""):
     return "%s SubHub %s · %s%s" % (icon, label, who, suffix or "")
 
 
-_TASK_IMG_ST = frozenset(("ok", "magnet", "partial", "archive"))
-
-
 def send_task(status, name, detail="", *, title_suffix="", stats=None,
               target="", retry="", attempt=0, errors=None, extra_lines=None,
               poster="", on_done=None):
     """发送一条任务通知：Markdown 给通用推送，纯文本给飞书/Telegram。"""
-    # 只有入库/下载结果带海报；跳过/失败/心跳等通知不带，避免刷屏。
-    _img = _http_url(poster) if str(status or "").lower() in _TASK_IMG_ST else ""
-    # 配了图片 extraData 时，海报走独立图片消息；Markdown 里不再放 ![...]，
-    # 否则 QQ 等不支持 Markdown 图片的渠道会显示成「[海报]」文本。
-    _img_push = bool(_img and config.g("NOTIFY_PUSH_IMAGE_EXTRA", ""))
     md, txt = _task_lines(status, name, detail, stats=stats, target=target,
                           retry=retry, attempt=attempt, errors=errors,
-                          extra_lines=extra_lines,
-                          poster="" if _img_push else (_img or ""))
+                          extra_lines=extra_lines, poster=poster)
     return send("\n".join(txt), title=task_title(status, name, title_suffix),
-                md="\n".join(md), image=_img if _img_push else "",
-                on_done=on_done)
+                md="\n".join(md), on_done=on_done)
 
 
-def send(text, title="", on_done=None, md=None, image=""):
+def send(text, title="", on_done=None, md=None):
     """向所有已配置渠道发送通知，吞掉异常，返回 {ok, errors[]}。
 
-    text 是纯文本兜底（飞书/Telegram）；md 是给通用推送端点的 Markdown 正文；
-    image 是可选海报地址，配置 NOTIFY_PUSH_IMAGE_EXTRA 后作为独立图片消息推送。
+    text 是纯文本兜底（飞书/Telegram）；md 是给通用推送端点的 Markdown 正文。
     D1-P2：实际 HTTP 发送投递到后台线程，本函数立即返回（不再阻塞调用方持锁主流程）。
     R5A-03：on_done(res) 在真正发送完成后由 worker 回调（res 为 _send_sync 的返回）；
     alert.fire 用它把冷却记账从「入队成功」挪到「真正送达」，否则投递失败会被静默抑制一整个冷却窗。
@@ -381,7 +357,7 @@ def send(text, title="", on_done=None, md=None, image=""):
         return {"ok": True, "sent": 0, "errors": [], "queued": False}
 
     def _job():
-        res = _send_sync(text, title, md=md, image=image)
+        res = _send_sync(text, title, md=md)
         if on_done is not None:
             try:
                 on_done(res)
@@ -398,7 +374,7 @@ def send(text, title="", on_done=None, md=None, image=""):
     return {"ok": True, "queued": True}
 
 
-def _send_sync(text, title="", md=None, image=""):
+def _send_sync(text, title="", md=None):
     """同步发送（仅供后台 worker 调用）。"""
     text = (text or "").strip()
     md = (md or "").strip()
@@ -427,31 +403,6 @@ def _send_sync(text, title="", md=None, image=""):
         except Exception as e:
             errors.append("feishu:" + _redact(e))
     pu = config.g("NOTIFY_PUSH_URL")
-    _img = _http_url(image)
-    _img_extra = config.g("NOTIFY_PUSH_IMAGE_EXTRA", "") or ""
-    if pu and _img and _img_extra:
-        # 通用推送的 Markdown 图片在 QQ 机器人等渠道会退化成「[海报]」文本；
-        # 若配置了图片 extraData（MagicPush 支持），先发一条独立图片消息，
-        # 正文卡里不再带 ![...]（send_task 已按同一开关剥离）。
-        try:
-            extra = json.loads(_img_extra)
-            if not isinstance(extra, dict):
-                raise ValueError("NOTIFY_PUSH_IMAGE_EXTRA 不是 JSON 对象")
-            raw = _post_json(pu, {"title": "", "content": _img,
-                                  "extraData": _fill_url(extra, _img)})
-            try:
-                obj = json.loads(raw) if raw else {}
-            except Exception:
-                obj = {}
-            if not isinstance(obj, dict):
-                obj = {}
-            _ok = obj.get("success", True)
-            _code = obj.get("code", 200)
-            if _ok is False or _code not in (200, "200", 0, "0", None, ""):
-                errors.append("push_image:code=%s %s" % (
-                    _code, obj.get("message") or obj.get("msg") or ""))
-        except Exception as e:
-            errors.append("push_image:" + _redact(e))
     if pu:
         try:
             # 推送端点会单独渲染 title；content 若再拼一遍 title（body）会造成

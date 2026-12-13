@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub 统一订阅
 desc = 影视统一订阅控制台：MoviePilot(PT/BT) + 网盘(搜索/转存) + CloudDrive2 + SmartStrm + 飞牛影视 一体化编排
-changelog = 2.36.3 跳过通知的来源统计只展示转存白名单（当前 123、夸克），不再列出其它网盘
+changelog = 2.36.4 通知海报改回单条内嵌：海报与字段卡同一条消息，不再单独发图片
 
 [entry]
 title = SubHub 统一订阅
