@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub
 desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
-changelog = 2.38.0 GitHub Actions builds the fpk and publishes a Release; Settings can check for updates and install in-app with automatic rollback
+changelog = 2.38.1 Update card shows the last check time; verifies the GitHub Actions release and in-app upgrade path
 
 [entry]
 title = SubHub
