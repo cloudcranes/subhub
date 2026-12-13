@@ -7,8 +7,9 @@ import os
 import sqlite3
 import urllib.parse
 
-from core import config
+from core import config, log
 from core.errtext import safe_err
+from integrations import feiniu_media
 
 DB_PATH = lambda: config.g("FEINIU_DB", "/usr/local/apps/@appdata/trim.media/database/trimmedia.db")
 IMG_DIR = lambda: config.g("FEINIU_IMG_DIR", "/vol1/@appmeta/trim.media/img")
@@ -123,8 +124,24 @@ def _detail(c, guid):
     return d
 
 
+def _send_bytes(h, b, ctype):
+    h.send_response(200)
+    h.send_header("Content-Type", ctype)
+    h.send_header("Cache-Control", "public, max-age=86400")
+    h.send_header("Content-Length", str(len(b)))
+    h.end_headers()
+    h.wfile.write(b)
+
+
 def _send_poster(h, p):
     p = urllib.parse.unquote(p or "")
+    if p.startswith("remote:"):
+        try:
+            b, ctype = feiniu_media.poster_bytes(p[len("remote:"):])
+        except Exception as e:
+            log.warn("feiniu.poster", e)
+            return h._json(502, {"error": safe_err(e)})
+        return _send_bytes(h, b, ctype)
     if not p or ".." in p:
         return h._json(404, {"error": "poster not found"})
     root = os.path.realpath(IMG_DIR())
@@ -136,22 +153,30 @@ def _send_poster(h, p):
              ".webp": "image/webp", ".gif": "image/gif"}.get(ext, "application/octet-stream")
     with open(full, "rb") as f:
         b = f.read()
-    h.send_response(200)
-    h.send_header("Content-Type", ctype)
-    h.send_header("Cache-Control", "public, max-age=86400")
-    h.send_header("Content-Length", str(len(b)))
-    h.end_headers()
-    h.wfile.write(b)
+    _send_bytes(h, b, ctype)
 
 
 def handle(h, path, method, q, body):
     try:
         if path == "/api/feiniu/libraries" and method == "GET":
+            warn = ""
+            if feiniu_media.configured():
+                try:
+                    h._json(200, {"libraries": feiniu_media.libraries(),
+                                  "source": "remote",
+                                  "server": feiniu_media.server_label()})
+                    return True
+                except Exception as e:
+                    warn = safe_err(e)
+                    log.warn("feiniu.remote", e)
             c = _conn()
             try:
-                h._json(200, {"libraries": _libraries(c)})
+                out = {"libraries": _libraries(c), "source": "local"}
             finally:
                 c.close()
+            if warn:
+                out["warning"] = warn
+            h._json(200, out)
             return True
         if path == "/api/feiniu/items" and method == "GET":
             lib = (q.get("library") or ["all"])[0] or "all"
@@ -161,14 +186,43 @@ def handle(h, path, method, q, body):
                 lim = min(200, max(1, int((q.get("limit") or ["80"])[0])))
             except Exception:
                 off, lim = 0, 80
+            warn = ""
+            if feiniu_media.configured():
+                try:
+                    out = feiniu_media.items(lib, kw, off, lim)
+                    out.update({"source": "remote",
+                                "server": feiniu_media.server_label()})
+                    h._json(200, out)
+                    return True
+                except Exception as e:
+                    warn = safe_err(e)
+                    log.warn("feiniu.remote", e)
             c = _conn()
             try:
-                h._json(200, _items(c, lib, kw, off, lim))
+                out = _items(c, lib, kw, off, lim)
+                out["source"] = "local"
             finally:
                 c.close()
+            if warn:
+                out["warning"] = warn
+            h._json(200, out)
             return True
         if path == "/api/feiniu/item" and method == "GET":
             guid = (q.get("guid") or [""])[0]
+            warn = ""
+            if feiniu_media.configured():
+                try:
+                    d = feiniu_media.item(guid)
+                    if not d:
+                        h._json(404, {"error": "not found"})
+                    else:
+                        d["source"] = "remote"
+                        d["server"] = feiniu_media.server_label()
+                        h._json(200, d)
+                    return True
+                except Exception as e:
+                    warn = safe_err(e)
+                    log.warn("feiniu.remote", e)
             c = _conn()
             try:
                 d = _detail(c, guid)
@@ -177,6 +231,8 @@ def handle(h, path, method, q, body):
             if not d:
                 h._json(404, {"error": "not found"})
             else:
+                if warn:
+                    d["warning"] = warn
                 h._json(200, d)
             return True
         if path == "/api/feiniu/poster" and method == "GET":

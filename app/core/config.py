@@ -88,6 +88,13 @@ _DEFAULTS = {
     # 应用内更新：Release 仓库与检查缓存秒数（version.json 由 GitHub Actions 发布）。
     "UPDATE_GH_REPO": "cloudcranes/subhub",
     "UPDATE_CHECK_TTL": "600",
+    # 飞牛影视（trim.media）媒体库：配置 URL/账号后优先走官方 HTTP API；
+    # URL 留空则直读本机 SQLite。PASS 只从 .env 读取，接口与页面不下发。
+    "FEINIU_URL": "",
+    "FEINIU_USER": "",
+    "FEINIU_PASS": "",
+    "FEINIU_DB": "/usr/local/apps/@appdata/trim.media/database/trimmedia.db",
+    "FEINIU_IMG_DIR": "/vol1/@appmeta/trim.media/img",
     # 告警：总开关 / 同 key 冷却秒数 / 订阅连续失败升级阈值。
     "ALERT_ENABLED": "1",
     "ALERT_COOLDOWN_SEC": "3600",

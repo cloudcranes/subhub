@@ -45,6 +45,12 @@ async function loadFeiniuLibs() {
   try {
     const r = await api('/api/feiniu/libraries', {signal: LIB_CTRL.signal, timeout: 20000});
     if (my !== LIB_REQ) return;
+    const sub = $('#mediaSub');
+    if (sub) {
+      if (r.source === 'remote') sub.textContent = '飞牛影视 · 已连接 ' + (r.server || '') + ' · 只读展示';
+      else if (r.warning) sub.textContent = '飞牛影视 · 本机数据库（API 连接失败，已回退）';
+    }
+    if (r.warning) toast('飞牛影视 API 连接失败，已回退本机数据库：' + r.warning, 'warn');
     FEINIU_LIBS = r.libraries || [];
     if (!FEINIU_LIBS.length) { stateView(box, {empty: '飞牛影视暂无媒体库'}); return; }
     const total = FEINIU_LIBS.reduce((n, x) => n + (x.count || (x.tv_count || 0) + (x.movie_count || 0)), 0);

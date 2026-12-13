@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub
 desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
-changelog = 2.38.2 Update check bypasses GitHub CDN cache with a timestamp; the update runner is normalized to LF and taken from the package, fixing CRLF install failures
+changelog = 2.39.0 Media library can connect to the Feiniu Media HTTP API (login, request signing, poster proxy), falling back to the local database when unavailable
 
 [entry]
 title = SubHub
