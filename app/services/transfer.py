@@ -1265,30 +1265,13 @@ def _alert_sub_fail(sub, fc, msg):
         pass
 
 
-def _size_text(n):
-    """字节数转通知里的短体积（4.5G / 900M）；无效或 0 返回空串。"""
-    try:
-        n = float(n or 0)
-    except Exception:
-        return ""
-    if n <= 0:
-        return ""
-    for unit in ("B", "K", "M", "G", "T"):
-        if n < 1024 or unit == "T":
-            if unit == "B":
-                return "%d%s" % (int(n), unit)
-            return ("%.1f%s" % (n, unit)).replace(".0", "")
-        n /= 1024.0
-    return ""
-
-
 def _sub_poster(sub):
-    """任务通知头图：优先 TMDB 横版剧照，无则竖版海报；查询失败不影响通知。"""
+    """任务通知海报：复用订阅卡同一条 TMDB 查询（12h 缓存），失败不影响通知。"""
     try:
         from services import tmdb
         name = str((sub or {}).get("name") or (sub or {}).get("keyword") or "").strip()
-        return tmdb.backdrop_url(name, (sub or {}).get("media_type") or "tv",
-                                 int((sub or {}).get("tmdb_id") or 0))
+        return tmdb.poster_url(name, (sub or {}).get("media_type") or "tv",
+                               int((sub or {}).get("tmdb_id") or 0))
     except Exception:
         return ""
 
@@ -1830,31 +1813,12 @@ def _run_pan(sid, apply, job_id=None):
                         # 磁力只是「已下载并移入转移目录」，还要等 CD2 上传 123 才算入库，
                         # 通知标题不能报「转存完成 / 已新增」，否则上传失败也会显示成功。
                         _errs = res.get("errors") if isinstance(res.get("errors"), list) else None
-                        _labels = [str(x).strip() for x in (res.get("moved_labels") or res.get("moved") or [])
-                                   if str(x).strip()]
-                        _lead = _labels[0] if len(_labels) == 1 else ""
-                        _sname = str(sub.get("name") or "").strip()
-                        _is_movie = str(sub.get("media_type") or "").lower() == "movie"
                         if res.get("via") == "magnet":
                             _st = "magnet"
-                            _sfx = ("（%s 等待 CD2 上传）" % _lead) if (_lead and not _is_movie) \
-                                else "（%d 集等待 CD2 上传）" % nmoved
-                            if _is_movie:
-                                _head = "%s 已下载，等待入库" % _sname
-                            elif _lead:
-                                _head = "%s %s 已下载，等待入库" % (_sname, _lead)
-                            else:
-                                _head = "%s 新增 %d 集，等待入库" % (_sname, nmoved)
+                            _sfx = "（%d 集等待 CD2 上传）" % nmoved
                         else:
                             _st = "partial" if (partial or _errs) else "ok"
-                            _sfx = ("（%s 已入库）" % _lead) if (_lead and not _is_movie) \
-                                else "（新增 %d 集）" % nmoved
-                            if _is_movie:
-                                _head = "%s 已入库" % _sname
-                            elif _lead:
-                                _head = "%s %s 已入库" % (_sname, _lead)
-                            else:
-                                _head = "%s 新增 %d 集" % (_sname, nmoved)
+                            _sfx = "（新增 %d 集）" % nmoved
                         _stats = [("新增", "%d 集" % nmoved)]
                         try:
                             _miss_n = int(_miss or 0)
@@ -1862,31 +1826,12 @@ def _run_pan(sid, apply, job_id=None):
                             _miss_n = 0
                         if _miss_n > 0:
                             _stats.append(("仍缺", "%d 集" % _miss_n))
-                        # 成功卡只留「头图 + 自然标题 + 一行元数据」；有失败/仍缺集时
-                        # 退回完整字段卡，避免把未完成说成干净入库。
-                        _compact = (_st in ("ok", "magnet") and not _errs and _miss_n == 0)
-                        _kw = {"title_suffix": _sfx,
-                               "target": res.get("target") or res.get("show_dir") or "",
-                               "errors": _errs, "poster": _sub_poster(sub)}
-                        if _compact:
-                            _media_cn = "电影" if _is_movie else "电视剧"
-                            _meta = [("类型", _media_cn), ("类别", sub.get("category")),
-                                     ("质量", sub.get("quality"))]
-                            try:
-                                _fc = int(res.get("file_count") or 0) or nmoved
-                            except Exception:
-                                _fc = nmoved
-                            if _fc > 0:
-                                _meta.append(("文件", "%d 个" % _fc))
-                            _sz = _size_text(res.get("size_bytes"))
-                            if _sz:
-                                _meta.append(("大小", _sz))
-                            _kw.update(headline=_head, meta=_meta, compact=True)
-                        else:
-                            _kw["stats"] = _stats
                         _nt = notify.task_title(_st, sub.get("name"), _sfx)
-                        notify.send_task(_st, sub.get("name"),
-                                         "" if _compact else res.get("msg", ""), **_kw)
+                        notify.send_task(
+                            _st, sub.get("name"), res.get("msg", ""),
+                            title_suffix=_sfx, stats=_stats,
+                            target=res.get("target") or res.get("show_dir") or "",
+                            errors=_errs, poster=_sub_poster(sub))
                         try:
                             db.add_notif("warn" if _st == "partial" else "ok", _nt,
                                          kind="pan_run", target=sub.get("name") or "")

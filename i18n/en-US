@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub
 desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
-changelog = 2.36.0 Task notifications restyled after MoviePilot: wide backdrop, natural headline and one metadata line; magnet notices include file count and size, with de-duplicated plain text for Feishu/Telegram
+changelog = 2.36.1 Task notifications restored to the field-card layout: poster, status, added/detail/target, with full magnet and transfer details
 
 [entry]
 title = SubHub

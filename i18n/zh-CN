@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub 统一订阅
 desc = 影视统一订阅控制台：MoviePilot(PT/BT) + 网盘(搜索/转存) + CloudDrive2 + SmartStrm + 飞牛影视 一体化编排
-changelog = 2.36.0 任务通知按 MoviePilot 风格重排：横版剧照、自然标题与一行元数据；磁力通知显示文件数与体积，飞书/Telegram 纯文本同步去重
+changelog = 2.36.1 任务通知恢复字段卡版式：海报 + 状态 + 新增/详情/目标，磁力与转存通知保留完整明细
 
 [entry]
 title = SubHub 统一订阅

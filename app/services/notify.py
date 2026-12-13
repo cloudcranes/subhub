@@ -239,59 +239,36 @@ def _err_pair(e):
 
 
 def _task_lines(status, name, detail="", *, stats=None, target="", retry="",
-                attempt=0, errors=None, extra_lines=None, poster="",
-                headline="", meta=None, compact=False):
-    """生成 (Markdown 行, 纯文本行)；两边字段顺序一致。
-
-    headline/meta/compact 用于「入库成功」这类结果卡：头图 + 自然标题 + 一行元数据，
-    不再逐条罗列订阅/详情；失败类通知仍用完整字段卡。
-    """
+                attempt=0, errors=None, extra_lines=None, poster=""):
+    """生成 (Markdown 行, 纯文本行)；两边字段顺序一致。"""
     icon, label = _task_meta(status)
     md = []
     _pic = _md_img(poster)
     if _pic:
         md.extend(["![海报](%s)" % _pic, ""])
-    headline = _clip(headline, 160)
-    if headline:
-        md.append("**%s**" % _md_escape(headline))
-    else:
-        md.append("**%s %s**" % (icon, label))
-    _meta = []
-    for k, v in (meta or []):
-        if v is None or str(v).strip() == "":
-            continue
-        _meta.append("%s：%s" % (_clip(k, 12), _clip(v, 80)))
-    if _meta:
-        md.append(_md_escape(" · ".join(_meta)))
-    md.append("")
-    txt = [headline or ("%s %s" % (icon, label))]
-    if _meta:
-        txt.append(" · ".join(_meta))
+    md.extend(["**%s %s**" % (icon, label), ""])
+    txt = []
+    if name:
+        md.append("- **订阅**：%s" % _md_code(_clip(name, 120)))
+        txt.append("订阅：%s" % _clip(name, 120))
     try:
         attempt = int(attempt or 0)
     except Exception:
         attempt = 0
-    if not compact:
-        if name:
-            md.append("- **订阅**：%s" % _md_code(_clip(name, 120)))
-            txt.append("订阅：%s" % _clip(name, 120))
-        if attempt:
-            md.append("- **次数**：第 %d 次" % attempt)
-            txt.append("次数：第 %d 次" % attempt)
-        for k, v in (stats or []):
-            if v is None or str(v).strip() == "":
-                continue
-            k = _clip(k, 20)
-            v = _clip(v, 200)
-            md.append("- **%s**：%s" % (_md_escape(k), _md_escape(v)))
-            txt.append("%s：%s" % (k, v))
-        if detail:
-            detail = _clip(detail, 600)
-            md.append("- **详情**：%s" % _md_escape(detail))
-            txt.append("详情：%s" % detail)
-    elif attempt:
+    if attempt:
         md.append("- **次数**：第 %d 次" % attempt)
         txt.append("次数：第 %d 次" % attempt)
+    for k, v in (stats or []):
+        if v is None or str(v).strip() == "":
+            continue
+        k = _clip(k, 20)
+        v = _clip(v, 200)
+        md.append("- **%s**：%s" % (_md_escape(k), _md_escape(v)))
+        txt.append("%s：%s" % (k, v))
+    if detail:
+        detail = _clip(detail, 600)
+        md.append("- **详情**：%s" % _md_escape(detail))
+        txt.append("详情：%s" % detail)
     if errors:
         errors = list(errors)
         md.append("- **失败明细**：")
@@ -310,10 +287,7 @@ def _task_lines(status, name, detail="", *, stats=None, target="", retry="",
             txt.append("  · …另有 %d 条" % (len(errors) - 5))
     if target:
         target = _clip(target, 240)
-        if compact:
-            md.append("目标：%s" % _md_code(target))
-        else:
-            md.append("- **目标**：%s" % _md_code(target))
+        md.append("- **目标**：%s" % _md_code(target))
         txt.append("目标：%s" % target)
     if retry:
         retry = _clip(retry, 40)
@@ -350,22 +324,13 @@ def task_title(status, name, suffix=""):
 
 def send_task(status, name, detail="", *, title_suffix="", stats=None,
               target="", retry="", attempt=0, errors=None, extra_lines=None,
-              poster="", headline="", meta=None, compact=False, on_done=None):
+              poster="", on_done=None):
     """发送一条任务通知：Markdown 给通用推送，纯文本给飞书/Telegram。"""
     md, txt = _task_lines(status, name, detail, stats=stats, target=target,
                           retry=retry, attempt=attempt, errors=errors,
-                          extra_lines=extra_lines, poster=poster,
-                          headline=headline, meta=meta, compact=compact)
-    md_s = "\n".join(md)
-    txt_s = "\n".join(txt)
-    # 飞书/Telegram 的正文会另起一行拼上 title；简洁卡片里 title 已带剧名与集号，
-    # 正文再重复一遍 headline 就成了两行同义标题，去掉正文首行。
-    if compact and headline:
-        _h = _clip(headline, 160)
-        if txt_s.startswith(_h + "\n"):
-            txt_s = txt_s[len(_h) + 1:]
-    return send(txt_s, title=task_title(status, name, title_suffix),
-                md=md_s, on_done=on_done)
+                          extra_lines=extra_lines, poster=poster)
+    return send("\n".join(txt), title=task_title(status, name, title_suffix),
+                md="\n".join(md), on_done=on_done)
 
 
 def send(text, title="", on_done=None, md=None):
