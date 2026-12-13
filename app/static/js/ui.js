@@ -43,11 +43,12 @@ function openDrawer(title, html, opts) {
   _lastFocus = document.activeElement;
   const mask = document.createElement('div');
   mask.id = 'drawerMask';
-  mask.className = 'drawer-mask';
+  /* center=true：居中浮层（适合表单），默认仍是右侧抽屉。 */
+  mask.className = 'drawer-mask' + (opts.center ? ' center' : '');
   mask.innerHTML = `<div class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
     <div class="drawer-head"><div><h3 id="drawerTitle">${esc(title)}</h3>${opts.sub ? `<div class="small">${esc(opts.sub)}</div>` : ''}</div><button class="drawer-close" data-close="1" aria-label="关闭">✕</button></div>
-    <div class="drawer-body">${html}</div>
-    ${opts.footer ? `<div class="form-actions" style="padding:14px 20px;border-top:1px solid var(--line);margin:0">${opts.footer}</div>` : ''}
+    <div class="drawer-body${opts.bodyClass ? ' ' + opts.bodyClass : ''}">${html}</div>
+    ${opts.footer ? `<div class="form-actions drawer-foot">${opts.footer}</div>` : ''}
   </div>`;
   document.body.appendChild(mask);
   document.body.style.overflow = 'hidden';

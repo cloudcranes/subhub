@@ -677,6 +677,7 @@ async function autoPickCat(name, mediaType, tmdbId) {
     hint.textContent = '未能自动识别，请手动选择';
     hint.hidden = false;
   }
+  syncSubPreview();
 }
 function autoPickCatFromForm() {
   clearTimeout(ADD_CAT_T);
@@ -697,6 +698,54 @@ function catTouched() {
   _subFieldError('pc', '');
   const pc = $('#pc'); if (pc) delete pc.dataset.auto;
   const h = $('#pcHint'); if (h) { h.hidden = true; h.textContent = ''; }
+  syncSubPreview();
+}
+
+/* 订阅表单：类型分段控件与右侧实时预览（不写库，仅反映当前输入）。 */
+function setSubMt(v) {
+  const sel = $('#pmt');
+  if (!sel) return;
+  sel.value = v;
+  if (typeof sel.onchange === 'function') sel.onchange();
+  syncMtSeg();
+  syncSubPreview();
+}
+function syncMtSeg() {
+  const sel = $('#pmt');
+  const v = sel ? sel.value : 'tv';
+  $$('#subMtSeg .seg-btn').forEach(b => {
+    const on = b.dataset.mt === v;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+function _subPrevText(id, v) { const e = $('#' + id); if (e) e.textContent = v; }
+function syncSubPreview() {
+  const pc = $('#pc');
+  const cat = ((pc && pc.value) || '').trim();
+  const auto = !!(pc && cat && pc.dataset.auto === '1');
+  const nm = ((($('#pn') || {}).value || '').trim()) || ((($('#pk') || {}).value || '').trim());
+  const movie = (($('#pmt') || {}).value) === 'movie';
+  _subPrevText('subPrevName', nm || '未命名订阅');
+  _subPrevText('subPrevPoster', (nm || '订').slice(0, 1));
+  _subPrevText('subPrevType', movie ? '电影' : '剧集');
+  const catEl = $('#subPrevCat');
+  if (catEl) {
+    catEl.textContent = cat ? (auto ? cat + ' · 自动' : cat) : '待识别';
+    catEl.classList.toggle('accent', auto);
+  }
+  const badge = $('#pcAutoBadge'); if (badge) badge.hidden = !auto;
+  const note = $('#subPrevNote');
+  if (note) note.textContent = auto ? '已自动识别分类，可修改' : (cat ? '已手动指定分类' : '输入名称后自动识别分类，可随时修改');
+  const seasonRow = $('#subPrevSeasonRow'); if (seasonRow) seasonRow.hidden = movie;
+  const season = parseInt((($('#pseason') || {}).value) || '0', 10) || 0;
+  _subPrevText('subPrevSeason', season > 0 ? '第 ' + season + ' 季' : '全部季');
+  const q = (($('#pq') || {}).value) || '2160p';
+  _subPrevText('subPrevQ', q === '1080p' ? '1080p 优先' : (q === 'auto' ? '自动' : '2160p / 4K 优先'));
+  const iv = parseInt((($('#pi') || {}).value) || '12', 10) || 12;
+  _subPrevText('subPrevI', iv + ' 小时');
+  const cron = ((($('#pcron') || {}).value) || '').trim();
+  _subPrevText('subPrevCron', cron || '跟随间隔');
 }
 
 function openAddSub() {
@@ -705,29 +754,72 @@ function openAddSub() {
   clearTimeout(ADD_CAT_T);
   const pcOpts = '<option value="">请选择分类</option>' + CATS.map(c => `<option value="${attr(c)}">${esc(c)}</option>`).join('');
   openDrawer('新增订阅', `
-    <div class="small" style="margin-bottom:8px">名称和关键词必填，规则可留空</div>
-    <div class="form-grid">
-      <label class="field"><span>名称</span><input id="pn" required aria-required="true" aria-describedby="pnErr" placeholder="例如：末路兼职" oninput="_subFieldError('pn','');scheduleAutoPickCat()" onblur="autoPickCatFromForm()"><span class="field-err" id="pnErr" role="alert" hidden></span></label>
-      <label class="field"><span>搜索关键词</span><input id="pk" required aria-required="true" aria-describedby="pkErr" placeholder="剧名 / 关键词" oninput="_subFieldError('pk','');scheduleAutoPickCat()" onblur="autoPickCatFromForm()"><span class="field-err" id="pkErr" role="alert" hidden></span></label>
-      <label class="field"><span>类型</span><select id="pmt"><option value="tv" selected>剧集</option><option value="movie">电影</option></select></label>
-      <label class="field"><span>分类</span><select id="pc" required aria-required="true" aria-describedby="pcErr" onchange="catTouched()"></select><span class="field-err" id="pcErr" role="alert" hidden></span><span class="small" id="pcHint" hidden></span></label>
-      <label class="field"><span>清晰度</span><select id="pq"><option value="2160p" selected>2160p / 4K 优先</option><option value="1080p">1080p 优先</option><option value="auto">自动</option></select></label>
-      <label class="field" id="pseasonField"><span>第几季（0=全部季）</span><input id="pseason" type="number" value="0" min="0" placeholder="例如：2"></label>
-      <label class="field"><span>间隔（小时）</span><input id="pi" type="number" value="3" min="1"></label>
-      <label class="field span2"><span>cron 表达式（可选）</span><input id="pcron" placeholder="分 时 日 月 周，例如 0 4 * * *" oninput="cronPreview('pcron','pcronPrev')"></label>
-      <div class="field span2 cron-prev-wrap"><div class="cron-tpl">常用：<button type="button" class="chip" onclick="setCron('pcron',this,'0 4 * * *')">每天4点</button><button type="button" class="chip" onclick="setCron('pcron',this,'0 9 * * 1-5')">工作日9点</button><button type="button" class="chip" onclick="setCron('pcron',this,'0 */6 * * *')">每6小时</button><button type="button" class="chip" onclick="setCron('pcron',this,'0 20 * * 0')">每周日20点</button></div><div id="pcronPrev" class="cron-prev"></div></div>
-      <label class="field"><span>重命名正则（可选）</span><input id="prgx" placeholder="对分享目录名做 re.sub"></label>
-      <label class="field"><span>替换模板（可选）</span><input id="prp" placeholder="支持分组，如 $1"></label>
-      <label class="field span2"><span>剧集命名模板（可选）</span><input id="pet" placeholder="留空默认：剧名 (年份) - SxxExx - 标题 [清晰度].ext；可用 {show}/{year}/{season}/{episode}/{title}/{quality}/{ext}"></label>
-      <div class="field span2">
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <button type="button" class="ghost" id="subRenamePreview" onclick="subRenamePreview(this)">命名预览</button>
-          <span class="small" id="subRenamePreviewHint">编辑已保存订阅后，可用当前表单值预览重命名结果；模板键：{show}/{year}/{season}/{episode}/{title}/{quality}/{ext}</span>
+    <div class="subsheet">
+      <div class="subsheet-main">
+        <div class="subsheet-sec">
+          <div class="subsheet-sec-head"><b>基本信息</b><span>名称与关键词用于搜索资源，分类决定入库目录</span></div>
+          <div class="form-grid subgrid-2">
+            <label class="field"><span>名称</span><input id="pn" required aria-required="true" aria-describedby="pnErr" placeholder="例如：末路兼职" oninput="_subFieldError('pn','');scheduleAutoPickCat();syncSubPreview()" onblur="autoPickCatFromForm()"><span class="field-err" id="pnErr" role="alert" hidden></span></label>
+            <label class="field"><span>搜索关键词</span><input id="pk" required aria-required="true" aria-describedby="pkErr" placeholder="剧名 / 关键词" oninput="_subFieldError('pk','');scheduleAutoPickCat();syncSubPreview()" onblur="autoPickCatFromForm()"><span class="field-err" id="pkErr" role="alert" hidden></span></label>
+            <div class="field">
+              <span>类型</span>
+              <div class="seg" id="subMtSeg" role="group" aria-label="订阅类型">
+                <button type="button" class="seg-btn on" data-mt="tv" aria-pressed="true" onclick="setSubMt('tv')">剧集</button>
+                <button type="button" class="seg-btn" data-mt="movie" aria-pressed="false" onclick="setSubMt('movie')">电影</button>
+              </div>
+              <select id="pmt" style="display:none" tabindex="-1" aria-hidden="true"><option value="tv" selected>剧集</option><option value="movie">电影</option></select>
+            </div>
+            <label class="field"><span>分类<em class="auto-badge" id="pcAutoBadge" hidden>自动</em></span><select id="pc" required aria-required="true" aria-label="分类" aria-describedby="pcErr pcHint" onchange="catTouched()"></select><span class="field-err" id="pcErr" role="alert" hidden></span><span class="small" id="pcHint" hidden></span></label>
+          </div>
         </div>
-        <div id="subRenamePreviewBox" class="small" style="margin-top:8px"></div>
+        <div class="subsheet-sec">
+          <div class="subsheet-sec-head"><b>入库与调度</b><span>清晰度与抓取频率，保存后可随时调整</span></div>
+          <div class="form-grid subgrid-3">
+            <label class="field"><span>清晰度</span><select id="pq" onchange="syncSubPreview()"><option value="2160p" selected>2160p / 4K 优先</option><option value="1080p">1080p 优先</option><option value="auto">自动</option></select></label>
+            <label class="field" id="pseasonField"><span>第几季（0=全部季）</span><input id="pseason" type="number" value="0" min="0" placeholder="例如：2" oninput="syncSubPreview()"></label>
+            <label class="field"><span>间隔（小时）</span><input id="pi" type="number" value="12" min="1" oninput="syncSubPreview()"></label>
+          </div>
+        </div>
+        <details class="adv subsheet-adv">
+          <summary>高级选项<span class="small">cron 定时 · 重命名 · 剧集命名模板</span></summary>
+          <div class="form-grid subgrid-2">
+            <label class="field span2"><span>cron 表达式（可选）</span><input id="pcron" placeholder="分 时 日 月 周，例如 0 4 * * *" oninput="cronPreview('pcron','pcronPrev');syncSubPreview()"></label>
+            <div class="field span2 cron-prev-wrap"><div class="cron-tpl">常用：<button type="button" class="chip" onclick="setCron('pcron',this,'0 4 * * *')">每天4点</button><button type="button" class="chip" onclick="setCron('pcron',this,'0 9 * * 1-5')">工作日9点</button><button type="button" class="chip" onclick="setCron('pcron',this,'0 */6 * * *')">每6小时</button><button type="button" class="chip" onclick="setCron('pcron',this,'0 20 * * 0')">每周日20点</button></div><div id="pcronPrev" class="cron-prev"></div></div>
+            <label class="field"><span>重命名正则（可选）</span><input id="prgx" placeholder="对分享目录名做 re.sub"></label>
+            <label class="field"><span>替换模板（可选）</span><input id="prp" placeholder="支持分组，如 $1"></label>
+            <label class="field span2"><span>剧集命名模板（可选）</span><input id="pet" placeholder="留空默认：剧名 (年份) - SxxExx - 标题 [清晰度].ext；可用 {show}/{year}/{season}/{episode}/{title}/{quality}/{ext}"></label>
+            <div class="field span2">
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <button type="button" class="ghost" id="subRenamePreview" onclick="subRenamePreview(this)">命名预览</button>
+                <span class="small" id="subRenamePreviewHint">编辑已保存订阅后，可用当前表单值预览重命名结果；模板键：{show}/{year}/{season}/{episode}/{title}/{quality}/{ext}</span>
+              </div>
+              <div id="subRenamePreviewBox" class="small" style="margin-top:8px"></div>
+            </div>
+            <input id="ptmdb" type="hidden" value="">
+          </div>
+        </details>
       </div>
-      <input id="ptmdb" type="hidden" value="">
-    </div>`, {sub: '名称和关键词必填，规则可留空', footer: '<button class="act" id="addBtn" onclick="addPan(this)">添加订阅</button><button class="ghost" onclick="closeDrawer()">取消</button><span class="small" id="addSubHint">添加后可在列表中预演或执行。</span>'});
+      <aside class="subsheet-aside" aria-label="订阅预览">
+        <div class="sub-preview">
+          <div class="sub-preview-top">
+            <div class="sub-preview-poster" id="subPrevPoster" aria-hidden="true">订</div>
+            <div class="sub-preview-id">
+              <div class="sub-preview-kicker">订阅预览</div>
+              <div class="sub-preview-name" id="subPrevName">未命名订阅</div>
+              <div class="sub-preview-tags"><span class="sub-ptag" id="subPrevType">剧集</span><span class="sub-ptag accent" id="subPrevCat">待识别</span></div>
+            </div>
+          </div>
+          <div class="sub-preview-rows">
+            <div class="sub-prow"><span>清晰度</span><b id="subPrevQ">2160p / 4K 优先</b></div>
+            <div class="sub-prow" id="subPrevSeasonRow"><span>季</span><b id="subPrevSeason">全部季</b></div>
+            <div class="sub-prow"><span>检查间隔</span><b id="subPrevI">12 小时</b></div>
+            <div class="sub-prow"><span>定时</span><b id="subPrevCron">跟随间隔</b></div>
+          </div>
+          <div class="sub-preview-note" id="subPrevNote" aria-live="polite">输入名称后自动识别分类，可随时修改</div>
+        </div>
+        <div class="subsheet-tip">添加后可在列表中预演或执行，不会立即写入文件。</div>
+      </aside>
+    </div>`, {center: true, bodyClass: 'subsheet-body', sub: '名称和关键词必填，规则可留空', footer: '<span class="small" id="addSubHint">添加后可在列表中预演或执行。</span><span class="grow"></span><button class="ghost" onclick="closeDrawer()">取消</button><button class="act" id="addBtn" onclick="addPan(this)">添加订阅</button>'});
   const pc = $('#pc'); if (pc) pc.innerHTML = pcOpts;
   const pi = $('#pi'); if (pi) pi.value = '12';
   const pq = $('#pq'); if (pq) pq.value = '2160p';
@@ -738,9 +830,12 @@ function openAddSub() {
       // 类型改变后，若分类是上次自动识别的，清空并按新类型重识别。
       const pc = $('#pc');
       if (pc && pc.dataset.auto === '1') { pc.value = ''; delete pc.dataset.auto; autoPickCatFromForm(); }
+      syncSubPreview();
     };
   }
   syncSeasonField();
+  syncMtSeg();
+  syncSubPreview();
   setTimeout(() => { const e = $('#pn'); if (e) e.focus(); }, 50);
 }
 
@@ -1322,6 +1417,7 @@ function editSub(id) {
   set('#pcron', x.cron || ''); set('#prgx', x.rename_regex || ''); set('#prp', x.rename_repl || ''); set('#pet', x.ep_template || '');
   set('#ptmdb', int(x.tmdb_id) || 0);
   syncSeasonField(); cronPreview('pcron', 'pcronPrev');
+  syncMtSeg(); syncSubPreview();
 }
 
 async function saveEdit(btn) {
@@ -1444,7 +1540,7 @@ function cronPreview(inputId, prevId) {
     } catch (e) { pv.innerHTML = ''; }
   }, 300);
 }
-function setCron(inputId, btn, val) { const el = $('#' + inputId); if (el) { el.value = val; cronPreview(inputId, 'pcronPrev'); } }
+function setCron(inputId, btn, val) { const el = $('#' + inputId); if (el) { el.value = val; cronPreview(inputId, 'pcronPrev'); if (typeof syncSubPreview === 'function') syncSubPreview(); } }
 
 /* ── v2.17.0 UX：收藏置顶 / 分类折叠 / 删除撤销 ── */
 function saveFav() { try { localStorage.setItem('subhub.favs', JSON.stringify([...FAV])); } catch (e) {} }

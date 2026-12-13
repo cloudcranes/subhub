@@ -137,8 +137,10 @@ function tmdbSub(i, btn) {
     const mt = c.media_type === 'movie' ? 'movie' : 'tv';
     const pmt = $('#pmt'); if (pmt) pmt.value = mt;
     if (typeof syncSeasonField === 'function') syncSeasonField();
+    if (typeof syncMtSeg === 'function') syncMtSeg();
     const pf = $('#ptmdb'); if (pf) pf.value = String(c.id);
     autoPickCat(t, mt, c.id);
+    if (typeof syncSubPreview === 'function') syncSubPreview();
     if (pn) pn.focus();
   }, 60);
 }
@@ -579,8 +581,10 @@ function discSub(i) {
     const mt = c.media_type === 'movie' ? 'movie' : 'tv';
     const pmt = $('#pmt'); if (pmt) pmt.value = mt;
     if (typeof syncSeasonField === 'function') syncSeasonField();
+    if (typeof syncMtSeg === 'function') syncMtSeg();
     const pf = $('#ptmdb'); if (pf) pf.value = String(c.id || '');
     autoPickCat(c.title, mt, c.id || 0);
+    if (typeof syncSubPreview === 'function') syncSubPreview();
     if (pn) pn.focus();
   }, 60);
 }

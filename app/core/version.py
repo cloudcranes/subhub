@@ -11,4 +11,4 @@
 - `api/runtime.py:health()` 的版本从这里取。
 """
 
-VERSION = "2.39.4"
+VERSION = "2.40.0"
