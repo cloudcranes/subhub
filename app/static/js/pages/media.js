@@ -141,10 +141,17 @@ function feiniuSize(n) {
   return n && n > 1024 * 1024 ? fmtSize(n) : '';
 }
 
+/* 后端返回的海报地址以 /api/ 开头；页面挂在 /app/subhub/ 下时要补 BASE，
+   否则会命中飞牛网关根路径的 /api 而 401。 */
+function mediaSrc(u) {
+  u = u || '';
+  return u.startsWith('/api/') ? BASE + u : u;
+}
+
 function feiniuCard(x, i) {
   const name = feiniuName(x);
   const initial = esc(name.slice(0, 1));
-  const img = x.poster ? `<img src="${esc(x.poster)}" alt="${esc(name)}" loading="lazy" onerror="this.remove()">` : '';
+  const img = x.poster ? `<img src="${esc(mediaSrc(x.poster))}" alt="${esc(name)}" loading="lazy" onerror="this.remove()">` : '';
   return `<button class="fitem" onclick="openFeiniuItem('${attrJS(x.guid)}','${attrJS(name)}')">
     <div class="fposter"><span class="fph">${initial}</span>${img}</div>
     <div class="fname">${esc(name)}</div>
@@ -171,7 +178,7 @@ async function openFeiniuItem(guid, name) {
     const epText = (d.type === 'TV' && d.number_of_seasons)
       ? (' · ' + esc(d.number_of_seasons) + ' 季 ' + esc(epNow) + ' 集')
       : '';
-    let html = `<div class="fdhead">${d.poster ? `<img class="fdposter" src="${esc(d.poster)}" alt="">` : ''}
+    let html = `<div class="fdhead">${d.poster ? `<img class="fdposter" src="${esc(mediaSrc(d.poster))}" alt="">` : ''}
       <div><h3>${esc(feiniuName(d))}</h3><div class="small">${esc(d.kind || '')}${d.year ? ' · ' + esc(d.year) : ''}${epText}</div>
       ${d.overview ? `<p class="small fdov">${esc(d.overview)}</p>` : ''}</div></div>`;
     if (d.seasons && d.seasons.length) {
