@@ -8,6 +8,7 @@
                           如自建推送服务 http://host:port/api/push/<token>
 """
 import json
+import re
 import threading
 import time
 import urllib.request
@@ -192,9 +193,24 @@ _TASK_ST = {
 }
 
 
+# 可配置的任务通知类型；设置页按此顺序展示。
+TASK_TYPES = tuple(_TASK_ST)
+
+
 def _task_meta(status):
     return _TASK_ST.get(str(status or "").strip().lower(),
                         ("•", str(status or "").strip() or "任务"))
+
+
+def _task_type_allowed(status):
+    """NOTIFY_TASK_TYPES 过滤；留空=全部，none=全部关闭。"""
+    raw = str(config.g("NOTIFY_TASK_TYPES", "") or "").strip().lower()
+    if not raw:
+        return True
+    if raw in ("none", "off", "0"):
+        return False
+    allow = {x.strip() for x in re.split(r"[,;\s]+", raw) if x.strip()}
+    return str(status or "").strip().lower() in allow
 
 
 def _clip(s, n):
@@ -334,6 +350,9 @@ def send_task(status, name, detail="", *, title_suffix="", stats=None,
               target="", retry="", attempt=0, errors=None, extra_lines=None,
               poster="", on_done=None):
     """发送一条任务通知：Markdown 给通用推送，纯文本给飞书/Telegram。"""
+    if not _task_type_allowed(status):
+        return {"ok": True, "sent": 0, "queued": False, "skipped": True,
+                "errors": []}
     md, txt = _task_lines(status, name, detail, stats=stats, target=target,
                           retry=retry, attempt=attempt, errors=errors,
                           extra_lines=extra_lines, poster=poster)

@@ -39,6 +39,13 @@ const SET_META = {
   JIAOFU_LOGIN_MIN_INTERVAL: {label:'教父登录最小间隔（秒）', desc:'两次真实登录之间的最小间隔；冷却期内 Cookie 失效会直接报错而不是继续登录，避免后台登录设备堆积（0 = 不限制）', ph:'900'},
   JIAOFU_LOGIN_DISABLED: {label:'禁止重新登录教父', desc:'开启后只复用现有 Cookie，Cookie 失效即报错，绝不发起新登录', type:'select', options:[['0','允许按冷却策略登录'],['1','禁止登录（只复用 Cookie）']]},
 };
+const NOTIFY_TYPES = [
+  ['ok','转存完成'], ['magnet','磁力下载'], ['partial','部分完成'],
+  ['fail','转存失败'], ['error','运行异常'], ['timeout','运行超时'],
+  ['stopped','已停止'], ['skip','跳过'], ['pending','等待入库'],
+  ['infra','环境异常'], ['sourceerror','源异常'], ['archive','已归档'],
+  ['heartbeat','心跳异常'],
+];
 const COMMON_ACCOUNT = ['PAN123_USER','PAN123_PASS','CLOUDSAVER_USER','CLOUDSAVER_PASS','JIAOFU_USER','JIAOFU_PASS'];
 const COMMON_OPTIONS = ['PAN_PREF'];
 const ADV_CONNECT = ['PANSOU_BASE','PANSOU_EXCLUDE_SOURCES','PANSOU_HEALTH_TTL','CLOUDSAVER_BASE','SMARTSTRM_BASE','SMARTSTRM_USER','SMARTSTRM_PASS','JIAOFU_BASE','TMDB_API_KEY','TMDB_API_BASE','JIAOFU_COOKIE_FILE','JIAOFU_LOGIN_MIN_INTERVAL','JIAOFU_LOGIN_DISABLED'];
@@ -61,6 +68,15 @@ function setInput(k, s) {
   return `<label class="setfield"><span>${esc(m.label)}</span><input data-key="${esc(k)}" type="${type}" value="${val}" placeholder="${esc(ph)}" ${m.type === 'password' ? 'autocomplete="new-password"' : ''}>${m.desc ? `<small>${esc(m.desc)}</small>` : ''}</label>`;
 }
 function setFields(keys, s) { return keys.filter(k => k in s).map(k => setInput(k, s)).join(''); }
+function notifyTypeChecks(s) {
+  const raw = String(s.NOTIFY_TASK_TYPES || '').trim().toLowerCase();
+  const off = raw === 'none';
+  const allow = (raw && !off) ? new Set(raw.split(/[,;\s]+/).filter(Boolean)) : null;
+  return NOTIFY_TYPES.map(([k, t]) => {
+    const on = !off && (!allow || allow.has(k));
+    return `<label class="setcheck"><input type="checkbox" data-notify-type="${k}" ${on ? 'checked' : ''}>${esc(t)}</label>`;
+  }).join('');
+}
 
 let _SET_GEN = 0;
 async function loadSet() {
@@ -72,7 +88,7 @@ async function loadSet() {
     if (_gen !== _SET_GEN) return;
     $('#setbody').innerHTML = `
       <div class="section-head"><div><p class="small">常用账号与开关在前；服务地址和内部参数收在高级设置</p></div></div>
-      <div class="set-anchors"><a href="#set-cat" onclick="setAnchor(event,'set-cat')">分类</a><a href="#set-magnet" onclick="setAnchor(event,'set-magnet')">磁力</a><a href="#set-common" onclick="setAnchor(event,'set-common')">常用</a><a href="#set-account" onclick="setAnchor(event,'set-account')">账号</a><a href="#set-advanced" onclick="setAnchor(event,'set-advanced')">高级</a></div>
+      <div class="set-anchors"><a href="#set-cat" onclick="setAnchor(event,'set-cat')">分类</a><a href="#set-magnet" onclick="setAnchor(event,'set-magnet')">磁力</a><a href="#set-common" onclick="setAnchor(event,'set-common')">常用</a><a href="#set-notify" onclick="setAnchor(event,'set-notify')">通知</a><a href="#set-account" onclick="setAnchor(event,'set-account')">账号</a><a href="#set-advanced" onclick="setAnchor(event,'set-advanced')">高级</a></div>
       <div class="card"><div class="card-head"><h3>网盘登录状态</h3><button class="ghost" onclick="loadCloudStatus()">重新检测</button></div><div id="statusbody" class="small">检测中…</div></div>
       <div class="card"><div class="card-head"><h3>资源站源</h3></div><p class="small">教父资源站用于搜索站点内的 123 网盘资源。</p><div id="srcbody" class="small">加载中…</div></div>
       <div class="card"><div class="card-head"><h3>局域网访问</h3><button class="ghost" id="showTokBtn" onclick="loadToken()">显示令牌</button></div>
@@ -96,6 +112,9 @@ async function loadSet() {
         <div class="setrow" style="grid-column:1/-1"><div><b>订阅周期（小时）</b><div class="small">自动调度按此周期运行全部订阅；保存后会立即更新现有订阅</div></div><div style="display:flex;align-items:center;gap:8px;flex:0 0 auto"><input id="subcycle" type="number" min="1" max="168" step="1" style="width:86px" aria-label="订阅周期小时"><button class="ghost" onclick="saveCycle(this)">保存周期</button></div></div>
         ${setFields(COMMON_OPTIONS, s)}
       </div></div>
+      <div class="card" id="set-notify"><div class="card-head"><h3>通知类型</h3></div>
+        <p class="small">选择要推送的任务通知类型；推送渠道仍在 .env 配置。全选=全部通知；全不选=关闭任务通知。</p>
+        <div class="setgrid" id="notifytypes">${notifyTypeChecks(s)}</div></div>
       <div class="card" id="set-account"><div class="card-head"><h3>账号与密码</h3></div><p class="small">敏感信息显示「已保存 · 留空不修改」；输入新值才会更新。CloudSaver 只用于搜索，其内置的 123 账号无需配置；转存使用上方 123 直连账号。</p><div class="setgrid">${setFields(COMMON_ACCOUNT, s)}</div></div>
       <details class="adv" id="set-advanced"><summary>高级设置 <span class="small">（服务地址、令牌与内部参数）</span></summary>
         <div class="card"><div class="card-head"><h3>服务连接</h3></div><div class="setgrid">${setFields(ADV_CONNECT, s)}</div></div>
@@ -119,6 +138,12 @@ async function saveSet(btn) {
     if (orig === '***') { if (val !== '') body[k] = val; }
     else if (val !== String(orig == null ? '' : orig)) body[k] = val;
   });
+  const boxes = [...document.querySelectorAll('#setbody [data-notify-type]')];
+  if (boxes.length) {
+    const vals = boxes.filter(b => b.checked).map(b => b.dataset.notifyType);
+    const v = vals.length === boxes.length ? '' : (vals.length ? vals.join(',') : 'none');
+    if (v !== String(s.NOTIFY_TASK_TYPES || '')) body.NOTIFY_TASK_TYPES = v;
+  }
   if (!Object.keys(body).length) { toast('没有修改'); return; }
   if (btn) setBusy(btn, true, '保存中…');
   try {
