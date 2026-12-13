@@ -79,98 +79,14 @@ def test_sub_poster_uses_subscription_tmdb_fields(monkeypatch):
     from services import transfer, tmdb
     seen = {}
 
-    def _backdrop(name, media_type="tv", tmdb_id=0):
+    def _poster(name, media_type="tv", tmdb_id=0):
         seen.update(name=name, media_type=media_type, tmdb_id=tmdb_id)
-        return "https://image.tmdb.org/t/p/w780/b.jpg"
+        return "https://image.tmdb.org/t/p/w500/p.jpg"
 
-    monkeypatch.setattr(tmdb, "backdrop_url", _backdrop)
+    monkeypatch.setattr(tmdb, "poster_url", _poster)
     url = transfer._sub_poster({"name": "某剧", "media_type": "movie", "tmdb_id": 42})
-    assert url.endswith("/b.jpg")
+    assert url.endswith("/p.jpg")
     assert seen == {"name": "某剧", "media_type": "movie", "tmdb_id": 42}
-
-
-def test_backdrop_url_prefers_backdrop_and_falls_back_to_poster(monkeypatch):
-    from services import tmdb
-
-    monkeypatch.setattr(tmdb, "_key", lambda: "k")
-    monkeypatch.setattr(tmdb, "_override_id", lambda title: 0)
-    monkeypatch.setattr(tmdb, "_search_item",
-                        lambda title, media_type="tv", tmdb_id=0: {
-                            "backdrop_path": "/b.jpg", "poster_path": "/p.jpg"})
-    assert tmdb.backdrop_url("某剧") == "https://image.tmdb.org/t/p/w780/b.jpg"
-    monkeypatch.setattr(tmdb, "_search_item",
-                        lambda title, media_type="tv", tmdb_id=0: {"poster_path": "/p.jpg"})
-    assert tmdb.backdrop_url("某剧") == "https://image.tmdb.org/t/p/w500/p.jpg"
-
-
-def test_backdrop_url_uses_tmdb_detail_for_locked_id(monkeypatch):
-    from services import tmdb
-
-    seen = {}
-
-    def _get(path, params):
-        seen["path"] = path
-        return {"backdrop_path": "/bd.jpg", "poster_path": "/p.jpg"}
-
-    monkeypatch.setattr(tmdb, "_key", lambda: "k")
-    monkeypatch.setattr(tmdb, "_get", _get)
-    assert tmdb.backdrop_url("某剧", "movie", 42) == "https://image.tmdb.org/t/p/w780/bd.jpg"
-    assert seen["path"] == "/movie/42"
-
-
-def test_task_md_compact_uses_headline_and_meta_line():
-    md = notify.task_md(
-        "ok", "某剧", "",
-        headline="某剧 S01E08 已入库",
-        meta=[("类型", "电视剧"), ("类别", "日韩剧"), ("质量", "2160p"),
-              ("文件", "1 个"), ("大小", "4.5G")],
-        target="/123云盘/EMBY/某剧", compact=True,
-        poster="https://image.tmdb.org/t/p/w780/b.jpg")
-    assert md.startswith("![海报](https://image.tmdb.org/t/p/w780/b.jpg)\n")
-    assert "**某剧 S01E08 已入库**" in md
-    assert "类型：电视剧 · 类别：日韩剧 · 质量：2160p · 文件：1 个 · 大小：4.5G" in md
-    assert "目标：`/123云盘/EMBY/某剧`" in md
-    assert "**订阅**" not in md and "**详情**" not in md
-
-
-def test_task_text_compact_has_no_markdown_markers():
-    txt = notify.task_text(
-        "magnet", "某剧", "",
-        headline="某剧 S01E08 已下载，等待入库",
-        meta=[("类型", "电视剧"), ("大小", "4.5G")],
-        target="/transfer/某剧", compact=True)
-    assert "**" not in txt and "`" not in txt
-    assert txt.splitlines()[0] == "某剧 S01E08 已下载，等待入库"
-    assert "类型：电视剧 · 大小：4.5G" in txt
-    assert "目标：/transfer/某剧" in txt
-
-
-def test_send_task_compact_plain_text_drops_duplicate_headline(monkeypatch):
-    seen = {}
-
-    def _send(text, title="", on_done=None, md=None):
-        seen.update(text=text, title=title, md=md)
-        return {"ok": True, "queued": True}
-
-    monkeypatch.setattr(notify, "send", _send)
-    notify.send_task(
-        "ok", "某剧", "", title_suffix="（S01E08 已入库）",
-        headline="某剧 S01E08 已入库",
-        meta=[("类型", "电视剧"), ("大小", "4.5G")], compact=True)
-    assert seen["title"].endswith("· 某剧（S01E08 已入库）")
-    assert not seen["text"].startswith("某剧 S01E08 已入库")
-    assert seen["text"].startswith("类型：电视剧 · 大小：4.5G")
-    # 通用推送仍是完整 Markdown，含标题行与头图/元数据。
-    assert "**某剧 S01E08 已入库**" in seen["md"]
-
-
-def test_size_text_formats_bytes():
-    from services import transfer
-    assert transfer._size_text(4.5 * 1024 ** 3) == "4.5G"
-    assert transfer._size_text(12 * 1024 ** 3) == "12G"
-    assert transfer._size_text(900 * 1024 ** 2) == "900M"
-    assert transfer._size_text(0) == ""
-    assert transfer._size_text("x") == ""
 
 
 def test_task_title_uses_same_status_words():

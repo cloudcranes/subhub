@@ -218,9 +218,7 @@ def test_apply_pack_passes_name_map(fresh_db, monkeypatch):
     def _run(jid, magnet, title, cat, dry_run=False, cancel=None,
              show_dir=None, season=None, episode=None, name_map=None, pack=False):
         got.update({"pack": pack, "name_map": name_map, "show_dir": show_dir})
-        return {"ok": True, "labels": ["S03E01", "S03E02"],
-                "files": [{"src": "a.mkv"}, {"src": "b.mkv"}],
-                "detail": {"size": 8 * 1024 ** 3}}
+        return {"ok": True, "labels": ["S03E01", "S03E02"]}
 
     monkeypatch.setattr(sub_magnet.magnet_download, "run_job", _run)
     r = sub_magnet.apply_for_sub(_sub(season=3))
@@ -228,9 +226,6 @@ def test_apply_pack_passes_name_map(fresh_db, monkeypatch):
     assert got["show_dir"] == "葬送的芙莉莲"
     assert r["moved_count"] == 2 and r["ok"] is True
     assert r["still_missing"] == []
-    # 通知元数据：体积取种子 detail.size，文件数取实际移入数。
-    assert r["size_bytes"] == 8 * 1024 ** 3
-    assert r["file_count"] == 2
 
 
 def test_apply_none_when_no_plan(monkeypatch):
