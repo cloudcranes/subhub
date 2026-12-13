@@ -83,6 +83,8 @@ _DEFAULTS = {
     "NOTIFY_TG_CHAT": "",
     # 通用推送端点（GET ?title=&content=&type=markdown），如自建推送服务 /api/push/<token>。
     "NOTIFY_PUSH_URL": "",
+    # 可选：推送端点的图片消息 extraData（JSON，{url} 替换为海报地址）。
+    "NOTIFY_PUSH_IMAGE_EXTRA": "",
     # 告警：总开关 / 同 key 冷却秒数 / 订阅连续失败升级阈值。
     "ALERT_ENABLED": "1",
     "ALERT_COOLDOWN_SEC": "3600",

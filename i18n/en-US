@@ -1,7 +1,7 @@
 [common]
 displayName = SubHub
 desc = Unified media subscription console: MoviePilot (PT/BT) + cloud-drive (search/save) + CloudDrive2 + SmartStrm + Feiniu Media
-changelog = 2.36.1 Task notifications restored to the field-card layout: poster, status, added/detail/target, with full magnet and transfer details
+changelog = 2.36.2 Notification posters now use a separate image message (MagicPush/QQ bot), avoiding literal "[海报]" Markdown fallback; unchanged when no image channel is configured
 
 [entry]
 title = SubHub
