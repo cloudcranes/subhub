@@ -310,7 +310,11 @@ def _describe(sub, existing_labels=None, force=False):
         want_season = int(sub.get("season") or 0)
     except Exception:
         want_season = 0
-    ck = (int(sub.get("id") or 0), title, sub.get("category") or "", media_type, want_season)
+    ck = (int(sub.get("id") or 0), title, sub.get("category") or "", media_type,
+          want_season)
+    _sm = str(sub.get("season_map") or "")
+    if _sm:
+        ck = ck + (_sm,)
     now = time.time()
     hit = _CACHE.get(ck) if (existing_labels is None and not force) else None
     if hit and now - hit[1] < _TTL:
@@ -335,6 +339,35 @@ def _describe(sub, existing_labels=None, force=False):
         out = _describe_movie(sub, detail)
         _CACHE[ck] = (out, now)
         return out
+
+    # v2.42.0：订阅级季集数覆盖（season_map）优先于 TMDB 季结构，可修正
+    # TMDB 合并单季或集数缺漏；覆盖表里新增的季在 TMDB 无对应条目时补一行。
+    try:
+        from services import episode_numbering as _numbering
+        _sm = _numbering.parse_season_counts(sub.get("season_map"))
+    except Exception:
+        _sm = {}
+    if _sm:
+        detail = dict(detail)
+        _rows = []
+        _seen_sn = set()
+        for _s in detail.get("seasons") or []:
+            if not isinstance(_s, dict):
+                continue
+            _sn = int(_s.get("season_number") or 0)
+            _seen_sn.add(_sn)
+            if _sn in _sm:
+                _s = dict(_s)
+                _s["episode_count"] = _sm[_sn]
+                _s["_season_total"] = _sm[_sn]
+            _rows.append(_s)
+        for _sn, _cnt in sorted(_sm.items()):
+            if _sn not in _seen_sn:
+                _rows.append({"season_number": _sn, "episode_count": _cnt,
+                              "name": "Season %d" % _sn, "air_date": "",
+                              "_season_total": _cnt})
+        _rows.sort(key=lambda x: int(x.get("season_number") or 0))
+        detail["seasons"] = _rows
 
     all_seasons = detail.get("seasons") or []
     today = time.strftime("%Y-%m-%d")
@@ -496,7 +529,9 @@ def completion_key(sub):
         want_season = int(sub.get("season") or 0)
     except Exception:
         want_season = 0
-    return (int(sub.get("id") or 0), title, sub.get("category") or "", media_type, want_season)
+    key = (int(sub.get("id") or 0), title, sub.get("category") or "", media_type, want_season)
+    _sm = str(sub.get("season_map") or "")
+    return key + (_sm,) if _sm else key
 
 
 def get_cached_completion(key):

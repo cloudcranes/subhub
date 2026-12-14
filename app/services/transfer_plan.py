@@ -21,7 +21,8 @@ def _plan_key(sub):
         _T._PLAN_KEY_REV, sub.get("id"), (sub.get("name") or "").strip(), sub.get("category") or "",
         sub.get("media_type") or "", int(sub.get("season") or 0), int(sub.get("tmdb_id") or 0),
         (sub.get("quality") or "").strip().lower(), (sub.get("keyword") or "").strip(),
-        int(sub.get("enabled") if sub.get("enabled") is not None else 1)))
+        int(sub.get("enabled") if sub.get("enabled") is not None else 1),
+        int(sub.get("episode_offset") or 0), (sub.get("season_map") or "").strip()))
 
 
 def _plan_ttl():

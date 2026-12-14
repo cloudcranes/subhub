@@ -1,9 +1,9 @@
 /* ui.js — 页面切换 / 抽屉 / 对话框 / 分享预览 */
-const PAGETITLE = {dash:'仪表盘',subs:'订阅',search:'资源',discover:'发现',media:'媒体库',organize:'库整理',tasks:'任务',reap:'本地清理',set:'设置'};
+const PAGETITLE = {dash:'仪表盘',subs:'订阅',search:'资源',discover:'发现',media:'媒体库',organize:'库整理',tasks:'任务',reap:'本地清理',diagnosis:'季结构诊断',corrections:'纠偏记忆',heal:'订阅自愈',set:'设置'};
 const PAGESUB = {
   dash:'订阅与任务总览', subs:'管理网盘订阅与转存计划', search:'搜索 123 分享 · 转存与任务', discover:'TMDB 实时榜单 · 一键订阅',
   media:'飞牛影视媒体墙 + 123 云盘文件', organize:'按 TMDB 审计与整理 123 媒体库', tasks:'实时任务与运行日志', reap:'本地热缓存清理',
-  set:'账号、云盘源与连接'
+  diagnosis:'TMDB 与库内季集结构比对 · season_map 建议', corrections:'人工集号纠偏记录 · 季图建议', heal:'错集、重复集、越界集号检查与修复计划', set:'账号、云盘源与连接'
 };
 
 function goPage(t) {
@@ -12,7 +12,8 @@ function goPage(t) {
 }
 const LOADERS = {
   dash: () => loadDash(), subs: () => loadSubs(), search: () => {}, discover: () => { if (window.loadDiscover) loadDiscover(); },
-  media: () => loadMedia(), organize: () => loadOrganize(), tasks: () => loadTasks(), reap: () => loadReap(), set: () => loadSet()
+  media: () => loadMedia(), organize: () => loadOrganize(), tasks: () => loadTasks(), reap: () => loadReap(),
+  diagnosis: () => dxLoadSubs(), corrections: () => loadCorrections(), heal: () => loadHeal(), set: () => loadSet()
 };
 
 function focusables(el) {

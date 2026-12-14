@@ -382,7 +382,30 @@ def init():
         );
         CREATE INDEX IF NOT EXISTS idx_ml_hash ON magnet_ledger(info_hash);
         CREATE INDEX IF NOT EXISTS idx_ml_sid ON magnet_ledger(sid);
+        -- v2.42.0：人工集号纠偏记忆（媒体库改名 / 人工复核 → 后续自动换算复用）
+        CREATE TABLE IF NOT EXISTS episode_correction (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL,
+            show_key TEXT NOT NULL,
+            show_name TEXT DEFAULT '',
+            season INTEGER DEFAULT 0,
+            from_episode INTEGER DEFAULT 0,
+            to_season INTEGER DEFAULT 0,
+            to_episode INTEGER DEFAULT 0,
+            source TEXT DEFAULT '',
+            hits INTEGER DEFAULT 1,
+            enabled INTEGER DEFAULT 1,
+            UNIQUE(show_key, season, from_episode)
+        );
+        CREATE INDEX IF NOT EXISTS idx_ec_show ON episode_correction(show_key);
         """)
+        # 兼容 2.42.x 旧库：纠偏记录增加启用开关（停用后不再参与自动换算）。
+        try:
+            _ecols = {r[1] for r in c.execute("PRAGMA table_info(episode_correction)")}
+            if "enabled" not in _ecols:
+                c.execute("ALTER TABLE episode_correction ADD COLUMN enabled INTEGER DEFAULT 1")
+        except Exception as e:
+            log.err("db.init.ec_enabled", e)
         try:  # WAL：读写并发更顺，降低「database is locked」
             c.execute("PRAGMA journal_mode=WAL")
         except Exception as e:
@@ -507,6 +530,7 @@ def init():
         # P1：单次运行集数上限 / 跨进程运行租约
         _add_pan_col("max_episodes_per_run", "INTEGER DEFAULT 0")
         _add_pan_col("episode_offset", "INTEGER DEFAULT 0")
+        _add_pan_col("season_map", "TEXT DEFAULT ''")
         _add_pan_col("run_started_at", "REAL")
         _add_pan_col("run_owner", "TEXT")
     if "season" not in cols:
@@ -678,23 +702,155 @@ def prune_history(job_keep=2000, notif_keep=1000):
 def add_pan_sub(name, keyword, category, media_type="tv", interval_hours=3,
                 rename_regex=None, rename_repl=None, ep_template=None, cron=None,
                 quality="2160p", max_episodes_per_run=0, season=0, archived=0, tmdb_id=0,
-                filter_expr="", episode_offset=0):
+                filter_expr="", episode_offset=0, season_map=""):
     with _lock, connx() as c:
-        cur = c.execute("INSERT INTO pan_sub(name,keyword,category,media_type,interval_hours,created,rename_regex,rename_repl,ep_template,cron,quality,max_episodes_per_run,season,archived,tmdb_id,filter_expr,episode_offset) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (name, keyword, category, media_type, interval_hours, now(), rename_regex, rename_repl, ep_template, cron, quality, int(max_episodes_per_run or 0), int(season or 0), int(archived or 0), int(tmdb_id or 0), str(filter_expr or ""), int(episode_offset or 0)))
+        cur = c.execute("INSERT INTO pan_sub(name,keyword,category,media_type,interval_hours,created,rename_regex,rename_repl,ep_template,cron,quality,max_episodes_per_run,season,archived,tmdb_id,filter_expr,episode_offset,season_map) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (name, keyword, category, media_type, interval_hours, now(), rename_regex, rename_repl, ep_template, cron, quality, int(max_episodes_per_run or 0), int(season or 0), int(archived or 0), int(tmdb_id or 0), str(filter_expr or ""), int(episode_offset or 0), str(season_map or "")))
         return cur.lastrowid
 
 def update_pan_sub(sid, **fields):
     allowed = {"name", "keyword", "category", "media_type", "enabled",
                "interval_hours", "rename_regex", "rename_repl", "ep_template", "cron", "quality",
                "max_episodes_per_run", "season", "archived", "tmdb_id", "filter_expr",
-               "episode_offset"}
+               "episode_offset", "season_map"}
     kv = {k: v for k, v in fields.items() if k in allowed}
     if not kv:
         return
     with _lock, connx() as c:
         sets = ",".join("%s=?" % k for k in kv)
         c.execute("UPDATE pan_sub SET %s WHERE id=?" % sets, list(kv.values()) + [sid])
+
+
+def add_episode_correction(show_key, show_name="", season=0, from_episode=0,
+                           to_season=0, to_episode=0, source=""):
+    """写入/更新一条人工集号纠偏（同 show_key+season+from_episode 幂等累加 hits）。"""
+    key = str(show_key or "").strip()
+    if not key:
+        return False
+    try:
+        sn = int(season or 0)
+        fe = int(from_episode or 0)
+        ts = int(to_season or 0)
+        te = int(to_episode or 0)
+    except Exception:
+        return False
+    if sn < 0 or fe <= 0 or te <= 0:
+        return False
+    if ts <= 0:
+        ts = sn
+    with _lock, connx() as c:
+        c.execute(
+            "INSERT INTO episode_correction(ts,show_key,show_name,season,from_episode,"
+            "to_season,to_episode,source,hits) VALUES(?,?,?,?,?,?,?,?,1) "
+            "ON CONFLICT(show_key,season,from_episode) DO UPDATE SET "
+            "ts=excluded.ts, show_name=excluded.show_name, to_season=excluded.to_season, "
+            "to_episode=excluded.to_episode, source=excluded.source, "
+            "hits=COALESCE(episode_correction.hits,0)+1",
+            (now(), key, str(show_name or ""), sn, fe, ts, te, str(source or "")))
+    return True
+
+
+def find_episode_corrections(show_keys):
+    """按剧名键列表取已启用的人工纠偏规则（优先高命中/最新）。"""
+    keys = [str(k).strip() for k in (show_keys or []) if str(k or "").strip()]
+    if not keys:
+        return []
+    try:
+        with connx() as c:
+            q = "SELECT * FROM episode_correction WHERE show_key IN (%s) " \
+                "AND COALESCE(enabled,1)=1 " \
+                "ORDER BY hits DESC, ts DESC, id DESC" % ",".join("?" * len(keys))
+            return [dict(r) for r in c.execute(q, keys)]
+    except Exception:
+        return []
+
+
+def list_episode_corrections(limit=200, query="", source="", enabled=None,
+                             show_key=""):
+    """列出纠偏记录；query 匹配剧名/键，source 精确匹配，enabled=None 表示全部。"""
+    try:
+        n = max(1, min(1000, int(limit or 200)))
+    except Exception:
+        n = 200
+    where, args = [], []
+    q = str(query or "").strip()
+    if q:
+        where.append("(show_name LIKE ? OR show_key LIKE ?)")
+        args.extend(["%" + q + "%", "%" + q + "%"])
+    src = str(source or "").strip()
+    if src:
+        where.append("source=?")
+        args.append(src)
+    if enabled is not None:
+        where.append("COALESCE(enabled,1)=?")
+        args.append(1 if enabled else 0)
+    key = str(show_key or "").strip()
+    if key:
+        where.append("show_key=?")
+        args.append(key)
+    sql = "SELECT * FROM episode_correction"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY COALESCE(enabled,1) DESC, hits DESC, ts DESC, id DESC LIMIT ?"
+    args.append(n)
+    try:
+        with connx() as c:
+            return [dict(r) for r in c.execute(sql, args)]
+    except Exception:
+        return []
+
+
+def episode_correction_facets():
+    """纠偏面板统计：总数/启用/停用/命中合计/来源分布。"""
+    out = {"total": 0, "enabled": 0, "disabled": 0, "hits": 0,
+           "shows": 0, "sources": []}
+    try:
+        with connx() as c:
+            row = c.execute(
+                "SELECT COUNT(*) AS total, "
+                "COALESCE(SUM(CASE WHEN COALESCE(enabled,1)=1 THEN 1 ELSE 0 END),0) AS enabled, "
+                "COALESCE(SUM(CASE WHEN COALESCE(enabled,1)=0 THEN 1 ELSE 0 END),0) AS disabled, "
+                "COALESCE(SUM(hits),0) AS hits, "
+                "COUNT(DISTINCT show_key) AS shows "
+                "FROM episode_correction").fetchone()
+            if row:
+                out.update({k: int(row[k] or 0) for k in
+                            ("total", "enabled", "disabled", "hits", "shows")})
+            out["sources"] = [{"source": r[0] or "", "count": int(r[1] or 0)}
+                              for r in c.execute(
+                                  "SELECT source, COUNT(*) FROM episode_correction "
+                                  "GROUP BY source ORDER BY COUNT(*) DESC, source")]
+    except Exception:
+        pass
+    return out
+
+
+def set_episode_correction_enabled(cid, enabled):
+    try:
+        cid = int(cid)
+    except Exception:
+        return False
+    try:
+        with _lock, connx() as c:
+            cur = c.execute("UPDATE episode_correction SET enabled=? WHERE id=?",
+                            (1 if enabled else 0, cid))
+            return bool(cur.rowcount)
+    except Exception:
+        return False
+
+
+def del_episode_correction(cid):
+    try:
+        cid = int(cid)
+    except Exception:
+        return False
+    try:
+        with _lock, connx() as c:
+            cur = c.execute("DELETE FROM episode_correction WHERE id=?", (cid,))
+            return bool(cur.rowcount)
+    except Exception:
+        return False
+
 
 def find_pan_sub_dups(name="", category="", media_type="", tmdb_id=0, exclude_id=0, season=None):
     """查找与给定订阅"同一部剧同一季"的既有订阅（用于创建期去重）。

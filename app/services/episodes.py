@@ -1,4 +1,5 @@
 """追更补缺集：比对库中已有集，算出候选分享里缺哪些集（按 季+集 判定，只转缺的）。"""
+import inspect
 import json
 import os
 import re
@@ -12,6 +13,8 @@ from integrations import pan123
 from services import normalize
 
 _EMPTY_SEASONS = (None, "")
+# v2.42.0：集号越界/无法换算的命名哨兵（调用方据此跳过该文件）
+SKIP_WANT = object()
 _SEASON_RE = re.compile(r"(第\s*[一二三四五六七八九十\d]+\s*季)|((?:^|[^a-z])S\d{1,2}(?:[^0-9]|$))|(season\s*\d{1,2})", re.I)
 
 # 内置别名组：同一剧在不同来源/TMDB 下常见不同中文名，用于目录匹配。
@@ -184,10 +187,14 @@ def _add(eps, name, fb_season=1):
         return
     pairs = eps_from_filename(nm)
     if not pairs:
-        e = normalize._parse_episode(nm)
-        if e is None:
-            return
-        pairs = [(None, e)]
+        rng = normalize._parse_episode_range(nm)
+        if rng:
+            pairs = [(None, e) for e in range(rng[0], rng[1] + 1)]
+        else:
+            e = normalize._parse_episode(nm)
+            if e is None:
+                return
+            pairs = [(None, e)]
     if _has_season(nm):
         s0 = normalize._parse_season(nm)
     else:
@@ -248,6 +255,76 @@ def set_plan_season(season):
         _PLAN_CTX.season = int(season or 0)
     except Exception:
         _PLAN_CTX.season = 0
+    # 单设季号时清掉旧订阅上下文，避免线程复用残留上一部剧的季结构/纠偏规则。
+    _PLAN_CTX.sub = None
+    _PLAN_CTX.existing = None
+
+
+def set_plan_context(sub=None, season=None, existing=None):
+    """同时设置当前线程的订阅上下文（季范围 + 订阅 season_map/tmdb_id/纠偏规则）。"""
+    if season is None and isinstance(sub, dict):
+        season = sub.get("season") or 0
+    try:
+        _PLAN_CTX.season = int(season or 0)
+    except Exception:
+        _PLAN_CTX.season = 0
+    _PLAN_CTX.sub = dict(sub) if isinstance(sub, dict) else None
+    if existing is None:
+        _PLAN_CTX.existing = None
+    else:
+        try:
+            _PLAN_CTX.existing = {(int(a), int(b)) for a, b in existing}
+        except Exception:
+            _PLAN_CTX.existing = None
+
+
+def clear_plan_context():
+    """清空当前线程的订阅/季/已有集上下文（防止线程池复用串联上一部剧）。"""
+    _PLAN_CTX.season = 0
+    _PLAN_CTX.sub = None
+    _PLAN_CTX.existing = None
+
+
+def snapshot_plan_context():
+    sub = getattr(_PLAN_CTX, "sub", None)
+    ex = getattr(_PLAN_CTX, "existing", None)
+    return (getattr(_PLAN_CTX, "season", 0),
+            dict(sub) if isinstance(sub, dict) else None,
+            set(ex) if isinstance(ex, set) else None)
+
+
+def restore_plan_context(snap):
+    try:
+        season, sub, ex = snap
+    except Exception:
+        clear_plan_context()
+        return
+    try:
+        _PLAN_CTX.season = int(season or 0)
+    except Exception:
+        _PLAN_CTX.season = 0
+    _PLAN_CTX.sub = dict(sub) if isinstance(sub, dict) else None
+    _PLAN_CTX.existing = set(ex) if isinstance(ex, set) else None
+
+
+def set_plan_existing(existing=None):
+    if existing is None:
+        _PLAN_CTX.existing = None
+    else:
+        try:
+            _PLAN_CTX.existing = {(int(a), int(b)) for a, b in existing}
+        except Exception:
+            _PLAN_CTX.existing = None
+
+
+def plan_existing():
+    ex = getattr(_PLAN_CTX, "existing", None)
+    return ex if isinstance(ex, set) else None
+
+
+def plan_sub():
+    s = getattr(_PLAN_CTX, "sub", None)
+    return s if isinstance(s, dict) else None
 
 
 def plan_season():
@@ -255,6 +332,60 @@ def plan_season():
         return int(getattr(_PLAN_CTX, "season", 0) or 0)
     except Exception:
         return 0
+
+
+def parse_season_episode(name, rel=None):
+    """解析文件名/相对路径的 (season_or_None, episode, season_known)。
+
+    显式 SxxExx（含 S00 特别篇）优先；其余用严格季标记（文件名 → 相对路径），
+    均无季标记时 season=None 交给 episode_numbering.Resolver 按订阅上下文判定。
+    """
+    nm = name or ""
+    pairs = eps_from_filename(nm)
+    if pairs:
+        try:
+            s, e = pairs[0]
+            return int(s), int(e), True
+        except Exception:
+            pass
+    s = normalize._season_or_none(nm)
+    if s is None and rel:
+        s = normalize._season_or_none(rel)
+    try:
+        e = normalize._parse_episode(nm)
+    except Exception:
+        e = None
+    if e is None:
+        return None, 0, False
+    if s is None:
+        return None, int(e), False
+    return int(s), int(e), True
+
+
+def _label_sort_key(lb):
+    m = re.match(r"(?i)S(\d+)E(\d+)", str(lb or ""))
+    if m:
+        return (int(m.group(1)), int(m.group(2)))
+    return (10 ** 6, 10 ** 6)
+
+
+def _plan_resolver(sub=None, ex=None):
+    """构建一次规划共用的编号解析器；无订阅上下文时仍可读取线程内的 sub。"""
+    from services import episode_numbering
+    use_sub = sub if isinstance(sub, dict) else plan_sub()
+    try:
+        return episode_numbering.Resolver(use_sub or {}, ex_pairs=ex)
+    except Exception:
+        return None
+
+
+def _target_season(sub=None):
+    if isinstance(sub, dict):
+        try:
+            return int(sub.get("season") or 0)
+        except Exception:
+            return 0
+    return plan_season()
 
 
 def _scan_eps_strict(folder_id, _depth=0, _season=None, _seen=None):
@@ -289,7 +420,7 @@ def _scan_eps_strict(folder_id, _depth=0, _season=None, _seen=None):
     return eps
 
 
-def existing_episodes(category, target_name):
+def existing_episodes(category, target_name, all_seasons=False):
     p, _ = resolve_show_dir(category, target_name)
     if not p:
         return set()
@@ -312,10 +443,36 @@ def existing_episodes(category, target_name):
     if not ok_any:
         raise EpisodeScanError("123 目录扫描失败：%s" % (last_err or "未知错误"))
     eps = best
-    sn = plan_season()
-    if sn > 0:
-        eps = {(a, b) for (a, b) in eps if int(a) == sn}
+    if not all_seasons:
+        sn = plan_season()
+        if sn > 0:
+            eps = {(a, b) for (a, b) in eps if int(a) == sn}
     return eps
+
+
+def _existing_both(category, target_name):
+    """返回 (目标季过滤后的已有集, 全季已有集)。
+
+    v2.42.0：编号换算的合并单季回退/库内绝对习惯判断需要全季已有集，
+    而展示/判缺仍只针对当前限定季；对测试里只接受两参的 existing_episodes
+    桩保持兼容。
+    """
+    fn = existing_episodes
+    try:
+        params = inspect.signature(fn).parameters
+    except Exception:
+        params = {}
+    if "all_seasons" in params:
+        raw = fn(category, target_name, all_seasons=True)
+        sn = plan_season()
+        if sn > 0:
+            ex = {(a, b) for (a, b) in raw if int(a) == sn}
+        else:
+            ex = set(raw)
+        return ex, set(raw)
+    ex = fn(category, target_name)
+    ex = set(ex or ())
+    return ex, ex
 
 
 def _label(se):
@@ -323,9 +480,11 @@ def _label(se):
     return "S%02dE%02d" % (int(s), int(e))
 
 
-def plan_missing(tree, category, target_name):
+def plan_missing(tree, category, target_name, sub=None):
     """根据预览树算缺集。返回 (picks[rel], missing_labels[sorted], existing_labels[sorted])。"""
-    ex = existing_episodes(category, target_name)
+    ex, ex_all = _existing_both(category, target_name)
+    resolver = _plan_resolver(sub, ex_all)
+    target_season = _target_season(sub)
     picks, missing = [], []
     for node in (tree or []):
         if node.get("isDir"):
@@ -334,16 +493,16 @@ def plan_missing(tree, category, target_name):
         ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
         if ext not in VIDEO_EXTS:
             continue
-        e = normalize._parse_episode(name)
-        if e is None:
+        raw_s, raw_e, known = parse_season_episode(name, node.get("rel") or "")
+        if not raw_e:
             continue
-        if _has_season(name):
-            s = normalize._parse_season(name)
-        else:
-            rel = node.get("rel") or ""
-            s = normalize._parse_season(rel) if _has_season(rel) else 1
-        key = (int(s), int(e))
-        if plan_season() > 0 and int(s) != plan_season():
+        key = (int(raw_s or 0), int(raw_e))
+        if resolver is not None:
+            rr = resolver.resolve(raw_s, raw_e, season_known=known)
+            if rr.get("skipped") or int(rr.get("episode") or 0) <= 0:
+                continue
+            key = (int(rr.get("season") or 0), int(rr["episode"]))
+        if target_season > 0 and int(key[0]) != target_season:
             continue
         if key in ex:
             continue
@@ -359,15 +518,14 @@ def _leaf_key(node):
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     if ext not in VIDEO_EXTS:
         return None
-    e = normalize._parse_episode(name)
-    if e is None:
+    raw_s, raw_e, known = parse_season_episode(name, node.get("rel") or "")
+    if not raw_e:
         return None
-    if _has_season(name):
-        s = normalize._parse_season(name)
+    if known and raw_s is not None:
+        s = raw_s
     else:
-        rel = node.get("rel") or ""
-        s = normalize._parse_season(rel) if _has_season(rel) else 1
-    return (int(s), int(e))
+        s = 1
+    return (int(s), int(raw_e))
 
 
 def tree_has_episode(tree):
@@ -381,29 +539,55 @@ def tree_has_episode(tree):
     return False
 
 
-def plan_puzzle(trees, category, target_name):
+def plan_puzzle(trees, category, target_name, sub=None):
     """拼图式：跨多个候选树按(季,集)聚合，每集择优，返回每分享的 picks + 覆盖/仍缺。
-    返回 {existing[], covered[], still_missing[], picks_by_share:[{shareCode,receiveCode,picks[],episodes[]}]}"""
+    返回 {existing[], covered[], still_missing[], picks_by_share:[{shareCode,receiveCode,picks[],episodes[]}], remapped[]}"""
     from services import ranking
-    ex = existing_episodes(category, target_name)
+    ex, ex_all = _existing_both(category, target_name)
+    resolver = _plan_resolver(sub, ex_all)
+    target_season = _target_season(sub)
     best = {}
     seen = set()
+    remapped = []
+    _remap_seen = set()
     for t in (trees or []):
         sc = t.get("shareCode"); rc = t.get("receiveCode", "")
         for node in (t.get("tree") or []):
-            k = _leaf_key(node)
-            if k is None:
+            if node.get("isDir"):
                 continue
-            if plan_season() > 0 and int(k[0]) != plan_season():
+            name = node.get("name") or ""
+            ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+            if ext not in VIDEO_EXTS:
+                continue
+            raw_s, raw_e, known = parse_season_episode(name, node.get("rel") or "")
+            if not raw_e:
+                continue
+            k = (int(raw_s if raw_s is not None else 1), int(raw_e))
+            remap_from = None
+            if resolver is not None:
+                rr = resolver.resolve(raw_s, raw_e, season_known=known)
+                if rr.get("skipped") or int(rr.get("episode") or 0) <= 0:
+                    continue
+                k = (int(rr.get("season") or 0), int(rr["episode"]))
+                if rr.get("remapped_from"):
+                    rf = rr["remapped_from"]
+                    try:
+                        remap_from = (int(rf[0]), int(rf[1]))
+                    except Exception:
+                        remap_from = None
+            if target_season > 0 and int(k[0]) != target_season:
                 continue
             seen.add(k)
             if k in ex:
                 continue
-            q = normalize._parse_quality(node.get("name") or "")
+            if remap_from and remap_from != k and remap_from not in _remap_seen:
+                _remap_seen.add(remap_from)
+                remapped.append({"from": _label(remap_from), "to": _label(k)})
+            q = normalize._parse_quality(name)
             qs = ranking._qs(q) if q else 0
             cur = best.get(k)
             if cur is None or qs > cur[0]:
-                best[k] = (qs, sc, rc, node.get("rel") or node.get("name"))
+                best[k] = (qs, sc, rc, node.get("rel") or name)
     groups = {}
     for k, (qs, sc, rc, rel) in best.items():
         g = groups.setdefault(sc, {"shareCode": sc, "receiveCode": rc, "picks": [], "episodes": []})
@@ -424,7 +608,9 @@ def plan_puzzle(trees, category, target_name):
     return {"existing": [_label(k) for k in sorted(ex)],
             "covered": [_label(k) for k in sorted(best.keys())],
             "still_missing": [_label(k) for k in still],
-            "picks_by_share": list(groups.values())}
+            "picks_by_share": list(groups.values()),
+            "remapped": sorted(remapped, key=lambda x: (
+                _label_sort_key(x.get("to")), _label_sort_key(x.get("from"))))}
 
 
 # ---- 本地 strm 快照 & 差异告警（执行判缺加速，v2.16.1） ----

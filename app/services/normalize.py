@@ -54,17 +54,28 @@ def _cn2int(s):
     return total + cur
 
 
-def _parse_season(name):
-    m = re.search(r"第\s*([一二三四五六七八九十\d]+)\s*季", name or "")
+def _season_marker(s):
+    """识别季标记，返回 int（保留 0）；无季标记返回 None。"""
+    s = s or ""
+    m = re.search(r"第\s*([一二三四五六七八九十百\d]+)\s*季", s)
     if m:
         n = _num(m.group(1))
-        if n:
-            return n
-    m = re.search(r"(?i)(?:^|[^a-z])S(\d{1,2})(?:[^0-9]|$)", name or "") or \
-        re.search(r"(?i)season\s*(\d{1,2})", name or "")
+        return int(n) if n is not None else 0
+    m = re.search(r"(?i)(?:^|[^a-z])S(\d{1,2})(?![0-9])", s)
     if m:
         return int(m.group(1))
-    return 1
+    m = re.search(r"(?i)(?:^|[^a-z])season\s*[.\-_]?\s*(\d{1,2})(?![0-9])", s)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"(?i)(?:^|[^a-z])(\d{1,2})(?:st|nd|rd|th)\s+season\b", s)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _parse_season(name):
+    s = _season_marker(name)
+    return s if s is not None else 1
 
 
 def _season_or_none(name):
@@ -74,15 +85,7 @@ def _season_or_none(name):
     「没有季标记」与「第 1 季」，`0 or x` 会把 Season 0（特别篇）吞成正片 S01。
     需要继承父目录季号的场景（如 `Season 2/Extras/`）必须用本函数。
     """
-    s = name or ""
-    m = re.search(r"第\s*([一二三四五六七八九十\d]+)\s*季", s)
-    if m:
-        return int(_num(m.group(1)) or 0)
-    m = re.search(r"(?i)(?:^|[^a-z])S(\d{1,2})(?:[^0-9]|$)", s) or \
-        re.search(r"(?i)season\s*(\d{1,2})", s)
-    if m:
-        return int(m.group(1))
-    return None
+    return _season_marker(name)
 
 
 def _parse_quality(name):
@@ -95,61 +98,97 @@ def _parse_quality(name):
 
 # 显式 SxxExx：命中即采信，不做清晰度/年份数值过滤（否则「火影 S01E360」「柯南 S01E1997」
 # 这类真实集号会被 _bad / 1900-2099 误杀）。模糊模式（裸数字、方括号等）仍需过滤。
-_EP_EXPLICIT_RE = re.compile(r"(?i)S\d{1,2}E(\d{1,4})")
-_EP_RANGE_RE = re.compile(r"(?i)S\d{1,2}E(\d{1,4})\s*[-–—]\s*(E)?(\d{1,4})(?!\d)")
+_EP_EXPLICIT_RE = re.compile(
+    r"(?i)S\d{1,2}\s*[.\-_ ]?\s*(?:Episode|EP|E)\.?\s*(\d{1,4})")
+_EP_WORD_EXPLICIT_RE = re.compile(
+    r"(?i)\bseason\s*[.\-_]?\s*\d{1,2}\b[\s._\-]*(?:Episode|EP|E)\.?\s*(\d{1,4})")
+_EP_RANGE_RE = re.compile(r"(?i)S\d{1,2}\s*[.\-_ ]?\s*E(\d{1,4})\s*[-–—~]\s*(E)?(\d{1,4})(?!\d)")
+_EP_BARE_RANGE_RE = re.compile(
+    r"(?i)(?:^|[^a-z])(?:Episode|EP|E)\.?\s*(\d{1,4})\s*[-–—~]\s*((?:Episode|EP|E)\.?)?\s*(\d{1,4})(?!\d)")
+_EP_CN_RANGE_RE = re.compile(
+    r"第\s*([零〇一二三四五六七八九十百千两\d]{1,9})\s*[-–—~至到]\s*"
+    r"([零〇一二三四五六七八九十百千两\d]{1,9})\s*[集话話回期]")
 _EP_BAD_NUMS = {480, 720, 1080, 1440, 2160, 4320, 576, 360}
 
 
 def _parse_episode_range(name):
-    """识别多集连写 `S01E02 - E03` / `S01E02-E03`，返回 (start, end)；无区间返回 None。
+    """识别多集连写 `S01E02 - E03` / `S01E02-E03` / `E02-E03` / `第5-6集`，返回 (start, end)。
 
     第二个数字带 E 前缀时直接采信；不带 E 前缀时必须是安全数值（排除清晰度与年份），
     避免把 `S01E104 - 2160p` 误判成区间。区间跨度上限 12 集，防止异常命名炸开。
     """
-    m = _EP_RANGE_RE.search(name or "")
-    if not m:
-        return None
-    try:
-        start = int(m.group(1))
-        end = int(m.group(3))
-    except Exception:
-        return None
-    if end <= start or end - start > 12:
-        return None
-    if not m.group(2):
-        if end in _EP_BAD_NUMS or 1900 <= end <= 2099:
+    n = name or ""
+    m = _EP_RANGE_RE.search(n)
+    if m:
+        try:
+            start = int(m.group(1))
+            end = int(m.group(3))
+        except Exception:
             return None
-    return (start, end)
+        if end <= start or end - start > 12:
+            return None
+        if not m.group(2):
+            if end in _EP_BAD_NUMS or 1900 <= end <= 2099:
+                return None
+        return (start, end)
+    m = _EP_CN_RANGE_RE.search(n)
+    if m:
+        try:
+            start = _cn2int(m.group(1))
+            end = _cn2int(m.group(2))
+        except Exception:
+            start, end = 0, 0
+        if not start or not end or end <= start or end - start > 12:
+            return None
+        return (start, end)
+    m = _EP_BARE_RANGE_RE.search(n)
+    if m:
+        try:
+            start = int(m.group(1))
+            end = int(m.group(3))
+        except Exception:
+            return None
+        if start <= 0 or end <= start or end - start > 12:
+            return None
+        if not m.group(2) and (end in _EP_BAD_NUMS or 1900 <= end <= 2099):
+            return None
+        return (start, end)
+    return None
 
 
 def _parse_episode(name):
     n = name or ""
-    m = _EP_EXPLICIT_RE.search(n)
-    if m:
-        try:
-            return int(m.group(1))
-        except Exception:
-            pass
-    lowq = _parse_quality(n)
+    for _rex in (_EP_EXPLICIT_RE, _EP_WORD_EXPLICIT_RE):
+        m = _rex.search(n)
+        if m:
+            try:
+                return int(m.group(1))
+            except Exception:
+                pass
     # 去掉清晰度 token，避免把 2160 当成集数
     n2 = n
     for k, _ in _QMAP:
         n2 = re.sub(re.escape(k), " ", n2, flags=re.I)
     # 常见分辨率/年份数值，排除被误当成集数
     _bad = _EP_BAD_NUMS
-    # 显式「第N集/话/回」（含中文数字）：后缀已经声明这是集号，不再套清晰度/年份过滤，
+    # 显式「第N集/话/回/期」（含中文数字）：后缀已经声明这是集号，不再套清晰度/年份过滤，
     # 否则「第三百六十话」「第1997话」这类长番会被 360 / 1900-2099 规则误杀。
-    mcn = re.search(r"第\s*([零〇一二三四五六七八九十百千两]{1,9}|\d{1,4})\s*[集话話回]", n2)
+    mcn = re.search(r"第\s*([零〇一二三四五六七八九十百千两]{1,9}|\d{1,4})\s*[集话話回期]", n2)
     if mcn:
         v = _cn2int(mcn.group(1))
         if v:
             return v
-    for pat in [r"(?i)S\d{1,2}E(\d{1,4})", r"(?i)\bEP?\.?\s*(\d{1,4})",
-                r"第\s*(\d{1,4})\s*[集话話回]", r"[\[\(【]\s*(\d{1,4})\s*[\]\)】]",
-                r"^\s*(\d{1,4})[\s\.\-_]*",
+    for pat in [r"(?i)S\d{1,2}E(\d{1,4})",
+                r"(?i)S\d{1,2}\s*[.\-_]\s*(\d{1,4})(?!\d)",
+                r"(?i)\bEpisode\s*\.?\s*(\d{1,4})",
+                r"(?i)\bEP?\.?\s*(\d{1,4})",
+                r"第\s*(\d{1,4})\s*[集话話回期]",
+                r"[\[\(【]\s*(\d{1,4})(?:v\d+)?\s*[\]\)】]",
+                r"^\s*(\d{1,4})(?:v\d+)?[\s\.\-_]*",
                 # 字幕组常见写法："] 01 ["（"[ANi] 01 [1080P]…"）、"S2 - 01"、"- 12 ["
-                r"\]\s*(\d{1,3})\s*\[", r"(?i)\bS\d{1,2}\s*[-–—]\s*(\d{1,3})\b",
-                r"[-–—]\s*(\d{1,3})\s*\["]:
+                r"\]\s*(\d{1,3})(?:v\d+)?\s*\[",
+                r"(?i)\bS\d{1,2}\s*[-–—]\s*(\d{1,3})(?:v\d+)?\b",
+                r"[-–—]\s*(\d{1,3})(?:v\d+)?\s*\["]:
         m = re.search(pat, n2)
         if m:
             try:
@@ -204,6 +243,11 @@ def _normalize_episodes(sub, folder_path, title=None, apply=True):
             targets.append((subp, (_season_or_none(f.get("name") or "") if _season_or_none(f.get("name") or "") is not None else folder_season),
                             [x for x in sf if not x.get("isDirectory")]))
     plans = []  # (dirpath, old, new)
+    try:
+        from services import episode_numbering as _numbering
+        _resolver = _numbering.Resolver(sub or {})
+    except Exception:
+        _resolver = None
     for dirpath, season, files in targets:
         for f in files:
             name = f.get("name") or ""
@@ -213,8 +257,28 @@ def _normalize_episodes(sub, folder_path, title=None, apply=True):
             ep = _parse_episode(name)
             if ep is None:
                 continue
+            rng = _parse_episode_range(name)
+            _start = rng[0] if rng else ep
+            _end = rng[1] if rng else None
+            _season_in = _season_or_none(name)
+            _known = _season_in is not None
+            _target_s = _season_in if _known else season
+            if _resolver is not None:
+                try:
+                    rr = _resolver.resolve(
+                        _season_in if _known else None, _start,
+                        season_known=_known)
+                    if rr and not rr.get("skipped") and int(rr.get("episode") or 0) > 0:
+                        if rr.get("season") not in (None, ""):
+                            _target_s = int(rr.get("season"))
+                        if _end is not None:
+                            _end = int(rr["episode"]) + (_end - _start)
+                        _start = int(rr["episode"])
+                except Exception:
+                    pass
+            ep = _start
             quality = _parse_quality(name)
-            new = _ep_newname(title, season, ep, quality, ext, tmpl)
+            new = _ep_newname(title, _target_s, ep, quality, ext, tmpl)
             plans.append((dirpath, name, new))
     if not apply:
         return ("集名规范化(预演)：%d 个文件待改名" % len(plans)), \
@@ -594,7 +658,8 @@ def _collect_sidecar_plans(sources, plans):
 
 
 def reorganize_show(category, target_name, year=None, apply=True, template=None,
-                    rename_regex=None, rename_repl=None, recorder=None, source_name=None):
+                    rename_regex=None, rename_repl=None, recorder=None, source_name=None,
+                    sub=None):
     """把某剧在 123 的目录整理成：
     /EMBY/<分类>/<剧名>（年份）/Season N/<剧名>（年份）- SxxExx - 标题 [清晰度].ext
     兼容旧目录已有文件：合并旧目录到新命名目录后删除空旧目录。全部走 123 原生 API，不依赖 CD2。
@@ -681,6 +746,7 @@ def reorganize_show(category, target_name, year=None, apply=True, template=None,
         sources.append((old_id, old_name))
     plans = []
     raw_items = []
+    prelim = []
     for did, dname in sources:
         for it, hint, _, pid in _pan_collect(did, dname):
             raw = it.get("FileName") or ""
@@ -691,22 +757,62 @@ def reorganize_show(category, target_name, year=None, apply=True, template=None,
             ep = rng[0] if rng else _parse_episode(nm)
             if ep is None:
                 continue
-            # 文件名中有显式 Sxx/第N季时优先按文件名判定；目录名只在无显式季号时兜底
-            if re.search(r"(?i)(?:^|[^a-z])S\d{1,2}(?:[^0-9]|$)", nm) or re.search(r"第\s*[一二三四五六七八九十\d]+\s*季", nm):
-                season = _parse_season(nm)
-            elif re.search(r"(?i)(?:^|[^a-z])S\d{1,2}(?:[^0-9]|$)", hint or "") or re.search(r"第\s*[一二三四五六七八九十\d]+\s*季", hint or ""):
-                season = _parse_season(hint)
-            else:
-                season = 1
-            # season 0 是合法季号（特别篇/OVA）；不能用 `or 1` 把 0 吞成 1，
-            # 否则 S00E04 会被搬进 Season 1 并因重名改名失败，留下重复文件。
-            season = int(season) if season is not None else 1
-            raw_items.append({"file_id": str(it.get("FileId")), "dir_id": str(pid),
-                              "name": nm, "size": int(it.get("Size") or 0),
-                              "season": season, "episode": ep,
-                              "episode_end": rng[1] if rng else None,
-                              "quality": _infer_quality(nm, it.get("Size")),
-                              "ext": ext, "old_stem": _stem_of(nm)})
+            # 文件名中有显式季标记时优先按文件名判定；目录名只在无显式季号时兜底
+            s_mark = _season_or_none(nm)
+            if s_mark is None:
+                s_mark = _season_or_none(hint)
+            season_known = s_mark is not None
+            season = int(s_mark) if season_known else 1
+            prelim.append({"it": it, "hint": hint, "pid": pid, "nm": nm, "ext": ext,
+                           "rng": rng, "ep": int(ep), "season": season,
+                           "season_known": season_known})
+    _resolver = None
+    _ctx_sub = sub if isinstance(sub, dict) else None
+    if _ctx_sub is None:
+        try:
+            from services import episodes as _eps_ctx
+            _ctx_sub = _eps_ctx.plan_sub()
+        except Exception:
+            _ctx_sub = None
+    if _ctx_sub:
+        try:
+            from services import episode_numbering as _numbering
+            _sm_counts = _numbering.effective_season_map(_ctx_sub)
+            _ex_seen = set()
+            for _p in prelim:
+                if _p.get("season_known") and _p.get("ep"):
+                    _ps, _pe = int(_p["season"]), int(_p["ep"])
+                    # 显式 season_map 下，超过该季声明集数的既有文件视为待换算的
+                    # 绝对集号，不计入“库内绝对编号习惯”，否则会自我阻断换算。
+                    if _sm_counts and _ps in _sm_counts and _pe > _sm_counts[_ps]:
+                        continue
+                    _ex_seen.add((_ps, _pe))
+            _resolver = _numbering.Resolver(_ctx_sub, ex_pairs=_ex_seen)
+        except Exception:
+            _resolver = None
+    for p in prelim:
+        it, nm, rng = p["it"], p["nm"], p["rng"]
+        season, ep = int(p["season"]), int(p["ep"])
+        end = rng[1] if rng else None
+        if _resolver is not None:
+            try:
+                rr = _resolver.resolve(
+                    p["season"] if p.get("season_known") else None, ep,
+                    season_known=bool(p.get("season_known")))
+                if rr and not rr.get("skipped") and int(rr.get("episode") or 0) > 0:
+                    season = int(rr.get("season") or 0)
+                    new_ep = int(rr["episode"])
+                    if end is not None:
+                        end = new_ep + (int(end) - ep)
+                    ep = new_ep
+            except Exception:
+                pass
+        raw_items.append({"file_id": str(it.get("FileId")), "dir_id": str(p["pid"]),
+                          "name": nm, "size": int(it.get("Size") or 0),
+                          "season": season, "episode": ep,
+                          "episode_end": end,
+                          "quality": _infer_quality(nm, it.get("Size")),
+                          "ext": p["ext"], "old_stem": _stem_of(nm)})
     # 目标名统一由 assign_target_names 分配（library_audit 审计判定必须共用同一函数），
     # 同集多版本会得到 ` (v2)` / ` (v3)` 后缀，按 size 降序保证重跑幂等。
     targets = assign_target_names(show, year, raw_items, template=template)

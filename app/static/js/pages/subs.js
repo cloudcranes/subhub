@@ -795,6 +795,7 @@ function openAddSub() {
             <label class="field"><span>替换模板（可选）</span><input id="prp" placeholder="支持分组，如 $1"></label>
             <label class="field span2"><span>剧集命名模板（可选）</span><input id="pet" placeholder="留空默认：剧名 (年份) - SxxExx - 标题 [清晰度].ext；可用 {show}/{year}/{season}/{episode}/{title}/{quality}/{ext}"></label>
             <label class="field"><span>集号偏移（可选）</span><input id="poff" type="number" value="0" step="1" placeholder="如 -170；默认自动按 TMDB 季集数换算"></label>
+            <label class="field"><span>季集数覆盖（可选）</span><input id="psmap" placeholder="如 1:28,2:10 或 JSON；优先于 TMDB 季结构"></label>
             <div class="field span2">
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                 <button type="button" class="ghost" id="subRenamePreview" onclick="subRenamePreview(this)">命名预览</button>
@@ -906,11 +907,12 @@ async function addPan(btn) {
       interval_hours: int($('#pi').value) || 3, rename_regex: $('#prgx').value.trim(),
       rename_repl: $('#prp').value.trim(), ep_template: $('#pet').value.trim(), cron: $('#pcron').value.trim(),
       tmdb_id: int(($('#ptmdb') ? $('#ptmdb').value : '0')) || 0,
-      episode_offset: int(($('#poff') ? $('#poff').value : '0')) || 0
+      episode_offset: int(($('#poff') ? $('#poff').value : '0')) || 0,
+      season_map: ($('#psmap') ? $('#psmap').value.trim() : '')
     })});
     toast('已添加订阅：' + name, 'ok');
     closeDrawer();
-    ['pn', 'pk', 'prgx', 'prp', 'pet', 'pcron', 'ptmdb'].forEach(id => { const e = $('#' + id); if (e) e.value = ''; });
+    ['pn', 'pk', 'prgx', 'prp', 'pet', 'pcron', 'ptmdb', 'psmap'].forEach(id => { const e = $('#' + id); if (e) e.value = ''; });
     loadSubs();
   } catch (e) { toast('添加失败：' + e.message, 'err'); }
   finally { setBusy(btn, false); }
@@ -1142,7 +1144,8 @@ function editRule(id) {
     <label class="field"><span>替换模板</span><input id="er_rp" value="${attr(x.rename_repl || '')}"></label>
     <label class="field span2"><span>剧集命名模板</span><input id="er_ep" value="${attr(x.ep_template || '')}"></label>
     <label class="field"><span>集号偏移（可选）</span><input id="er_off" type="number" step="1" value="${int(x.episode_offset) || 0}" placeholder="如 -170；默认自动换算"></label>
-  </div><div class="small" style="margin-top:10px">留空表示使用默认规则；修改后下次预演生效。</div>`;
+    <label class="field span2"><span>季集数覆盖（可选）</span><input id="er_smap" value="${attr(x.season_map || '')}" placeholder="如 1:28,2:10 或 JSON 对象；优先于 TMDB 季结构"></label>
+  </div><div class="small" style="margin-top:10px">留空表示使用默认规则；修改后下次预演生效。媒体库改名与人工复核里的集号纠正会自动记住并复用。</div>`;
   openDrawer('编辑规则 · ' + (x.name || id), html, {footer: `<button class="ghost" data-close="1">取消</button><button class="act" id="ruleSave">保存</button>`});
   const _rsBtn = $('#ruleSave');
   if (!_rsBtn) return;
@@ -1155,7 +1158,8 @@ function editRule(id) {
         interval_hours: int($('#er_iv').value) || 3, cron: $('#er_cron').value.trim(),
         season: ($('#er_season') ? (int($('#er_season').value) || 0) : int(x.season) || 0),
         rename_regex: $('#er_rgx').value.trim(), rename_repl: $('#er_rp').value.trim(), ep_template: $('#er_ep').value.trim(),
-        episode_offset: int($('#er_off').value) || 0
+        episode_offset: int($('#er_off').value) || 0,
+        season_map: ($('#er_smap') ? $('#er_smap').value.trim() : '')
       })});
       toast('规则已保存', 'ok'); closeDrawer(); loadSubs();
     } catch (err) { toast('保存失败：' + err.message, 'err'); setBusy(e.target, false); }
@@ -1428,6 +1432,7 @@ function editSub(id) {
   set('#pcron', x.cron || ''); set('#prgx', x.rename_regex || ''); set('#prp', x.rename_repl || ''); set('#pet', x.ep_template || '');
   set('#ptmdb', int(x.tmdb_id) || 0);
   set('#poff', int(x.episode_offset) || 0);
+  set('#psmap', x.season_map || '');
   syncSeasonField(); cronPreview('pcron', 'pcronPrev');
   syncMtSeg(); syncSubPreview();
 }
@@ -1445,7 +1450,8 @@ async function saveEdit(btn) {
       quality: $('#pq').value || '2160p', interval_hours: (isNaN(parseInt($('#pi').value, 10)) ? 3 : parseInt($('#pi').value, 10)),
       cron: $('#pcron').value.trim(), rename_regex: $('#prgx').value.trim(), rename_repl: $('#prp').value.trim(),
       ep_template: $('#pet').value.trim(), tmdb_id: int($('#ptmdb').value) || 0,
-      episode_offset: int(($('#poff') ? $('#poff').value : '0')) || 0
+      episode_offset: int(($('#poff') ? $('#poff').value : '0')) || 0,
+      season_map: ($('#psmap') ? $('#psmap').value.trim() : '')
     })});
     toast('已保存', 'ok'); _EDITING = 0; closeAddSub(); loadSubs();
   } catch (e) { toast('保存失败：' + e.message, 'err'); setBusy(btn, false); }
@@ -1620,7 +1626,7 @@ function offerUndo(subs, label) {
   bar.classList.remove('hidden');
   clearTimeout(_UNDO_T); _UNDO_T = setTimeout(function () { bar.classList.add('hidden'); _UNDO_DATA = null; }, 6000);
 }
-function undoPayload(s) { return { name: s.name, keyword: s.keyword, category: s.category, media_type: s.media_type, interval_hours: s.interval_hours, rename_regex: s.rename_regex, rename_repl: s.rename_repl, ep_template: s.ep_template, cron: s.cron, quality: s.quality, max_episodes_per_run: s.max_episodes_per_run, season: s.season, tmdb_id: s.tmdb_id, episode_offset: s.episode_offset, archived: s.archived, enabled: s.enabled }; }
+function undoPayload(s) { return { name: s.name, keyword: s.keyword, category: s.category, media_type: s.media_type, interval_hours: s.interval_hours, rename_regex: s.rename_regex, rename_repl: s.rename_repl, ep_template: s.ep_template, cron: s.cron, quality: s.quality, max_episodes_per_run: s.max_episodes_per_run, season: s.season, tmdb_id: s.tmdb_id, episode_offset: s.episode_offset, season_map: s.season_map, archived: s.archived, enabled: s.enabled }; }
 async function doUndo() {
   const subs = _UNDO_DATA; if (!subs || !subs.length) return;
   const bar = $('#undoBar'); if (bar) bar.classList.add('hidden'); _UNDO_DATA = null; clearTimeout(_UNDO_T);

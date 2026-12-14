@@ -3,6 +3,7 @@ import os
 import re
 import json
 import inspect
+import functools
 import hashlib
 import random
 import time
@@ -952,7 +953,7 @@ def _plan_compute(sub, apply=False):
     """拼图式预演：聚合多个候选分享的每集文件，按(季,集)比对库中已有，算可补/仍缺。"""
     from services import ranking, episodes
     try:
-        _episodes.set_plan_season(int(sub.get("season") or 0))
+        _episodes.set_plan_context(sub, int(sub.get("season") or 0))
     except Exception:
         pass
     _qp_fb = None
@@ -1199,41 +1200,51 @@ def _plan_compute(sub, apply=False):
             "covered": cov, "missing": cov, "missing_count": len(cov),
             "still_missing": miss, "existing": ex, "existing_count": len(ex),
             "msg": msg, "ranking": ranking_pub,
+            "remapped": pz.get("remapped") or [],
             "candidate": {"shareCode": trees[0]["shareCode"] if trees else None}}
 
 
-def _enter_season_ctx(season):
-    """A-03：把订阅季号显式写入当前线程的补全上下文。
+def _enter_season_ctx(season, sub=None):
+    """A-03：把订阅季号/订阅上下文显式写入当前线程的补全上下文。
 
     episodes 的 _PLAN_CTX 是 threading.local，必须在真正执行 _apply_best 的 worker
     线程里设置；否则子线程读到的永远是默认季 0，「限定季」订阅会把其它季一起转存。"""
     try:
-        _episodes.set_plan_season(int(season or 0))
+        if isinstance(sub, dict):
+            _episodes.set_plan_context(sub, int(season or 0))
+        else:
+            _episodes.set_plan_season(int(season or 0))
     except Exception:
         pass
 
 
 def _transfer(sub, apply, season=None, job_id=None):
-    if is_cancelled(sub.get("id")):
-        return {"ok": False, "stopped": True, "msg": "已请求停止"}
-    if season is not None:
-        _enter_season_ctx(season)
-    if apply:
-        # 合并 preview+selective：单次秒传完成算缺集与移动
-        r = _apply_best(sub, season=season, job_id=job_id)
-        # F-P2-2：执行改变了库内集数，预演缓存必须失效，否则 TTL 内仍显示执行前的缺集。
+    try:
+        if is_cancelled(sub.get("id")):
+            return {"ok": False, "stopped": True, "msg": "已请求停止"}
+        if season is not None:
+            _enter_season_ctx(season, sub)
+        if apply:
+            # 合并 preview+selective：单次秒传完成算缺集与移动
+            r = _apply_best(sub, season=season, job_id=job_id)
+            # F-P2-2：执行改变了库内集数，预演缓存必须失效，否则 TTL 内仍显示执行前的缺集。
+            try:
+                _plan_invalidate(sub)
+            except Exception:
+                pass
+            return r
+        plan = _plan(sub, apply=False, blocking=True, fresh=True)
+        if not plan.get("ok"):
+            return plan
+        return {"ok": True, "dry": True, "msg": "预演：" + plan["msg"],
+                "candidate": plan.get("candidate"), "missing": plan["missing"],
+                "missing_count": plan["missing_count"], "existing": plan["existing"],
+                "ranking": plan.get("ranking")}
+    finally:
         try:
-            _plan_invalidate(sub)
+            _episodes.clear_plan_context()
         except Exception:
             pass
-        return r
-    plan = _plan(sub, apply=False, blocking=True, fresh=True)
-    if not plan.get("ok"):
-        return plan
-    return {"ok": True, "dry": True, "msg": "预演：" + plan["msg"],
-            "candidate": plan.get("candidate"), "missing": plan["missing"],
-            "missing_count": plan["missing_count"], "existing": plan["existing"],
-            "ranking": plan.get("ranking")}
 
 
 def _backoff_next(fail_count):
@@ -1501,7 +1512,7 @@ def _run_pan(sid, apply, job_id=None):
         return False
     _season = int(sub.get("season") or 0)
     try:
-        _episodes.set_plan_season(_season)
+        _episodes.set_plan_context(sub, _season)
     except Exception:
         pass
     lk = _sub_lock(sid)
@@ -1657,7 +1668,7 @@ def _run_pan(sid, apply, job_id=None):
                 try:
                     _CUR.tok = _tok_sid(sid)   # 子线程内继承取消键，is_cancelled() 才可见
                     _CUR.jid = int(jid or 0)   # A-03：子线程内同步 job 上下文
-                    _episodes.set_plan_season(_season)  # A-03：限定季在本 worker 线程内生效
+                    _episodes.set_plan_context(sub, _season)  # A-03：限定季/订阅上下文在本 worker 线程内生效
                     # A-14：job_id 显式贯穿 _run_pan→_worker→_transfer→_apply_best/stage/ledger。
                     # 兼容既有 2 参签名/测试桩：仅当目标函数接受 job_id 时才传入。
                     try:
@@ -1703,6 +1714,10 @@ def _run_pan(sid, apply, job_id=None):
                             pass
                     try:
                         _set_cur_jobid(0)   # A-14：worker 结束时清理线程级 job 上下文
+                    except Exception:
+                        pass
+                    try:
+                        _episodes.clear_plan_context()   # 清理线程级订阅/季上下文，避免线程复用串剧
                     except Exception:
                         pass
 
@@ -2366,6 +2381,7 @@ def _cd2_existing(tgt):
 def _move_picks_from_tmp(tmp_path, category, target_name, picks, apply, needed_bytes=0, share_hash="", source="cloudsaver"):
     """把临时目录 tmp_path 中勾选的 rel 移动到 /123云盘/EMBY/<cat>/<剧名>，重名/跨目录重复跳过，规范化并出 strm。"""
     from services import normalize
+    from services import episodes as _eps_mod
     cat = str(category).strip("/")
     catpath = categories.base(cat)
     picks = [str(p).strip("/") for p in (picks or []) if str(p).strip()]
@@ -2402,20 +2418,34 @@ def _move_picks_from_tmp(tmp_path, category, target_name, picks, apply, needed_b
     ex = {f.get("name") for f in tr.get("files", [])}
     _title = (_sub_keyword({"name": picked_name, "category": category}) or picked_name)
     _title = re.sub(r"\s*[（(]\s*\d{4}\s*[)）]\s*$", "", _title).strip() or _title
+    _resolver = None
     def _want_name(base, rel=None):
         ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
         if ext not in normalize.VIDEO_EXTS:
-            return None
-        ep = normalize._parse_episode(base)
-        if ep is None:
-            return None
-        season = _season_for(picked_name, base, rel)
-        season = 0 if season is None else season
+            return None, False
+        raw_s, raw_e, known = _eps_mod.parse_season_episode(base, rel)
+        if not raw_e:
+            return None, False
+        if not known:
+            _ps = normalize._season_or_none(picked_name)
+            if _ps is not None:
+                raw_s, known = _ps, True
+        ep = raw_e
+        season = 0
+        if _resolver is not None:
+            rr = _resolver.resolve(raw_s, raw_e, season_known=known)
+            if rr.get("skipped") or int(rr.get("episode") or 0) <= 0:
+                return None, True
+            season = int(rr.get("season") or 0)
+            ep = int(rr["episode"])
+        else:
+            season = _season_for(picked_name, base, rel)
+            season = 0 if season is None else season
         quality = normalize._parse_quality(base)
         try:
-            return normalize._ep_newname(_title, season, ep, quality, ext, None)
+            return normalize._ep_newname(_title, season, ep, quality, ext, None), False
         except Exception:
-            return None
+            return None, False
     bases = [p.split("/")[-1] for p in picks]
     _j0 = _cur_job()
     if _j0 > 0:
@@ -2430,7 +2460,6 @@ def _move_picks_from_tmp(tmp_path, category, target_name, picks, apply, needed_b
     # 而 ex 只取目标目录顶层名字 —— 于是「同一集再来一次」永远不命中，搬进去再规范化后
     # 就变成重复集（历史 duplicate_episode 就是这么来的）。这里按 (季,集) 实际扫描一次。
     _tgt_eps = set()
-    from services import episodes as _eps_mod
     try:
         _tid, _tnm = _eps_mod.resolve_show_dir_multi(category, [picked_name, tgt_name])
         if _tid:
@@ -2439,11 +2468,21 @@ def _move_picks_from_tmp(tmp_path, category, target_name, picks, apply, needed_b
         return {"ok": False, "stage": "target_scan",
                 "msg": "目标剧集目录扫描失败，已中止本次转存：%s" % (e or "未知错误"),
                 "retry": True}
+    try:
+        _ctx_sub = _eps_mod.plan_sub()
+        if _ctx_sub:
+            from services import episode_numbering as _numbering
+            _resolver = _numbering.Resolver(_ctx_sub, ex_pairs=_tgt_eps)
+            _eps_mod.set_plan_existing(_tgt_eps)
+    except Exception:
+        _resolver = None
     moved = []; skipped = []; _mv_meta = []
     for rel in picks:
         base = rel.split("/")[-1]
         src = tmp_path + "/" + rel
-        want = _want_name(base, rel)
+        want, _skip_ep = _want_name(base, rel)
+        if _skip_ep:
+            skipped.append(base + "（集号越界或无法换算，已跳过）"); continue
         try:
             _k = _eps_mod._leaf_key({"name": want or base})
         except Exception:
@@ -2817,24 +2856,46 @@ def _save_pan123_group(t, picks, category, target_name):
                 "moved": [], "skipped": [], "retry": True}
     _title = (_sub_keyword({"name": picked_name, "category": category}) or picked_name)
     _title = re.sub(r"\s*[（(]\s*\d{4}\s*[)）]\s*$", "", _title).strip() or _title
+    _resolver = None
+    try:
+        from services import episode_numbering as _numbering
+        _resolver = _numbering.Resolver(_sub, ex_pairs=target_eps)
+    except Exception:
+        _resolver = None
 
     def _want_name(base, rel=None):
         # F-P1-1：电影不做集号改名（否则《007》《12怒汉》会被当成 S00E07/S01E12）。
         if _is_movie_sub(_sub):
-            return None
+            return None, False
         ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
         if ext not in normalize.VIDEO_EXTS:
-            return None
-        ep = normalize._parse_episode(base)
-        if ep is None:
-            return None
-        season = _season_for(picked_name, base, rel, _sub.get("season"))
-        season = 0 if season is None else season
+            return None, False
+        raw_s, raw_e, known = episodes.parse_season_episode(base, rel)
+        if not raw_e:
+            return None, False
+        if not known:
+            _ps = normalize._season_or_none(picked_name)
+            if _ps is not None:
+                raw_s, known = _ps, True
+        ep = raw_e
+        season = 0
+        if _resolver is not None:
+            rr = _resolver.resolve(raw_s, raw_e, season_known=known)
+            if rr.get("skipped") or int(rr.get("episode") or 0) <= 0:
+                return None, True
+            season = int(rr.get("season") or 0)
+            ep = int(rr["episode"])
+        else:
+            ep = normalize._parse_episode(base)
+            if ep is None:
+                return None, False
+            season = _season_for(picked_name, base, rel, _sub.get("season"))
+            season = 0 if season is None else season
         quality = normalize._parse_quality(base)
         try:
-            return normalize._ep_newname(_title, season, ep, quality, ext, None)
+            return normalize._ep_newname(_title, season, ep, quality, ext, None), False
         except Exception:
-            return None
+            return None, False
 
     bases = [p.split("/")[-1] for p in picks]
     _j1 = _cur_job()
@@ -2856,7 +2917,9 @@ def _save_pan123_group(t, picks, category, target_name):
             break
         base = rel.split("/")[-1]
         it = items.get(rel) or {}
-        want = _want_name(base, rel)
+        want, _skip_ep = _want_name(base, rel)
+        if _skip_ep:
+            skipped.append(base + "（集号越界或无法换算，已跳过）"); continue
         _k = None
         try:
             _k = episodes._leaf_key({"name": want or base})
@@ -3021,332 +3084,340 @@ _QK_TREE_CACHE = LRUDict(256)  # R-15 有界化
 def _apply_best(sub, season=None, job_id=None):
     """拼图式执行：逐个候选秒传(keep)，跨分享聚合每集最优，逐集移动缺失集，能补几集补几集。"""
     from services import ranking, episodes
-    # A-03：显式季号优先，否则回落订阅自身 season；在本（worker）线程设置 threading.local，
-    # 保证下面 plan_puzzle / existing_episodes 的「限定季」过滤生效，不再因子线程丢失而串季。
+    _ctx_prev = episodes.snapshot_plan_context()
     try:
-        _season_v = int(season if season is not None else (sub.get("season") or 0))
-    except Exception:
-        _season_v = 0
-    try:
-        episodes.set_plan_season(_season_v)
-    except Exception:
-        pass
-    if job_id:
+        # A-03：显式季号优先，否则回落订阅自身 season；在本（worker）线程设置 threading.local，
+        # 保证下面 plan_puzzle / existing_episodes 的「限定季」过滤生效，不再因子线程丢失而串季。
         try:
-            _set_cur_jobid(int(job_id))
+            _season_v = int(season if season is not None else (sub.get("season") or 0))
+        except Exception:
+            _season_v = 0
+        try:
+            episodes.set_plan_context(sub, _season_v)
         except Exception:
             pass
-        # A-14：断言 job 上下文已贯通到执行线程，避免 stage/ledger 落到 job_id=0
-        try:
-            assert _cur_job() == int(job_id), "A-14 job_id 未贯通: %s != %s" % (_cur_job(), job_id)
-        except AssertionError:
-            raise
-    # 前置：库内已齐全则直接跳过，避免每轮无谓的候选搜索 / 临时转存 / 秒传探测。
-    # （连载剧随着新集播出 expected 会增长，届时 missing>0 自然重新进入转存。）
-    try:
-        _c = (_substat.describe(sub).get("completion") or {})
-        if _c.get("scan_error"):
-            # 123 列目录失败（限流/网络）时 existing 会被当成空集，若继续走转存会把
-            # 整部剧重新搬一遍（重复集）。这里按「上游源异常」短退避重试。
-            return {"ok": False, "source_error": True, "moved": [], "moved_count": 0,
-                    "skipped_count": 0, "missing_count": 0, "still_missing": [],
-                    "ranking": [], "via": "scan_error",
-                    "msg": "123 列目录失败（可能触发限流），本轮跳过"}
-        if bool(_c.get("complete")) and int(_c.get("missing") or 0) == 0:
-            # A-08：complete 仅表示「视频集已齐」，与「strm 已生成」分离。只有当 strm 也齐全
-            #（source=strm）时才可安全跳过；若视频在库但 strm 缺失，必须补触发 strm，
-            # 否则会出现「complete 却永远没有 strm 可播」的静默缺陷。
-            if _c.get("strm_ok"):
-                return {"ok": True, "up_to_date": True, "moved": [], "moved_count": 0,
-                        "skipped_count": 0, "missing_count": 0, "still_missing": [],
-                        "ranking": [], "via": "skip",
-                        "msg": "库内已齐全（%s/%s 集），无需转存，跳过" % (_c.get("existing"), _c.get("expected"))}
-            _sname = (sub.get("name") or "").strip()
-            # 完成度扫描已解析出真实库内目录名时优先用它触发：订阅名与目录不一致
-            #（如「奇遇」vs「奇遇 (2026)」、本地同名空壳目录）时，按订阅名触发会让
-            # SmartStrm 扫描空目录/不存在的路径，永远「strm 未增长」。
-            _sfolder = str(_c.get("folder") or "").strip()
+        if job_id:
             try:
-                _sr = _strm.trigger_and_wait(sub.get("category"), _sfolder or _sname)
-            except Exception as _se:
-                _sr = {"ok": False, "error": str(_se)}
-            if _sr.get("ok"):
-                return {"ok": True, "up_to_date": True, "moved": [], "moved_count": 0,
-                        "skipped_count": 0, "missing_count": 0, "still_missing": [],
-                        "ranking": [], "via": "strm_backfill", "strm_backfilled": True,
-                        "msg": "库内视频齐全，已补齐 strm（+%d）" % int(_sr.get("delta") or 0)}
-            _serr = str(_sr.get("error") or "strm 未增长")
-            return {"ok": False, "strm_missing": True, "moved": [], "moved_count": 0,
-                    "skipped_count": 0, "missing_count": 0, "still_missing": [],
-                    "ranking": [], "strm_failed": [_serr], "via": "strm_backfill",
-                    "msg": "库内视频齐全但 strm 缺失，补齐失败：%s" % _serr}
-    except Exception:
-        pass
-    _qr_fb = None
-    if _quark_primary():
-        _tn0 = (sub.get("name") or "未命名").strip()
-        _qr0 = _clouds.get("quark").apply(sub, _tn0, None)
-        if _qr0.get("no_reuse_flag") or _qr0.get("no_reuse"):
-            _qr0 = dict(_qr0); _qr0.setdefault("moved_count", 0); _qr0.setdefault("skipped_count", 0)
-            # 夸克无可秒传哈希：留作兜底，继续尝试迅雷源
-            _qr_fb = _qr0
-        if (not _qr_fb) and (_qr0.get("moved") or (_qr0.get("ok") and "无可用分享" not in str(_qr0.get("msg") or "") and not _qr0.get("still_missing"))):
-            return {"ok": True, "moved": _qr0.get("moved") or [], "moved_count": len(_qr0.get("moved") or []),
-                    "skipped_count": _qr0.get("skipped_count") or 0,
-                    "missing_count": len(_qr0.get("moved") or []), "existing_count": None,
-                    "still_missing": _qr0.get("still_missing") or [], "ranking": [],
-                    "strm_failed": _qr0.get("strm_failed") or [],
-                    "msg": _qr0.get("msg") or "夸克网盘转存", "via": "quark"}
-    cands = _clouds.dest().candidates(sub)
-
-    def _deco(res):
-        """给无源结果补「分通道明细」，供任务卡展示跳过原因。"""
-        if isinstance(res, dict) and not res.get("ok") and not res.get("channels"):
-            try:
-                _st = res.get("stats") or _source_advice(_sub_keyword(sub))[1]
-                _q = res if ("夸克" in str(res.get("msg") or "")) else None
-                res["channels"] = _chan_report(len(cands), _st, _q, 0, None)
+                _set_cur_jobid(int(job_id))
             except Exception:
                 pass
-        return res
+            # A-14：断言 job 上下文已贯通到执行线程，避免 stage/ledger 落到 job_id=0
+            try:
+                assert _cur_job() == int(job_id), "A-14 job_id 未贯通: %s != %s" % (_cur_job(), job_id)
+            except AssertionError:
+                raise
+        # 前置：库内已齐全则直接跳过，避免每轮无谓的候选搜索 / 临时转存 / 秒传探测。
+        # （连载剧随着新集播出 expected 会增长，届时 missing>0 自然重新进入转存。）
+        try:
+            _c = (_substat.describe(sub).get("completion") or {})
+            if _c.get("scan_error"):
+                # 123 列目录失败（限流/网络）时 existing 会被当成空集，若继续走转存会把
+                # 整部剧重新搬一遍（重复集）。这里按「上游源异常」短退避重试。
+                return {"ok": False, "source_error": True, "moved": [], "moved_count": 0,
+                        "skipped_count": 0, "missing_count": 0, "still_missing": [],
+                        "ranking": [], "via": "scan_error",
+                        "msg": "123 列目录失败（可能触发限流），本轮跳过"}
+            if bool(_c.get("complete")) and int(_c.get("missing") or 0) == 0:
+                # A-08：complete 仅表示「视频集已齐」，与「strm 已生成」分离。只有当 strm 也齐全
+                #（source=strm）时才可安全跳过；若视频在库但 strm 缺失，必须补触发 strm，
+                # 否则会出现「complete 却永远没有 strm 可播」的静默缺陷。
+                if _c.get("strm_ok"):
+                    return {"ok": True, "up_to_date": True, "moved": [], "moved_count": 0,
+                            "skipped_count": 0, "missing_count": 0, "still_missing": [],
+                            "ranking": [], "via": "skip",
+                            "msg": "库内已齐全（%s/%s 集），无需转存，跳过" % (_c.get("existing"), _c.get("expected"))}
+                _sname = (sub.get("name") or "").strip()
+                # 完成度扫描已解析出真实库内目录名时优先用它触发：订阅名与目录不一致
+                #（如「奇遇」vs「奇遇 (2026)」、本地同名空壳目录）时，按订阅名触发会让
+                # SmartStrm 扫描空目录/不存在的路径，永远「strm 未增长」。
+                _sfolder = str(_c.get("folder") or "").strip()
+                try:
+                    _sr = _strm.trigger_and_wait(sub.get("category"), _sfolder or _sname)
+                except Exception as _se:
+                    _sr = {"ok": False, "error": str(_se)}
+                if _sr.get("ok"):
+                    return {"ok": True, "up_to_date": True, "moved": [], "moved_count": 0,
+                            "skipped_count": 0, "missing_count": 0, "still_missing": [],
+                            "ranking": [], "via": "strm_backfill", "strm_backfilled": True,
+                            "msg": "库内视频齐全，已补齐 strm（+%d）" % int(_sr.get("delta") or 0)}
+                _serr = str(_sr.get("error") or "strm 未增长")
+                return {"ok": False, "strm_missing": True, "moved": [], "moved_count": 0,
+                        "skipped_count": 0, "missing_count": 0, "still_missing": [],
+                        "ranking": [], "strm_failed": [_serr], "via": "strm_backfill",
+                        "msg": "库内视频齐全但 strm 缺失，补齐失败：%s" % _serr}
+        except Exception:
+            pass
+        _qr_fb = None
+        if _quark_primary():
+            _tn0 = (sub.get("name") or "未命名").strip()
+            _qr0 = _clouds.get("quark").apply(sub, _tn0, None)
+            if _qr0.get("no_reuse_flag") or _qr0.get("no_reuse"):
+                _qr0 = dict(_qr0); _qr0.setdefault("moved_count", 0); _qr0.setdefault("skipped_count", 0)
+                # 夸克无可秒传哈希：留作兜底，继续尝试迅雷源
+                _qr_fb = _qr0
+            if (not _qr_fb) and (_qr0.get("moved") or (_qr0.get("ok") and "无可用分享" not in str(_qr0.get("msg") or "") and not _qr0.get("still_missing"))):
+                return {"ok": True, "moved": _qr0.get("moved") or [], "moved_count": len(_qr0.get("moved") or []),
+                        "skipped_count": _qr0.get("skipped_count") or 0,
+                        "missing_count": len(_qr0.get("moved") or []), "existing_count": None,
+                        "still_missing": _qr0.get("still_missing") or [], "ranking": [],
+                        "strm_failed": _qr0.get("strm_failed") or [],
+                        "msg": _qr0.get("msg") or "夸克网盘转存", "via": "quark"}
+        cands = _clouds.dest().candidates(sub)
 
-    if not cands:
-        _tn = (sub.get("name") or "未命名").strip()
-        _r, _qf = _try_cloud_fallbacks(sub, _tn, [], _qr_fb)
-        if _r:
-            return _r
-        _qr_fb = _qf
-        if _qr_fb:
-            return _deco(_qr_fb)
-        adv, _st = _source_advice(_sub_keyword(sub))
-        msg = "123 无可用候选"
-        if adv:
-            msg += "；来源统计：" + adv
-        _ma = _magnet_apply(sub, job_id)
-        if _ma:
-            return _deco(_ma)
-        return _deco(source_error_result({"msg": msg, "stats": _st, "ranking": []}))
-    topk = int(config.g("PAN_TOP_K", "8") or 8)
-    pref = config.g("PAN_PREF", "quality") or "quality"
-    qpref = str(sub.get("quality") or "2160p").strip()
-    valid, scored = ranking.rank_candidates(cands, topk=topk, pref=pref, prefer_quality=qpref, query=_sub_keyword(sub))
-    # share-info 探测期的上游异常（CloudSaver 500 / 123 超时等）在 ranking 内部被吞掉，
-    # 这里补记到源状态：否则"上游挂了"会被当成"候选都失效"记 12 小时 no_source 退避。
-    _flush_info_errors("shareinfo")
-    ranking_pub = [{k: v for k, v in r.items() if k != "lst"} for r in scored]
-    if not valid:
-        _tn = (sub.get("name") or "未命名").strip()
-        _r, _qf = _try_cloud_fallbacks(sub, _tn, ranking_pub, _qr_fb)
-        if _r:
-            return _r
-        _qr_fb = _qf
-        if _qr_fb:
-            return _deco(_qr_fb)
-        reasons = sorted({(r.get("err") or "") for r in scored})
-        adv, _st = _source_advice(_sub_keyword(sub))
-        msg = "123 无可用源"
-        if any("无 list" in x for x in reasons):
-            msg += "（候选多为空分享或已失效）"
-        if adv:
-            msg += "；来源统计：" + adv
-        _ma = _magnet_apply(sub, job_id)
-        if _ma:
-            return _deco(_ma)
-        return _deco(source_error_result({"msg": msg, "stats": _st, "ranking": ranking_pub}))
-    target_name = (sub.get("name") or (valid[0].get("title") if valid else "") or "未命名").strip()
-    n_scan = int(config.g("PAN_SCAN_N", "5") or 5)
-    if valid and all((not v.get("is_pack")) and int(v.get("episodes") or 1) <= 1 for v in valid[:n_scan]):
-        n_scan = max(n_scan, int(config.g("PAN_SCAN_SINGLE", "24") or 24))
-    tmps, trees = [], []
-    for c in valid[:n_scan]:
-        if is_cancelled(sub.get("id")):
-            break
-        pv, via = _preview_candidate(c, keep=True)
-        tmp = pv.get("tmp_path")
-        if pv.get("success") and pv.get("tree") and (tmp or via == "123"):
-            if tmp:
-                tmps.append(tmp)
-            trees.append({"shareCode": c["shareCode"], "receiveCode": c.get("receiveCode", ""),
-                          "tree": pv.get("tree", []), "quality": c.get("quality"),
-                          "channel": c.get("channel"), "tmp": tmp, "via": via,
-                          # R2：订阅的命名模板/正则随 tree 下传到 _save_pan123_group（其它后端忽略）
-                          "sub": sub,
-                          "items": {n.get("rel"): n for n in pv.get("tree", []) if not n.get("isDir")}})
-        elif tmp:
-            try: cd2.delete_path(tmp)
-            except Exception: pass
-    trees = _mark_non_episode_trees(trees, ranking_pub, sub.get("media_type"))
-    try:
-        if not trees:
-            _r, _qf = _try_cloud_fallbacks(sub, target_name, ranking_pub, _qr_fb)
+        def _deco(res):
+            """给无源结果补「分通道明细」，供任务卡展示跳过原因。"""
+            if isinstance(res, dict) and not res.get("ok") and not res.get("channels"):
+                try:
+                    _st = res.get("stats") or _source_advice(_sub_keyword(sub))[1]
+                    _q = res if ("夸克" in str(res.get("msg") or "")) else None
+                    res["channels"] = _chan_report(len(cands), _st, _q, 0, None)
+                except Exception:
+                    pass
+            return res
+
+        if not cands:
+            _tn = (sub.get("name") or "未命名").strip()
+            _r, _qf = _try_cloud_fallbacks(sub, _tn, [], _qr_fb)
             if _r:
                 return _r
             _qr_fb = _qf
             if _qr_fb:
-                return _qr_fb
+                return _deco(_qr_fb)
             adv, _st = _source_advice(_sub_keyword(sub))
-            msg = "预览失败：候选分享均不可用"
+            msg = "123 无可用候选"
+            if adv:
+                msg += "；来源统计：" + adv
+            _ma = _magnet_apply(sub, job_id)
+            if _ma:
+                return _deco(_ma)
+            return _deco(source_error_result({"msg": msg, "stats": _st, "ranking": []}))
+        topk = int(config.g("PAN_TOP_K", "8") or 8)
+        pref = config.g("PAN_PREF", "quality") or "quality"
+        qpref = str(sub.get("quality") or "2160p").strip()
+        valid, scored = ranking.rank_candidates(cands, topk=topk, pref=pref, prefer_quality=qpref, query=_sub_keyword(sub))
+        # share-info 探测期的上游异常（CloudSaver 500 / 123 超时等）在 ranking 内部被吞掉，
+        # 这里补记到源状态：否则"上游挂了"会被当成"候选都失效"记 12 小时 no_source 退避。
+        _flush_info_errors("shareinfo")
+        ranking_pub = [{k: v for k, v in r.items() if k != "lst"} for r in scored]
+        if not valid:
+            _tn = (sub.get("name") or "未命名").strip()
+            _r, _qf = _try_cloud_fallbacks(sub, _tn, ranking_pub, _qr_fb)
+            if _r:
+                return _r
+            _qr_fb = _qf
+            if _qr_fb:
+                return _deco(_qr_fb)
+            reasons = sorted({(r.get("err") or "") for r in scored})
+            adv, _st = _source_advice(_sub_keyword(sub))
+            msg = "123 无可用源"
+            if any("无 list" in x for x in reasons):
+                msg += "（候选多为空分享或已失效）"
             if adv:
                 msg += "；来源统计：" + adv
             _ma = _magnet_apply(sub, job_id)
             if _ma:
                 return _deco(_ma)
             return _deco(source_error_result({"msg": msg, "stats": _st, "ranking": ranking_pub}))
-        if _is_movie_sub(sub):
-            return _deco(_apply_movie(sub, trees, target_name, ranking_pub, job_id))
-        pz = episodes.plan_puzzle(trees, sub["category"], target_name)
-        try:
-            _limit = max(0, int(sub.get("max_episodes_per_run") or 0))
-        except Exception:
-            _limit = 0
-        if _limit:
-            _remain = _limit
-            _kept, _dropped = [], []
-            for _g in pz.get("picks_by_share") or []:
-                _p, _e = list(_g.get("picks") or []), list(_g.get("episodes") or [])
-                if _remain <= 0:
-                    _dropped += _e
-                    continue
-                _n = min(_remain, len(_p))
-                _kept.append(dict(_g, picks=_p[:_n], episodes=_e[:_n]))
-                _dropped += _e[_n:]
-                _remain -= _n
-            pz["picks_by_share"] = _kept
-            if _dropped:
-                pz["still_missing"] = sorted(set(pz.get("still_missing") or []) | set(_dropped))
-        bysc = {t["shareCode"]: t for t in trees}
-        moved = skipped = 0
-        moved_labels = []
-        no_reuse_count = 0
-        no_reuse_labels = []
-        strm_failed = []
-        for sh in pz["picks_by_share"]:
+        target_name = (sub.get("name") or (valid[0].get("title") if valid else "") or "未命名").strip()
+        n_scan = int(config.g("PAN_SCAN_N", "5") or 5)
+        if valid and all((not v.get("is_pack")) and int(v.get("episodes") or 1) <= 1 for v in valid[:n_scan]):
+            n_scan = max(n_scan, int(config.g("PAN_SCAN_SINGLE", "24") or 24))
+        tmps, trees = [], []
+        for c in valid[:n_scan]:
             if is_cancelled(sub.get("id")):
                 break
-            t = bysc.get(sh["shareCode"])
-            if not t:
-                continue
-            pickset = set(sh["picks"]); need = 0
-            for nd in t["tree"]:
-                if nd.get("rel") in pickset:
-                    need += int(nd.get("size") or 0)
-            if t.get("via") == "123":
-                r = _clouds.dest().save_group(t, sh["picks"], sub["category"], target_name)
-            else:
-                r = _clouds.dest().move_group(t["tmp"], sub["category"], target_name, sh["picks"], True, needed_bytes=need,
-                                         share_hash=_share_hash(sh.get("cand") or sh), source="cloudsaver")
-            moved += len(r.get("moved") or [])
-            skipped += len(r.get("skipped") or [])
-            moved_labels += r.get("moved_labels") or []
-            no_reuse_count += int(r.get("no_reuse") or 0)
-            no_reuse_labels += r.get("no_reuse_labels") or []
-            strm_failed += r.get("strm_failed") or []
-        cov, miss, ex = pz["covered"], pz["still_missing"], pz["existing"]
-        quark_msg = ""
-        if miss and _quark_enabled():
-            rem = sorted(set(miss) - set(moved_labels))
-            if rem:
-                try:
-                    qr = _clouds.get("quark").apply(sub, target_name, rem)
-                    nm = len(qr.get("moved") or [])
-                    moved += nm
-                    moved_labels += qr.get("filled") or []
-                    skipped += int(qr.get("skipped_count") or 0)
-                    no_reuse_count += int(qr.get("no_reuse") or 0)
-                    no_reuse_labels += qr.get("no_reuse_labels") or []
-                    strm_failed += qr.get("strm_failed") or []
-                    if nm:
-                        quark_msg = "；夸克源补 %d 集" % nm
-                except Exception as e:
-                    quark_msg = "；夸克源异常：" + str(e)[:80]
-        xl_msg = ""
-        if miss and _xl_enabled():
-            rem = sorted(set(miss) - set(moved_labels))
-            if rem:
-                try:
-                    xr = _clouds.get("xunlei").apply(sub, target_name, rem)
-                    nm = len(xr.get("moved") or [])
-                    moved += nm
-                    moved_labels += xr.get("moved_labels") or xr.get("filled") or []
-                    skipped += int(xr.get("skipped_count") or 0)
-                    no_reuse_count += int(xr.get("no_reuse") or 0)
-                    strm_failed += xr.get("strm_failed") or []
-                    if nm:
-                        xl_msg = "；迅雷源补 %d 集" % nm
-                except Exception as e:
-                    xl_msg = "；迅雷源异常：" + str(e)[:80]
-        ali_msg = ""
-        if miss:
-            rem = sorted(set(miss) - set(moved_labels))
-            if rem and _ali_enabled():
-                try:
-                    ar = _clouds.get("aliyun").apply(sub, target_name, rem)
-                    nm = len(ar.get("moved") or [])
-                    moved += nm
-                    moved_labels += ar.get("moved_labels") or ar.get("filled") or []
-                    skipped += int(ar.get("skipped_count") or 0)
-                    no_reuse_count += int(ar.get("no_reuse") or 0)
-                    strm_failed += ar.get("strm_failed") or []
-                    if nm:
-                        ali_msg = "；阿里云盘补 %d 集" % nm
-                except Exception as e:
-                    ali_msg = "；阿里云盘异常：" + str(e)[:80]
-        miss = sorted(set(miss) - set(moved_labels))
-        # Final authoritative scan after all providers have moved files.
+            pv, via = _preview_candidate(c, keep=True)
+            tmp = pv.get("tmp_path")
+            if pv.get("success") and pv.get("tree") and (tmp or via == "123"):
+                if tmp:
+                    tmps.append(tmp)
+                trees.append({"shareCode": c["shareCode"], "receiveCode": c.get("receiveCode", ""),
+                              "tree": pv.get("tree", []), "quality": c.get("quality"),
+                              "channel": c.get("channel"), "tmp": tmp, "via": via,
+                              # R2：订阅的命名模板/正则随 tree 下传到 _save_pan123_group（其它后端忽略）
+                              "sub": sub,
+                              "items": {n.get("rel"): n for n in pv.get("tree", []) if not n.get("isDir")}})
+            elif tmp:
+                try: cd2.delete_path(tmp)
+                except Exception: pass
+        trees = _mark_non_episode_trees(trees, ranking_pub, sub.get("media_type"))
         try:
-            _actual_final = episodes.existing_episodes(sub["category"], target_name)
-            _actual_labels = {episodes._label(k) for k in _actual_final}
-            miss = [m for m in miss if m not in _actual_labels]
-            existing_total = len(_actual_final)
-            coverage_missing = list(miss)
-        except Exception:
-            existing_total = len(ex) + moved
-            coverage_missing = list(miss)
-        if moved == 0 and no_reuse_count > 0:
-            _ma = _magnet_apply(sub, job_id)
-            if _ma:
-                return _deco(_ma)
-            msg = "未转存：%d 项无 123 哈希" % no_reuse_count
-            return {"ok": False, "no_reuse": True, "no_reuse_count": no_reuse_count,
-                    "no_reuse_labels": sorted(set(no_reuse_labels)), "moved": [],
-                    "moved_count": 0, "skipped_count": skipped, "still_missing": miss,
-                    "existing_count": len(ex), "ranking": ranking_pub, "msg": msg}
-        if moved == 0 and skipped > 0 and not miss and not strm_failed:
-            msg = "已是最新（本次待补 %d 集均已存在）· 已有 %d 集" % (len(cov), len(ex))
-            return {"ok": True, "up_to_date": True, "msg": msg, "moved": [], "moved_count": 0,
-                    "skipped_count": skipped, "missing_count": 0, "existing_count": len(ex), "ranking": ranking_pub}
-        # 有分享但本次一集都没补成（转存全失败 / 全被 no_reuse / 无识别集号）：
-        # 统一再尝试一次教父磁力兜底（up_to_date 分支已在上方返回，不受影响；moved>0 不走这里）。
-        if moved == 0:
-            _ma = _magnet_apply(sub, job_id)
-            if _ma:
-                return _deco(_ma)
-        if moved == 0 and not pz.get("picks_by_share") and not ex:
-            _ma = _magnet_apply(sub, job_id)
-            if _ma:
-                return _deco(_ma)
-            return {"ok": False, "no_episode": True, "msg": "未识别到任何 SxxExx 集号",
-                    "moved": [], "moved_count": 0, "skipped_count": skipped, "ranking": ranking_pub}
-        mrng = ", ".join(miss[:12]) + (" …" if len(miss) > 12 else "")
-        msg = "拼图转存：移动 %d 集，跳过已存在 %d 集；库中现有 %d 集%s%s%s%s" % (
-            moved, skipped, existing_total, quark_msg, xl_msg, ali_msg,
-            ("；仍缺 %d 集（%s）" % (len(miss), mrng)) if miss else "")
-        if strm_failed:
-            msg += "；strm 未增长 %d 项" % len(strm_failed)
-        # A-13：ok 不再恒为 True——本次转存后仍有缺集（coverage_missing）或 strm 未验收
-        #（strm_failed）都属未完成，置 ok=False 交由 _run_pan 标记 partial/失败并触发重试闭环。
-        _ok_final = (not strm_failed) and (not coverage_missing)
-        return {"ok": _ok_final, "moved": moved_labels[:60], "moved_labels": moved_labels[:60],
-                "moved_count": moved, "skipped_count": skipped,
-                "missing_count": len(miss), "existing_count": existing_total,
-                "still_missing": miss, "coverage_missing": coverage_missing,
-                "strm_failed": strm_failed,
-                "msg": msg, "ranking": ranking_pub,
-                "shares_count": len(pz["picks_by_share"])}
+            if not trees:
+                _r, _qf = _try_cloud_fallbacks(sub, target_name, ranking_pub, _qr_fb)
+                if _r:
+                    return _r
+                _qr_fb = _qf
+                if _qr_fb:
+                    return _qr_fb
+                adv, _st = _source_advice(_sub_keyword(sub))
+                msg = "预览失败：候选分享均不可用"
+                if adv:
+                    msg += "；来源统计：" + adv
+                _ma = _magnet_apply(sub, job_id)
+                if _ma:
+                    return _deco(_ma)
+                return _deco(source_error_result({"msg": msg, "stats": _st, "ranking": ranking_pub}))
+            if _is_movie_sub(sub):
+                return _deco(_apply_movie(sub, trees, target_name, ranking_pub, job_id))
+            pz = episodes.plan_puzzle(trees, sub["category"], target_name)
+            try:
+                _limit = max(0, int(sub.get("max_episodes_per_run") or 0))
+            except Exception:
+                _limit = 0
+            if _limit:
+                _remain = _limit
+                _kept, _dropped = [], []
+                for _g in pz.get("picks_by_share") or []:
+                    _p, _e = list(_g.get("picks") or []), list(_g.get("episodes") or [])
+                    if _remain <= 0:
+                        _dropped += _e
+                        continue
+                    _n = min(_remain, len(_p))
+                    _kept.append(dict(_g, picks=_p[:_n], episodes=_e[:_n]))
+                    _dropped += _e[_n:]
+                    _remain -= _n
+                pz["picks_by_share"] = _kept
+                if _dropped:
+                    pz["still_missing"] = sorted(set(pz.get("still_missing") or []) | set(_dropped))
+            bysc = {t["shareCode"]: t for t in trees}
+            moved = skipped = 0
+            moved_labels = []
+            no_reuse_count = 0
+            no_reuse_labels = []
+            strm_failed = []
+            for sh in pz["picks_by_share"]:
+                if is_cancelled(sub.get("id")):
+                    break
+                t = bysc.get(sh["shareCode"])
+                if not t:
+                    continue
+                pickset = set(sh["picks"]); need = 0
+                for nd in t["tree"]:
+                    if nd.get("rel") in pickset:
+                        need += int(nd.get("size") or 0)
+                if t.get("via") == "123":
+                    r = _clouds.dest().save_group(t, sh["picks"], sub["category"], target_name)
+                else:
+                    r = _clouds.dest().move_group(t["tmp"], sub["category"], target_name, sh["picks"], True, needed_bytes=need,
+                                             share_hash=_share_hash(sh.get("cand") or sh), source="cloudsaver")
+                moved += len(r.get("moved") or [])
+                skipped += len(r.get("skipped") or [])
+                moved_labels += r.get("moved_labels") or []
+                no_reuse_count += int(r.get("no_reuse") or 0)
+                no_reuse_labels += r.get("no_reuse_labels") or []
+                strm_failed += r.get("strm_failed") or []
+            cov, miss, ex = pz["covered"], pz["still_missing"], pz["existing"]
+            quark_msg = ""
+            if miss and _quark_enabled():
+                rem = sorted(set(miss) - set(moved_labels))
+                if rem:
+                    try:
+                        qr = _clouds.get("quark").apply(sub, target_name, rem)
+                        nm = len(qr.get("moved") or [])
+                        moved += nm
+                        moved_labels += qr.get("filled") or []
+                        skipped += int(qr.get("skipped_count") or 0)
+                        no_reuse_count += int(qr.get("no_reuse") or 0)
+                        no_reuse_labels += qr.get("no_reuse_labels") or []
+                        strm_failed += qr.get("strm_failed") or []
+                        if nm:
+                            quark_msg = "；夸克源补 %d 集" % nm
+                    except Exception as e:
+                        quark_msg = "；夸克源异常：" + str(e)[:80]
+            xl_msg = ""
+            if miss and _xl_enabled():
+                rem = sorted(set(miss) - set(moved_labels))
+                if rem:
+                    try:
+                        xr = _clouds.get("xunlei").apply(sub, target_name, rem)
+                        nm = len(xr.get("moved") or [])
+                        moved += nm
+                        moved_labels += xr.get("moved_labels") or xr.get("filled") or []
+                        skipped += int(xr.get("skipped_count") or 0)
+                        no_reuse_count += int(xr.get("no_reuse") or 0)
+                        strm_failed += xr.get("strm_failed") or []
+                        if nm:
+                            xl_msg = "；迅雷源补 %d 集" % nm
+                    except Exception as e:
+                        xl_msg = "；迅雷源异常：" + str(e)[:80]
+            ali_msg = ""
+            if miss:
+                rem = sorted(set(miss) - set(moved_labels))
+                if rem and _ali_enabled():
+                    try:
+                        ar = _clouds.get("aliyun").apply(sub, target_name, rem)
+                        nm = len(ar.get("moved") or [])
+                        moved += nm
+                        moved_labels += ar.get("moved_labels") or ar.get("filled") or []
+                        skipped += int(ar.get("skipped_count") or 0)
+                        no_reuse_count += int(ar.get("no_reuse") or 0)
+                        strm_failed += ar.get("strm_failed") or []
+                        if nm:
+                            ali_msg = "；阿里云盘补 %d 集" % nm
+                    except Exception as e:
+                        ali_msg = "；阿里云盘异常：" + str(e)[:80]
+            miss = sorted(set(miss) - set(moved_labels))
+            # Final authoritative scan after all providers have moved files.
+            try:
+                _actual_final = episodes.existing_episodes(sub["category"], target_name)
+                _actual_labels = {episodes._label(k) for k in _actual_final}
+                miss = [m for m in miss if m not in _actual_labels]
+                existing_total = len(_actual_final)
+                coverage_missing = list(miss)
+            except Exception:
+                existing_total = len(ex) + moved
+                coverage_missing = list(miss)
+            if moved == 0 and no_reuse_count > 0:
+                _ma = _magnet_apply(sub, job_id)
+                if _ma:
+                    return _deco(_ma)
+                msg = "未转存：%d 项无 123 哈希" % no_reuse_count
+                return {"ok": False, "no_reuse": True, "no_reuse_count": no_reuse_count,
+                        "no_reuse_labels": sorted(set(no_reuse_labels)), "moved": [],
+                        "moved_count": 0, "skipped_count": skipped, "still_missing": miss,
+                        "existing_count": len(ex), "ranking": ranking_pub, "msg": msg}
+            if moved == 0 and skipped > 0 and not miss and not strm_failed:
+                msg = "已是最新（本次待补 %d 集均已存在）· 已有 %d 集" % (len(cov), len(ex))
+                return {"ok": True, "up_to_date": True, "msg": msg, "moved": [], "moved_count": 0,
+                        "skipped_count": skipped, "missing_count": 0, "existing_count": len(ex), "ranking": ranking_pub}
+            # 有分享但本次一集都没补成（转存全失败 / 全被 no_reuse / 无识别集号）：
+            # 统一再尝试一次教父磁力兜底（up_to_date 分支已在上方返回，不受影响；moved>0 不走这里）。
+            if moved == 0:
+                _ma = _magnet_apply(sub, job_id)
+                if _ma:
+                    return _deco(_ma)
+            if moved == 0 and not pz.get("picks_by_share") and not ex:
+                _ma = _magnet_apply(sub, job_id)
+                if _ma:
+                    return _deco(_ma)
+                return {"ok": False, "no_episode": True, "msg": "未识别到任何 SxxExx 集号",
+                        "moved": [], "moved_count": 0, "skipped_count": skipped, "ranking": ranking_pub}
+            mrng = ", ".join(miss[:12]) + (" …" if len(miss) > 12 else "")
+            msg = "拼图转存：移动 %d 集，跳过已存在 %d 集；库中现有 %d 集%s%s%s%s" % (
+                moved, skipped, existing_total, quark_msg, xl_msg, ali_msg,
+                ("；仍缺 %d 集（%s）" % (len(miss), mrng)) if miss else "")
+            if strm_failed:
+                msg += "；strm 未增长 %d 项" % len(strm_failed)
+            # A-13：ok 不再恒为 True——本次转存后仍有缺集（coverage_missing）或 strm 未验收
+            #（strm_failed）都属未完成，置 ok=False 交由 _run_pan 标记 partial/失败并触发重试闭环。
+            _ok_final = (not strm_failed) and (not coverage_missing)
+            return {"ok": _ok_final, "moved": moved_labels[:60], "moved_labels": moved_labels[:60],
+                    "moved_count": moved, "skipped_count": skipped,
+                    "missing_count": len(miss), "existing_count": existing_total,
+                    "still_missing": miss, "coverage_missing": coverage_missing,
+                    "strm_failed": strm_failed,
+                    "msg": msg, "ranking": ranking_pub,
+                    "shares_count": len(pz["picks_by_share"])}
+        finally:
+            for tmp in tmps:
+                try: cd2.delete_path(tmp)
+                except Exception: pass
+
     finally:
-        for tmp in tmps:
-            try: cd2.delete_path(tmp)
-            except Exception: pass
+        try:
+            episodes.restore_plan_context(_ctx_prev)
+        except Exception:
+            pass
 
 
 def _run_selective_transfer(share_code, receive_code, category, target_name, picks, apply, job_id=None):
@@ -3431,3 +3502,31 @@ def _run_selective_transfer_impl(share_code, receive_code, category, target_name
                              kind="pan_transfer", target=str(jid))
             except Exception:
                 pass
+
+
+def _plan_ctx_scoped(fn):
+    """让 _plan_compute/_run_pan 使用的 threading.local 订阅上下文在退出时恢复。
+
+    线程池线程/测试复用同一线程时，上一部剧的 season_map / 季号 / 已有集上下文
+    不得泄漏到下一次规划或命名；functools.wraps 保留原函数名/签名与
+    inspect.getsource（既有源码断言测试依赖）。
+    """
+    @functools.wraps(fn)
+    def _wrapped(*args, **kwargs):
+        try:
+            snap = _episodes.snapshot_plan_context()
+        except Exception:
+            snap = None
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            if snap is not None:
+                try:
+                    _episodes.restore_plan_context(snap)
+                except Exception:
+                    pass
+    return _wrapped
+
+
+_plan_compute = _plan_ctx_scoped(_plan_compute)
+_run_pan = _plan_ctx_scoped(_run_pan)

@@ -1,5 +1,5 @@
 /* boot.js — hash 路由 + 导航 + 移动端侧栏 + 页面轮询 */
-const PAGE_IDS = ['dash','subs','search','discover','media','organize','tasks','reap','set'];
+const PAGE_IDS = ['dash','subs','search','discover','media','organize','tasks','reap','diagnosis','corrections','heal','set'];
 // 常见手输/旧链接别名 → 规范页 id，避免落到 dash 让人以为"页面消失"。
 const PAGE_ALIASES = {
   downloads: 'search', down: 'search', dl: 'search',
@@ -10,6 +10,9 @@ const PAGE_ALIASES = {
   sub: 'subs', subscription: 'subs', subscriptions: 'subs',
   clean: 'reap', trash: 'reap', recycle: 'reap',
   org: 'organize', discover2: 'discover',
+  diagnose: 'diagnosis', diagnostics: 'diagnosis', structure: 'diagnosis',
+  correction: 'corrections', corrections: 'corrections', ec: 'corrections',
+  selfheal: 'heal', 'self-heal': 'heal', repair: 'heal', heal: 'heal',
 };
 let _currentPage = 'dash';
 let _navFocus = false, _routed = false;   // P3-51：仅用户导航（非首屏）移动焦点到页面标题
@@ -46,7 +49,7 @@ function showPage(t) {
 }
 
 function moreMenu() {
-  const items = [['discover', '发现'], ['media', '媒体库'], ['organize', '库整理'], ['reap', '回收站'], ['set', '设置']];
+  const items = [['discover', '发现'], ['media', '媒体库'], ['organize', '库整理'], ['diagnosis', '季结构诊断'], ['corrections', '纠偏记忆'], ['heal', '订阅自愈'], ['reap', '回收站'], ['set', '设置']];
   openDrawer('更多功能', '<div class="more-list">' + items.map(([k, n]) =>
     `<button class="btn-mini" style="display:block;width:100%;margin:8px 0;text-align:left;padding:10px 12px" onclick="closeDrawer();goPage('${k}')">${esc(n)}</button>`
   ).join('') + '</div>');
