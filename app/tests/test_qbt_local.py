@@ -239,6 +239,105 @@ def test_qbt_login_ok():
     assert "SID=abc123" in (sent.get_header("Cookie") or "")
 
 
+def test_qbt_login_204_ok():
+    """qB 5.2.0 起登录成功返回 204 空 body；会话 Cookie 名为 QBT_SID_<port>。"""
+    sid = "QBT" + "_SID_" + "8080" + "=" + "abc"
+    opener = _Opener({"/api/v2/auth/login": _Resp(
+        "", status=204, headers={"Set-Cookie": sid + "; path=/"})})
+    c = qbt_local._QbtClient("http://qb:8080")
+    c.opener = opener
+    assert c.login() is True
+    assert c._cookie == sid
+
+
+def test_qbt_login_204_without_cookie_ok():
+    """AuthSubnetWhitelist 绕过时 204 无 Set-Cookie，也应登录成功。"""
+    opener = _Opener({"/api/v2/auth/login": _Resp("", status=204)})
+    c = qbt_local._QbtClient("http://qb:8080")
+    c.opener = opener
+    assert c.login() is True
+    assert c._cookie == ""
+
+
+def test_qbt_login_fails_on_403():
+    opener = _Opener({"/api/v2/auth/login": _Resp("Fails.", status=403)})
+    c = qbt_local._QbtClient("http://qb:8080")
+    c.opener = opener
+    try:
+        c.login()
+    except qbt_local._QbtError:
+        pass
+    else:
+        raise AssertionError("403 must fail login")
+
+
+def test_qbt_login_fails_on_empty_401_and_403():
+    """空 body 的 401/403 不得因「空 body」而放行。"""
+    for code in (401, 403):
+        opener = _Opener({"/api/v2/auth/login": _Resp("", status=code)})
+        c = qbt_local._QbtClient("http://qb:8080")
+        c.opener = opener
+        try:
+            c.login()
+        except qbt_local._QbtError:
+            pass
+        else:
+            raise AssertionError("%d must fail login" % code)
+
+
+def test_qbt_login_fails_on_redirect():
+    """307/308 空 body 不是登录成功（反代 http→https 常见）。"""
+    for code in (307, 308):
+        opener = _Opener({"/api/v2/auth/login": _http_error(
+            "http://qb:8080/api/v2/auth/login", code)})
+        c = qbt_local._QbtClient("http://qb:8080")
+        c.opener = opener
+        try:
+            c.login()
+        except qbt_local._QbtError:
+            pass
+        else:
+            raise AssertionError("%d must fail login" % code)
+
+
+def test_qbt_login_fails_on_200_empty_body():
+    """旧版 200 成功必须有 "Ok."；空 body 不得放行。"""
+    opener = _Opener({"/api/v2/auth/login": _Resp("", status=200)})
+    c = qbt_local._QbtClient("http://qb:8080")
+    c.opener = opener
+    try:
+        c.login()
+    except qbt_local._QbtError:
+        pass
+    else:
+        raise AssertionError("200 empty body must fail login")
+
+
+def test_qbt_login_fails_when_status_unknown():
+    """状态码不可得时 fail-closed，不得按 200 放行。"""
+    class _NoStatus(object):
+        headers = _Headers({})
+
+        def read(self):
+            return b""
+
+        def close(self):
+            pass
+
+        def getcode(self):
+            return None
+
+    opener = _Opener({"/api/v2/auth/login": _NoStatus()})
+    c = qbt_local._QbtClient("http://qb:8080")
+    c.opener = opener
+    try:
+        c.login()
+    except qbt_local._QbtError:
+        pass
+    else:
+        raise AssertionError("unknown status must fail login")
+
+
 # ---------------------------------------------------------------- E2
 def test_qbt_add_form_fields():
     opener = _Opener({"/api/v2/auth/login": _Resp("Ok."),
