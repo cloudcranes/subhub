@@ -189,7 +189,7 @@ class _QbtClient(object):
         return True
 
     def add(self, url, savepath, category="subhub"):
-        """添加 magnet，返回 qB 响应文本（成功为 "Ok."）。"""
+        """添加 magnet，返回 qB 响应文本（旧版成功为 "Ok."，5.3.1 为 JSON）。"""
         return self._post("/api/v2/torrents/add", {
             "urls": url, "savepath": savepath, "category": category,
             "autoTMM": "false", "paused": "false"})
@@ -579,6 +579,52 @@ def _plan_moves(files, host_dir, dest_dir, plan, name_map, pack):
     return items, failed
 
 
+def _qbt_add_status(text, info_hash):
+    """判定 /torrents/add 响应：'ok' / 'fail' / 'unknown'。
+
+    旧版 qB 成功为纯文本 "Ok."；qB 5.3.1（Web API 2.16）返回 JSON，例如
+    {"added_torrent_ids":[...],"failure_count":0,"pending_count":0,"success_count":1}。
+    空响应归为 unknown，由调用方查 info() 复核，不能直接当成功或失败。
+    """
+    s = str(text or "").strip()
+    if not s:
+        return "unknown"
+    if s.lower() == "ok.":
+        return "ok"
+    try:
+        j = json.loads(s)
+    except ValueError:
+        return "fail"
+    if not isinstance(j, dict):
+        return "fail"
+    h = str(info_hash or "").lower()
+    ids = j.get("added_torrent_ids")
+    if isinstance(ids, list) and any(str(x or "").lower() == h for x in ids):
+        return "ok"
+    try:
+        if int(j.get("success_count") or 0) > 0:
+            return "ok"
+        if int(j.get("pending_count") or 0) > 0 and int(j.get("failure_count") or 0) == 0:
+            return "ok"
+    except (TypeError, ValueError):
+        pass
+    return "fail"
+
+
+def _info_retry(client, info_hash, tries=3, delay=0.2):
+    """添加后立即查 info 可能遇到 qB 列表尚未刷新：短重试几次。"""
+    for i in range(tries):
+        try:
+            item = client.info(info_hash)
+        except _NET_ERRORS:
+            item = None
+        if item:
+            return item
+        if i + 1 < tries:
+            time.sleep(delay)
+    return None
+
+
 def run_job(job_id, url, name, category, plan=None, name_map=None, pack=False, cancel=None):
     """本机 qBittorrent 下载到转移目录的后台任务入口。
 
@@ -633,27 +679,55 @@ def run_job(job_id, url, name, category, plan=None, name_map=None, pack=False, c
         existing = client.info(info_hash)
     except _NET_ERRORS as e:
         return _unreachable(jid, detail, base, e)
-    if existing and _norm(existing.get("save_path")) in (_norm(qb_save), _norm(host_dir)):
-        msg = "该磁力已在 qBittorrent 队列，跳过重复提交"
-        d = dict(detail, phase="qbt_duplicate")
+    if existing:
+        same = _norm(existing.get("save_path")) in (_norm(qb_save), _norm(host_dir))
+        if same:
+            msg = "该磁力已在 qBittorrent 队列，跳过重复提交"
+            d = dict(detail, phase="qbt_duplicate")
+        else:
+            msg = "该磁力已在 qBittorrent 队列的其他任务中，跳过重复提交"
+            d = dict(detail, phase="qbt_duplicate",
+                     existing_save_path=existing.get("save_path"))
         _update(jid, "skipped", msg, d)
         return {"ok": False, "skipped": True, "error": msg, "detail": d}
 
     if cancel and cancel():
         return _cancelled(jid, detail, None, info_hash, host_dir)
 
+    added = ""
+    add_status = "unknown"
     try:
         added = client.add(url, qb_save, qb_category)
+        add_status = _qbt_add_status(added, info_hash)
+    except _QbtHttpError as e:
+        if e.status != 409:
+            return _unreachable(jid, detail, base, e)
+        # 同一 hash 已在 qB 队列（另一任务抢先添加）时 qB 返回 409：按重复处理，不记环境故障。
+        add_status = "ok" if _qbt_add_status(e.text, info_hash) == "ok" else "duplicate"
     except _NET_ERRORS as e:
         return _unreachable(jid, detail, base, e)
-    if str(added or "").strip().lower() not in ("ok.", ""):
-        try:
-            after = client.info(info_hash)
-        except _NET_ERRORS:
-            after = None
+
+    if add_status == "fail":
+        after = _info_retry(client, info_hash)
         if not (after and _norm(after.get("save_path")) in (_norm(qb_save), _norm(host_dir))):
             return _fail(jid, detail, "qBittorrent 拒绝添加磁力：%s" % str(added or "")[:200],
                          "qbt_add_rejected")
+    elif add_status == "duplicate":
+        after = _info_retry(client, info_hash)
+        if after and _norm(after.get("save_path")) in (_norm(qb_save), _norm(host_dir)):
+            pass
+        elif after:
+            msg = "该磁力已在 qBittorrent 队列的其他任务中，跳过重复提交"
+            d = dict(detail, phase="qbt_duplicate",
+                     existing_save_path=after.get("save_path"))
+            _update(jid, "skipped", msg, d)
+            return {"ok": False, "skipped": True, "error": msg, "detail": d}
+        else:
+            return _fail(jid, detail, "qBittorrent 添加磁力冲突（HTTP 409）", "qbt_add_conflict")
+    elif add_status == "unknown":
+        after = _info_retry(client, info_hash)
+        if not (after and _norm(after.get("save_path")) in (_norm(qb_save), _norm(host_dir))):
+            return _fail(jid, detail, "qBittorrent 拒绝添加磁力：空响应", "qbt_add_rejected")
 
     try:
         db.set_job_remote(jid, remote_id="qbt:" + info_hash)
