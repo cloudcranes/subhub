@@ -253,6 +253,12 @@ def handle(h, path, method, q, body):
                 _resp["error"] = _err or "重命名失败"
             # 先响应，再 best-effort 审计/通知：DB 锁或磁盘错误不得改写重命名结果。
             h._json(200, _resp)
+            if ok:
+                try:
+                    from services import episode_learning
+                    episode_learning.observe_cloud_rename(p, nn)
+                except Exception as e:
+                    log.err("cloud.rename.learn", e, "%s → %s" % (p, nn))
             try:
                 db.add_job("cloud_rename", p, "done" if ok else "fail", "%s → %s" % (p, nn),
                            detail={"strm": _strm_state}

@@ -20,7 +20,7 @@ import os
 import re
 
 from core import config, db, log
-from services import episodes, magnet_download, magnet_search, normalize, qbt_local
+from services import episode_numbering, episodes, magnet_download, magnet_search, normalize, qbt_local
 
 _YEAR_TAIL_RE = re.compile(r"\s*[（(]\s*(\d{4})\s*[)）]\s*$")
 _PIX_RANK = {"480p": 1, "720p": 2, "1080p": 3, "2160p": 4}
@@ -172,10 +172,11 @@ def _episode_offset(sub):
 
 
 def _normalize_episode(sub, season, ep, season_counts, ex_pairs=None):
-    """把可能为全剧绝对集号的 ep 换算为季内集号。
+    """把可能为全剧绝对集号的 ep 换算为季内集号（v2.42.0 委托统一编号模块）。
 
     返回 (episode, remap_from, skipped)：
     - 手动 episode_offset 非 0 时优先：new = ep + offset；
+    - 记住的人工纠偏与订阅 season_map 优先于自动算术；
     - 否则当季节号 >0、TMDB 该季有集数、ep 超过该季集数，且
       ep - 前几季总集数 ∈ [1, 该季集数] 时换算为季内集号；
     - 库内同季已有超过 TMDB 季集数的集号 → 该库按绝对集号管理，保持原样；
@@ -188,91 +189,22 @@ def _normalize_episode(sub, season, ep, season_counts, ex_pairs=None):
     if raw <= 0:
         return raw, 0, True
     try:
-        season = int(season or 0)
+        s = int(season or 0)
     except Exception:
-        season = 0
-    offset = _episode_offset(sub)
-    if offset:
-        new_ep = raw + offset
-        if new_ep <= 0:
-            log.warn("sub_magnet.episode_offset",
-                     "S%02dE%d offset=%d invalid" % (season, raw, offset))
-            return raw, 0, True
-        return new_ep, (raw if new_ep != raw else 0), False
-    counts = season_counts or {}
-    cur = 0
-    prior = 0
-    if season > 0:
-        try:
-            cur = int(counts.get(season) or 0)
-        except Exception:
-            cur = 0
-    if cur <= 0 and season > 1 and counts:
-        # TMDB 把多季合并成单季（如芙莉莲 TMDB 仅 S1=38，库内按 S1=28/S2=10 分季）：
-        # 用库内前季最大集号作偏移，并用合并总集数校验推断出的当季集数，
-        # 只允许当季已有集数不超过推断值且缺口 ≤2 集时启用，避免前季残缺时错位。
-        prior_lib = 0
-        prior_ok = True
-        for sn in range(1, season):
-            vals = []
-            for pair in (ex_pairs or ()):
-                try:
-                    ps, pe = int(pair[0]), int(pair[1])
-                except Exception:
-                    continue
-                if ps == sn and pe > 0:
-                    vals.append(pe)
-            if not vals:
-                prior_ok = False
-                break
-            prior_lib += max(vals)
-        cur_vals = []
-        for pair in (ex_pairs or ()):
-            try:
-                ps, pe = int(pair[0]), int(pair[1])
-            except Exception:
-                continue
-            if ps == season and pe > 0:
-                cur_vals.append(pe)
-        cur_lib = max(cur_vals) if cur_vals else 0
-        total_tmdb = 0
-        for cnt in counts.values():
-            try:
-                total_tmdb += int(cnt or 0)
-            except Exception:
-                continue
-        inferred = total_tmdb - prior_lib
-        if (prior_ok and prior_lib > 0 and cur_lib > 0
-                and inferred > 0 and inferred >= cur_lib
-                and inferred - cur_lib <= 2):
-            cur = inferred
-            prior = prior_lib
-    if cur <= 0 or raw <= cur:
+        s = 0
+    try:
+        rr = episode_numbering.Resolver(
+            sub, counts=season_counts, ex_pairs=ex_pairs).resolve(s, raw)
+    except Exception:
         return raw, 0, False
-    # 库内同季已有超过该季 TMDB 集数的编号：说明库内按全剧绝对集号管理，不能换算。
-    for pair in (ex_pairs or ()):
-        try:
-            ps, pe = int(pair[0]), int(pair[1])
-        except Exception:
-            continue
-        if ps == season and pe > cur:
-            return raw, 0, False
-    if prior <= 0:
-        for sn, cnt in counts.items():
-            try:
-                sn_i, cnt_i = int(sn), int(cnt or 0)
-            except Exception:
-                continue
-            if 0 < sn_i < season and cnt_i > 0:
-                prior += cnt_i
-    if prior > 0:
-        rel = raw - prior
-        if 1 <= rel <= cur:
-            return rel, raw, False
-    log.warn("sub_magnet.episode_gate",
-             "S%02dE%d out of range (tmdb=%d prior=%d) %s" % (
-                 season, raw, cur, prior, (sub or {}).get("name") or ""))
-    return raw, 0, True
+    if rr.get("skipped"):
+        return raw, 0, True
+    new_ep = int(rr.get("episode") or 0)
+    rf = rr.get("remapped_from")
+    remap_from = int(rf[1]) if rf else 0
+    if remap_from == new_ep:
+        remap_from = 0
+    return new_ep, remap_from, False
 
 
 def _keywords(sub):
@@ -474,13 +406,19 @@ def plan_for_sub(sub, apply=False):
         return None
 
     try:
-        existing = episodes.existing_episodes(sub.get("category"), sub.get("name"))
+        try:
+            existing, existing_all = episodes._existing_both(
+                sub.get("category"), sub.get("name"))
+        except AttributeError:
+            existing = episodes.existing_episodes(sub.get("category"), sub.get("name"))
+            existing_all = existing
     except Exception as e:
         # 扫描失败不能当作“库内为空”，否则磁力计划会把整季重新下载。
         log.warn("sub_magnet.existing", e, str(sub.get("name") or ""))
         return None
-    ex_pairs = _ex_pairs(existing, season_no)
+    ex_pairs = _ex_pairs(existing_all, season_no)
     season_counts = _tmdb_seasons(sub)
+    resolver = episode_numbering.Resolver(sub, counts=season_counts, ex_pairs=ex_pairs)
     remapped = []
     _remap_seen = set()
     log.warn("sub_magnet.plan", "items=%d existing=%d season=%d %s" % (
@@ -507,28 +445,25 @@ def plan_for_sub(sub, apply=False):
         if files:
             for f in files:
                 for (s, e, known) in f["eps"]:
-                    s = int(s)
-                    if not known:
-                        # F-1 兜底条目（内层文件名无季号，_pack_files 记 season=0 且 known=False）：
-                        # 原实现会被下面的 season_no>0 过滤直接丢弃（兜底等于死代码），
-                        # 且落成 S00 与 _ex_pairs 的键（default_season or 1）对不上导致去重失效。
-                        # 归一到订阅季号（订阅无季号时按第 1 季，与 _ex_pairs 口径一致）。
-                        s = int(season_no or 1)
-                    elif season_no > 0 and s != season_no:
-                        # R5-G-01：显式 S00（特别篇）保留 0，不归一到订阅季号；
-                        # 只有「无季号」的兜底项才按订阅季处理（见上一分支）。
+                    rr = resolver.resolve(int(s) if known else None, int(e),
+                                          season_known=bool(known))
+                    if rr.get("skipped"):
                         continue
-                    e, remap_from, skip = _normalize_episode(
-                        sub, s, e, season_counts, ex_pairs)
-                    if skip:
+                    s = int(rr.get("season") or 0)
+                    e = int(rr.get("episode") or 0)
+                    if season_no > 0 and s != season_no:
+                        # 显式 S00（特别篇）保留 0，不归一到订阅季号；限定季订阅只收当季。
                         continue
-                    key = (s, int(e))
+                    rf = rr.get("remapped_from")
+                    remap_from = int(rf[1]) if rf else 0
+                    remap_season = int(rf[0]) if rf else s
+                    key = (s, e)
                     if key in ex_pairs:
                         continue
-                    if remap_from and (s, remap_from) not in _remap_seen:
-                        _remap_seen.add((s, remap_from))
+                    if remap_from and (remap_season, remap_from) not in _remap_seen:
+                        _remap_seen.add((remap_season, remap_from))
                         remapped.append({
-                            "from": episodes._label((s, remap_from)),
+                            "from": episodes._label((remap_season, remap_from)),
                             "to": episodes._label((s, e)),
                         })
                     cur = best.get(key)
@@ -550,21 +485,25 @@ def plan_for_sub(sub, apply=False):
             ep = None
         if not ep:
             continue
-        s = _item_season(title, season_no)
+        s_marker = normalize._season_or_none(title)
+        rr = resolver.resolve(s_marker, ep, season_known=s_marker is not None)
+        if rr.get("skipped"):
+            continue
+        s = int(rr.get("season") or 0)
+        ep = int(rr.get("episode") or 0)
         if season_no > 0 and s != season_no:
             continue
-        ep, remap_from, skip = _normalize_episode(
-            sub, s, ep, season_counts, ex_pairs)
-        if skip:
-            continue
-        key = (int(s), int(ep))
+        rf = rr.get("remapped_from")
+        remap_from = int(rf[1]) if rf else 0
+        remap_season = int(rf[0]) if rf else s
+        key = (s, ep)
         if key in ex_pairs:
             continue
-        if remap_from and (int(s), int(remap_from)) not in _remap_seen:
-            _remap_seen.add((int(s), int(remap_from)))
+        if remap_from and (remap_season, remap_from) not in _remap_seen:
+            _remap_seen.add((remap_season, remap_from))
             remapped.append({
-                "from": episodes._label((int(s), int(remap_from))),
-                "to": episodes._label((int(s), int(ep))),
+                "from": episodes._label((remap_season, remap_from)),
+                "to": episodes._label((s, ep)),
             })
         cur = best.get(key)
         if cur is None or _rank_single(it) > _rank_single(cur["it"]):

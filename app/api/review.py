@@ -78,6 +78,8 @@ def handle(h, path, method, q, body):
         if any(ch in new_name for ch in ("/", "\\", "\x00")):
             h._json(400, {"ok": False, "error": "name 不能包含路径分隔符"})
             return True
+        season_arg = _opt_int(body.get("season"))
+        episode_arg = _opt_int(body.get("episode"))
         renamed, via, strm_state = False, "", "skipped"
         item = db.get_review_item(jid)
         if item and new_name and new_name != item.get("name"):
@@ -90,8 +92,8 @@ def handle(h, path, method, q, body):
             strm_state = _trigger_strm(item, new_name)
         res = db.resolve_review(
             jid,
-            season=_opt_int(body.get("season")),
-            episode=_opt_int(body.get("episode")),
+            season=season_arg,
+            episode=episode_arg,
             name=body.get("name"),
             path=body.get("path"),
         )
@@ -105,6 +107,14 @@ def handle(h, path, method, q, body):
             return True
         res.update({"renamed": renamed, "via": via, "strm": strm_state})
         h._json(200, res)
+        try:
+            if item:
+                from services import episode_learning
+                episode_learning.observe_review(
+                    item, new_season=season_arg, new_episode=episode_arg,
+                    new_name=new_name, source="review")
+        except Exception as e:
+            log.err("review.learn", e, "job=%s" % jid)
         return True
 
     return False

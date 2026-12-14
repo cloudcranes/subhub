@@ -197,6 +197,13 @@ def _scheduler():
                 except Exception as e:
                     _log("cleanup_orphan_runs error: %r" % (e,))
 
+            # v2.45.0：定期订阅自愈检查（只生成计划，不自动改库；由用户在页面确认执行）
+            try:
+                from services import sub_heal as _heal
+                _heal.maybe_run_scheduled()
+            except Exception as e:
+                _log("sub_heal tick error: %r" % (e,))
+
             if AUTO_STATE["auto"]:
                 now = time.time()
                 # 最早未运行优先；没有 last_run 的排在最前，避免新订阅饿死老订阅。

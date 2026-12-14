@@ -10,12 +10,12 @@
   var p = location.pathname.indexOf('/app/')===0 ? location.pathname.replace(/\/$/,'') : '';
   window.__P = p;
   try { var _tm = localStorage.getItem('subhub.theme'); var _lt = _tm === 'light' || (_tm === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches); if (_lt) { document.documentElement.classList.add('light'); } } catch (e) {}
-  var V='2.41.4'; window.V=V;
+  var V='2.45.0'; window.V=V;
   /* 令牌层必须先于 app.css：app.css 不再声明任何自定义属性，所有 token 与材质开关都来自 tokens.css */
   var tk=document.createElement('link'); tk.rel='stylesheet'; tk.href=p+'/static/css/tokens.css?v='+V; document.head.appendChild(tk);
   var l=document.createElement('link'); l.rel='stylesheet'; l.href=p+'/static/css/app.css?v='+V; document.head.appendChild(l);
   function boot(){
-    ['js/cache.js','js/api.js','js/ui.js','js/pages/dash.js','js/pages/subs.js','js/pages/search.js','js/pages/media.js','js/pages/organize.js','js/pages/tasks.js','js/pages/reap.js','js/pages/settings.js','js/boot.js'].forEach(function(s){
+    ['js/cache.js','js/api.js','js/ui.js','js/pages/dash.js','js/pages/subs.js','js/pages/search.js','js/pages/media.js','js/pages/organize.js','js/pages/tasks.js','js/pages/reap.js','js/pages/diagnosis.js','js/pages/corrections.js','js/pages/heal.js','js/pages/settings.js','js/boot.js'].forEach(function(s){
       var e=document.createElement('script'); e.src=p+'/static/'+s+'?v='+V; e.async=false; document.body.appendChild(e);
     });
   }
@@ -43,6 +43,9 @@
       <div class="ng">运行</div>
       <button data-t="tasks"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span class="lbl">任务</span></button>
       <div class="ng">系统</div>
+      <button data-t="diagnosis"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/><path d="m3 18 9 5 9-5"/></svg><span class="lbl">季结构诊断</span></button>
+      <button data-t="corrections"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"/><path d="M7 9h10M7 13h6"/><path d="m15 16 2 2 3-4"/></svg><span class="lbl">纠偏记忆</span></button>
+      <button data-t="heal"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-4.35-7-10a4 4 0 0 1 7-2.65A4 4 0 0 1 19 11c0 5.65-7 10-7 10Z"/><path d="M12 8v6M9 11h6"/></svg><span class="lbl">订阅自愈</span></button>
       <button data-t="reap"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg><span class="lbl">本地清理</span></button>
       <button data-t="set"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/></svg><span class="lbl">设置</span></button>
     </nav>
@@ -281,6 +284,46 @@
           <div id="reapstats" class="reapstats"></div>
           <pre id="reapout" class="mono output-box">点「扫描」查看当前本地热缓存概况。</pre>
         </div>
+      </section>
+
+      <section id="diagnosis">
+        <div class="section-head"><div><p class="small">比对 TMDB 与 123 库内季集结构；诊断只读，应用 season_map 前会再次确认</p></div><div class="sub-head-side"><span class="small" id="dxprogress"></span><button class="ghost" id="dxAll" onclick="dxRunAll()">诊断全部</button></div></div>
+        <div class="toolbar dx-toolbar">
+          <select id="dxsub" class="ghost" aria-label="选择订阅"></select>
+          <button class="act" id="dxOne" onclick="dxRunSelected()">开始诊断</button>
+          <button class="ghost" onclick="dxLoadSubs()">刷新订阅</button>
+        </div>
+        <div class="notice">诊断会读取 TMDB 与 123 云盘目录；订阅较多时逐条进行，避免触发限流。「诊断全部」最多扫描 20 条。</div>
+        <div id="dxbody"><div class="empty">选择订阅后点「开始诊断」。</div></div>
+      </section>
+
+      <section id="corrections">
+        <div class="section-head"><div><p class="small">已学习的人工集号纠偏；停用后不再参与自动换算，删除不可恢复</p></div><div class="sub-head-side"><span class="small" id="eccount"></span><button class="ghost" onclick="loadCorrections()">刷新</button></div></div>
+        <div class="toolbar ec-toolbar">
+          <div class="chips" id="ecenabled">
+            <button type="button" class="chip on" data-e="all" aria-pressed="true" onclick="ecSetEnabled('all',this)">全部</button>
+            <button type="button" class="chip" data-e="1" aria-pressed="false" onclick="ecSetEnabled('1',this)">启用中</button>
+            <button type="button" class="chip" data-e="0" aria-pressed="false" onclick="ecSetEnabled('0',this)">已停用</button>
+          </div>
+          <input id="ecq" class="grow-sm" placeholder="搜索剧名 / show_key" aria-label="搜索纠偏记录" oninput="ecSearch(this.value)">
+          <select id="ecsource" class="ghost sel-sm" aria-label="按来源筛选" onchange="ecSourceChanged(this.value)"><option value="">全部来源</option></select>
+        </div>
+        <div id="ecstats" class="reapstats ecstats"></div>
+        <div class="card"><div class="card-head"><h2>纠偏记录</h2><span class="small">命中次数越多，越优先被复用</span></div>
+          <div id="ecbody" class="small">加载中…</div></div>
+        <div class="card"><div class="card-head"><h2>季图建议</h2><span class="small">由纠偏反推，可核对后应用到订阅</span></div>
+          <div id="ecsuggest" class="small">加载中…</div></div>
+      </section>
+
+      <section id="heal">
+        <div class="section-head"><div><p class="small">定期检查库内错集、重复集、越界集号与缺集；结合纠偏记忆与季结构诊断生成修复计划，确认后批量改名或补集</p></div>
+          <div class="sub-head-side"><span class="small" id="shprogress"></span>
+            <button class="ghost" onclick="loadHeal()">刷新</button>
+            <button class="act" id="shRun" onclick="healRun()">立即检查</button></div></div>
+        <div class="card sh-settings-card"><div id="shsettings" class="sh-settings">加载中…</div></div>
+        <div class="notice">检查只读，不会修改 123 文件；执行改名/去重会先写 manifest（可在库整理页回滚），补集会提交该订阅运行。</div>
+        <div id="shsummary"></div>
+        <div id="shbody"><div class="empty">加载自愈报告…</div></div>
       </section>
 
       <section id="set"><div id="setbody"></div></section>

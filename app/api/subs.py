@@ -17,6 +17,7 @@ from core.errtext import safe_err
 from core.cache import LRUDict
 from integrations import pan, pan123
 from services import transfer, normalize, tmdb, substat, schedule, rulesets
+from services import episode_numbering, episode_learning, season_diagnosis
 
 # ── 有界运行池（R-10 / 线程建池 + M-06 全局配额）──────────────────────────────
 # 手动「执行」、批量执行、手动分享转存都不再裸起 threading.Thread（无上限）。
@@ -646,6 +647,14 @@ def _flag(v):
     return str(v or "").strip().lower() in ("1", "true", "yes", "on", "y", "t")
 
 
+def _season_map_field(v):
+    """校验并规范化季集数覆盖；返回 (normalized, error)。"""
+    try:
+        return episode_numbering.normalize_season_map(v), ""
+    except ValueError as e:
+        return "", "season_map 无效：%s" % e
+
+
 def _h_sub_create(h, path, method, q, body, mg):
     name = (body.get("name") or "").strip()
     keyword = (body.get("keyword") or "").strip()
@@ -704,6 +713,10 @@ def _h_sub_create(h, path, method, q, body, mg):
     if _e:
         h._json(400, {"ok": False, "error": _e})
         return True
+    season_map, _e = _season_map_field(body.get("season_map"))
+    if _e:
+        h._json(400, {"ok": False, "error": _e})
+        return True
     # P0-2：创建期去重。同名同季/同 tmdb_id 同季的订阅会让调度把同一批集反复投递。
     # 注意按季拆分的多条订阅（银魂 season 3..11）不算重复：season 必须参与比较，
     # 否则新建第 4 季会被第 3 季那条 409 挡掉。
@@ -733,7 +746,7 @@ def _h_sub_create(h, path, method, q, body, mg):
                          (body.get("rename_regex") or None), (body.get("rename_repl") or None),
                          (body.get("ep_template") or None), (cron or None),
                          quality, max_ep, season, archived, tmdb_id, filter_expr,
-                         episode_offset)
+                         episode_offset, season_map)
     h._json(200, {"id": sid})
     return True
 
@@ -749,7 +762,7 @@ def _h_sub_update(h, path, method, q, body, mg):
               ("name", "keyword", "category", "media_type", "enabled", "archived",
                "interval_hours", "rename_regex", "rename_repl", "ep_template", "cron", "quality",
                "max_episodes_per_run", "season", "tmdb_id", "filter_expr",
-               "episode_offset") if k in body}
+               "episode_offset", "season_map") if k in body}
     # A-15：数值字段安全校验（不再直接 int()）
     _numfields = {"interval_hours": (3, 1, 8760),
                   "max_episodes_per_run": (0, 0, 100000),
@@ -783,6 +796,12 @@ def _h_sub_update(h, path, method, q, body, mg):
         fields["quality"] = fields["quality"] if fields["quality"] in ("2160p", "1080p", "auto") else "2160p"
     if "cron" in fields and not fields["cron"]:
         fields["cron"] = None
+    if "season_map" in fields:
+        _sm, _sme = _season_map_field(fields.get("season_map"))
+        if _sme:
+            h._json(400, {"ok": False, "error": _sme})
+            return True
+        fields["season_map"] = _sm
     if "filter_expr" in fields:
         _fe = (fields.get("filter_expr") or "").strip()
         if _fe:
@@ -881,7 +900,7 @@ def _h_export(h, path, method, q, body, mg):
     keys = ("name", "keyword", "category", "media_type", "enabled", "archived",
             "interval_hours", "rename_regex", "rename_repl", "ep_template", "cron",
             "quality", "max_episodes_per_run", "season", "tmdb_id", "filter_expr",
-            "episode_offset")
+            "episode_offset", "season_map")
     items = [{k: s.get(k) for k in keys} for s in db.list_pan_subs()]
     h._json(200, {"ok": True, "count": len(items), "items": items})
     return True
@@ -907,8 +926,8 @@ def _h_import(h, path, method, q, body, mg):
     # 顶层 ok 反映"零失败"——任一校验/写入出错即 ok=false，自动化不会误判成功。
     _SQL = ("INSERT INTO pan_sub(name,keyword,category,media_type,interval_hours,created,"
             "rename_regex,rename_repl,ep_template,cron,quality,max_episodes_per_run,"
-            "season,archived,tmdb_id,filter_expr,enabled,episode_offset) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+            "season,archived,tmdb_id,filter_expr,enabled,episode_offset,season_map) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
     try:
         with db.connx() as _c:
             for idx, it in enumerate(items):
@@ -952,6 +971,10 @@ def _h_import(h, path, method, q, body, mg):
                         it, "episode_offset", 0, -100000, 100000)
                     if _eo:
                         errors.append({"name": nm, "msg": _eo})
+                        continue
+                    season_map_v, _sme = _season_map_field(it.get("season_map"))
+                    if _sme:
+                        errors.append({"name": nm, "msg": _sme})
                         continue
                     _rerr = _validate_rename_regex(it.get("rename_regex"))
                     if _rerr:
@@ -1002,7 +1025,7 @@ def _h_import(h, path, method, q, body, mg):
                         (it.get("ep_template") or None), (cron or None),
                         quality, max_ep_v,
                         season, archived_v, tmdb_id,
-                        _fe, _enabled, episode_offset_v))
+                        _fe, _enabled, episode_offset_v, season_map_v))
                     existing.add(key)
                     created += 1
                 except Exception as e:
@@ -1104,7 +1127,8 @@ def _h_sub_rename_preview(h, path, method, q, body, mg):
             year=None, apply=False,
             template=_tpl,
             rename_regex=_rx,
-            rename_repl=_repl)
+            rename_repl=_repl,
+            sub=sub_)
         h._json(200, {"ok": bool(r.get("ok")), "msg": r.get("msg") or "",
                       "plans": r.get("plans") or []})
     except Exception as e:
@@ -1317,7 +1341,213 @@ def _h_sub_dedupe(h, path, method, q, body, mg):
     return True
 
 
+def _h_episode_corrections(h, path, method, q, body, mg):
+    """列出已学习的人工集号纠偏（可按剧名/来源/启停筛选）。"""
+    try:
+        limit = max(1, min(1000, int((q.get("limit") or ["200"])[0] or 200)))
+    except Exception:
+        limit = 200
+    raw_enabled = str((q.get("enabled") or ["all"])[0] or "all").strip().lower()
+    enabled = None
+    if raw_enabled in ("1", "true", "yes", "on"):
+        enabled = True
+    elif raw_enabled in ("0", "false", "no", "off"):
+        enabled = False
+    items = db.list_episode_corrections(
+        limit=limit,
+        query=str((q.get("q") or [""])[0] or ""),
+        source=str((q.get("source") or [""])[0] or ""),
+        enabled=enabled,
+        show_key=str((q.get("show_key") or [""])[0] or ""))
+    h._json(200, {"ok": True, "items": items, "count": len(items),
+                  "facets": db.episode_correction_facets()})
+    return True
+
+
+def _h_episode_correction_update(h, path, method, q, body, mg):
+    """启用/停用一条纠偏；停用后 Resolver 不再读取它。"""
+    try:
+        cid = int(mg.group(1))
+    except Exception:
+        h._json(400, {"ok": False, "error": "纠偏 id 无效"})
+        return True
+    if "enabled" not in body:
+        h._json(400, {"ok": False, "error": "enabled 必填"})
+        return True
+    enabled = str(body.get("enabled")).strip().lower() in ("1", "true", "yes", "on")
+    ok = db.set_episode_correction_enabled(cid, enabled)
+    h._json(200, {"ok": bool(ok), "enabled": 1 if enabled else 0})
+    return True
+
+
+def _h_episode_correction_delete(h, path, method, q, body, mg):
+    ok = db.del_episode_correction(int(mg.group(1)))
+    h._json(200, {"ok": bool(ok)})
+    return True
+
+
+def _ec_base_counts(sub):
+    """订阅当前季集数基线：现有 season_map 优先，其次 TMDB。"""
+    base = episode_numbering.effective_season_map(sub)
+    if base:
+        return base, "现有季图"
+    base = episode_numbering.tmdb_counts(sub)
+    if base:
+        return base, "TMDB"
+    return {}, ""
+
+
+def _h_episode_correction_suggestions(h, path, method, q, body, mg):
+    """按纠偏记录反推 season_map，并匹配同剧订阅给出可应用的候选。"""
+    try:
+        limit = max(1, min(1000, int((q.get("limit") or ["200"])[0] or 200)))
+    except Exception:
+        limit = 200
+    show_key = str((q.get("show_key") or [""])[0] or "").strip()
+    rules = db.list_episode_corrections(limit=1000, enabled=True, show_key=show_key)
+    groups = {}
+    for r in rules:
+        groups.setdefault(str(r.get("show_key") or ""), []).append(r)
+    subs = [s for s in db.list_pan_subs() if not int(s.get("archived") or 0)]
+    out, seen = [], set()
+    for key, group in groups.items():
+        if not key:
+            continue
+        show_name = next((str(r.get("show_name") or "") for r in group
+                          if str(r.get("show_name") or "").strip()), key)
+        for sub in subs:
+            try:
+                if key not in episode_numbering.show_keys(sub):
+                    continue
+            except Exception:
+                continue
+            target = int(sub.get("season") or 0)
+            if target < 2 or str(sub.get("media_type") or "tv") == "movie":
+                continue
+            base, base_src = _ec_base_counts(sub)
+            got = episode_learning.infer_season_map(
+                group, target, base_counts=base, base_source=base_src)
+            if not got:
+                continue
+            sig = (int(sub.get("id") or 0), got["season_map"])
+            if sig in seen:
+                continue
+            seen.add(sig)
+            try:
+                existing = episode_numbering.normalize_season_map(
+                    sub.get("season_map") or "")
+            except Exception:
+                existing = ""
+            out.append({
+                "show_key": key,
+                "show_name": show_name or str(sub.get("name") or ""),
+                "subscription_id": int(sub.get("id") or 0),
+                "subscription_name": str(sub.get("name") or ""),
+                "category": str(sub.get("category") or ""),
+                "season": target,
+                "current_season_map": str(sub.get("season_map") or ""),
+                "season_map": got["season_map"],
+                "season_map_text": got["season_map_text"],
+                "counts": {str(k): v for k, v in sorted(got["counts"].items())},
+                "confidence": got["confidence"],
+                "support": got["support"],
+                "hits": got["hits"],
+                "reason": got["reason"],
+                "evidence": got["evidence"],
+                "current_source": got["current_source"],
+                "already": bool(existing and existing == got["season_map"]),
+            })
+    out.sort(key=lambda x: (x.get("already") is True, -int(x.get("hits") or 0),
+                            x.get("show_name") or "", x.get("subscription_id") or 0))
+    h._json(200, {"ok": True, "items": out[:limit], "count": min(len(out), limit)})
+    return True
+
+
+def _h_episode_correction_apply(h, path, method, q, body, mg):
+    """把反推/手改的 season_map 应用到指定订阅。"""
+    try:
+        sid = int(body.get("subscription_id") or 0)
+    except Exception:
+        sid = 0
+    sub = db.get_pan_sub(sid) if sid > 0 else None
+    if not sub:
+        h._json(404, {"ok": False, "error": "订阅不存在"})
+        return True
+    raw = body.get("season_map")
+    if "season_map" not in body:
+        key = str(body.get("show_key") or "").strip()
+        rules = db.list_episode_corrections(limit=1000, enabled=True, show_key=key)
+        base, base_src = _ec_base_counts(sub)
+        got = episode_learning.infer_season_map(
+            rules, int(sub.get("season") or 0), base_counts=base,
+            base_source=base_src)
+        if not got:
+            h._json(400, {"ok": False, "error": "纠偏证据不足，无法反推 season_map"})
+            return True
+        raw = got["season_map"]
+    elif not str(raw).strip():
+        h._json(400, {"ok": False, "error": "season_map 不能为空"})
+        return True
+    sm, err = _season_map_field(raw)
+    if err:
+        h._json(400, {"ok": False, "error": err})
+        return True
+    db.update_pan_sub(sid, season_map=sm)
+    h._json(200, {"ok": True, "subscription_id": sid,
+                  "name": str(sub.get("name") or ""), "season_map": sm})
+    return True
+
+
+def _h_season_diagnosis(h, path, method, q, body, mg):
+    """诊断单个订阅的 TMDB/库内季结构（只读）。"""
+    try:
+        sid = int((q.get("sid") or ["0"])[0] or 0)
+    except Exception:
+        sid = 0
+    sub = db.get_pan_sub(sid) if sid > 0 else None
+    if not sub:
+        h._json(404, {"ok": False, "error": "订阅不存在"})
+        return True
+    h._json(200, {"ok": True, "result": season_diagnosis.diagnose(sub)})
+    return True
+
+
+def _h_season_diagnosis_apply(h, path, method, q, body, mg):
+    """把诊断建议的 season_map 写入订阅（需显式传 season_map，不在后端猜测）。"""
+    try:
+        sid = int(body.get("subscription_id") or 0)
+    except Exception:
+        sid = 0
+    sub = db.get_pan_sub(sid) if sid > 0 else None
+    if not sub:
+        h._json(404, {"ok": False, "error": "订阅不存在"})
+        return True
+    if "season_map" not in body:
+        h._json(400, {"ok": False, "error": "season_map 必填"})
+        return True
+    raw = body.get("season_map")
+    if not str(raw).strip():
+        h._json(400, {"ok": False, "error": "season_map 不能为空"})
+        return True
+    sm, err = _season_map_field(raw)
+    if err:
+        h._json(400, {"ok": False, "error": err})
+        return True
+    db.update_pan_sub(sid, season_map=sm)
+    h._json(200, {"ok": True, "subscription_id": sid,
+                  "name": str(sub.get("name") or ""), "season_map": sm})
+    return True
+
+
+_RE_EC_ID = re.compile(r"^/api/pan/episode_corrections/(\d+)$")
 _ROUTES = [
+    ("GET", "/api/pan/episode_corrections", _h_episode_corrections),
+    ("GET", "/api/pan/episode_corrections/suggestions", _h_episode_correction_suggestions),
+    ("POST", "/api/pan/episode_corrections/apply", _h_episode_correction_apply),
+    ("POST", _RE_EC_ID, _h_episode_correction_update),
+    ("DELETE", _RE_EC_ID, _h_episode_correction_delete),
+    ("GET", "/api/pan/season_diagnosis", _h_season_diagnosis),
+    ("POST", "/api/pan/season_diagnosis/apply", _h_season_diagnosis_apply),
     ("GET", "/api/pan/progress", _h_progress),
     ("GET", "/api/notifications", _h_notifications),
     ("POST", "/api/notifications/read", _h_notif_read),

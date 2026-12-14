@@ -19,16 +19,41 @@ import urllib.parse
 
 def _want_name_for(picked_name, base, rel=None):
     import services.transfer as _T
-    """按剧名+文件名（含来源相对路径的季号）推算规范集名；非视频或识别不到集号返回 None。"""
-    from services import normalize
+    """按剧名+文件名（含来源相对路径的季号）推算规范集名；非视频或识别不到集号返回 None。
+
+    v2.42.0：存在补全上下文（当前订阅的 season_map/TMDB 季集数/人工纠偏）时，
+    先做集号智能换算（绝对集号→季内集号、跨季纠偏、越界跳过）。集号越界/
+    无法换算时返回 episodes.SKIP_WANT，调用方应跳过该文件而不是按原名落库。
+    """
+    from services import normalize, episodes
     ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
     if ext not in normalize.VIDEO_EXTS:
         return None
-    ep = normalize._parse_episode(base)
-    if ep is None:
+    raw_s, raw_e, known = episodes.parse_season_episode(base, rel)
+    if not raw_e:
         return None
-    season = _T._season_for(picked_name, base, rel)
-    season = 0 if season is None else season
+    if not known:
+        _ps = normalize._season_or_none(picked_name)
+        if _ps is not None:
+            raw_s, known = _ps, True
+    ep = raw_e
+    season = None
+    ctx_sub = episodes.plan_sub()
+    if ctx_sub:
+        try:
+            from services import episode_numbering
+            rr = episode_numbering.Resolver(
+                ctx_sub, ex_pairs=episodes.plan_existing()).resolve(
+                    raw_s, raw_e, season_known=known)
+            if rr.get("skipped") or int(rr.get("episode") or 0) <= 0:
+                return episodes.SKIP_WANT
+            season = int(rr.get("season") or 0)
+            ep = int(rr["episode"])
+        except Exception:
+            season = None
+    if season is None:
+        season = _T._season_for(picked_name, base, rel)
+        season = 0 if season is None else season
     quality = normalize._parse_quality(base)
     _title = (_T._sub_keyword({"name": picked_name, "category": ""}) or picked_name)
     _title = re.sub(r"\s*[（(]\s*\d{4}\s*[)）]\s*$", "", _title).strip() or _title
@@ -36,7 +61,6 @@ def _want_name_for(picked_name, base, rel=None):
         return normalize._ep_newname(_title, season, ep, quality, ext, None)
     except Exception:
         return None
-
 
 def _xl_enabled():
     import services.transfer as _T
@@ -139,6 +163,10 @@ def _copy_scan_existing(picks, items, picked_name, ex, ex_keys, other, missing_k
     import services.transfer as _T
     """三源共用去重扫描。返回 (todo=[(rel,base,want)], skipped=[文案])。"""
     from services import episodes as _eps
+    try:
+        _eps.set_plan_existing(ex_keys)
+    except Exception:
+        pass
     todo, skipped = [], []
     for rel in picks:
         base = rel.split("/")[-1]
@@ -146,6 +174,8 @@ def _copy_scan_existing(picks, items, picked_name, ex, ex_keys, other, missing_k
         if k is not None and k in ex_keys:
             skipped.append(base + "（该集已存在）"); continue
         want = _T._want_name_for(picked_name, base, rel)
+        if want is _eps.SKIP_WANT:
+            skipped.append(base + "（集号越界或无法换算，已跳过）"); continue
         if base in ex or (want and want in ex):
             skipped.append(base + "（已存在）"); continue
         if base in other:
