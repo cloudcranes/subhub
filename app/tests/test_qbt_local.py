@@ -626,6 +626,96 @@ def test_qbt_add_rejected(fresh_db, monkeypatch, tmp_path):
     assert "qBittorrent 拒绝添加磁力：Fails." in str(r.get("error") or "")
 
 
+def test_qbt_add_json_success_with_list_race(fresh_db, monkeypatch, tmp_path):
+    """qB 5.3.1 /torrents/add 返回 JSON；紧随其后的 info 还没列出种子也不得误判拒绝。"""
+    dl, tr = _env(monkeypatch, tmp_path, QBT_LOCAL_POLL="1", QBT_LOCAL_META_TIMEOUT="10")
+    jid = _job(fresh_db)
+    body = json.dumps({"added_torrent_ids": [HASH], "failure_count": 0,
+                       "pending_count": 0, "success_count": 1})
+    fake = FakeQbt(add_result=body,
+                   returns=[None, {"progress": 1.0, "state": "uploading",
+                                   "size": 10, "dlspeed": 0}])
+    fake.files_list = [{"name": "Show.S02E05.mkv", "size": 10, "progress": 1}]
+    _use_fake(monkeypatch, fake)
+    _place(dl, jid, "Show.S02E05.mkv")
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05.1080p.mkv", "欧美剧", plan=dict(PLAN))
+    assert r.get("ok") is True, r
+    assert (tr / "欧美剧" / "Show (2025)" / "Season 2" / "Show.S02E05.mkv").is_file()
+
+
+def test_qbt_add_empty_body_verified_by_info(fresh_db, monkeypatch, tmp_path):
+    dl, tr = _env(monkeypatch, tmp_path)
+    jid = _job(fresh_db)
+    fake = FakeQbt(add_result="", progress=1.0, state="uploading", size=10)
+    fake.files_list = [{"name": "Show.S02E05.mkv", "size": 10, "progress": 1}]
+    _use_fake(monkeypatch, fake)
+    _place(dl, jid, "Show.S02E05.mkv")
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05.mkv", "欧美剧", plan=dict(PLAN))
+    assert r.get("ok") is True, r
+    assert (tr / "欧美剧" / "Show (2025)" / "Season 2" / "Show.S02E05.mkv").is_file()
+
+
+def test_qbt_add_json_failure_rejected(fresh_db, monkeypatch, tmp_path):
+    _env(monkeypatch, tmp_path)
+    jid = _job(fresh_db)
+    body = json.dumps({"added_torrent_ids": [], "failure_count": 1,
+                       "pending_count": 0, "success_count": 0})
+    _use_real(monkeypatch, _Opener({
+        "/api/v2/auth/login": _Resp("", status=204),
+        "/api/v2/torrents/add": _Resp(body),
+        "/api/v2/torrents/info": _Resp("[]"),
+    }))
+    r = qbt_local.run_job(jid, MAGNET, "Show", "欧美剧", plan=dict(PLAN))
+    assert r.get("ok") is False
+    assert "qBittorrent 拒绝添加磁力" in str(r.get("error") or "")
+    assert "success_count" in str(r.get("error") or "")
+
+
+def test_qbt_add_409_other_job_skipped(fresh_db, monkeypatch, tmp_path):
+    """同一 hash 已被其他任务添加时 qB 返回 409：按重复跳过，不作环境故障。"""
+    _env(monkeypatch, tmp_path)
+    jid = _job(fresh_db)
+    calls = {"n": 0}
+
+    def info(_req):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _Resp("[]")
+        return _Resp(json.dumps([{"hash": HASH, "save_path": "/downloads/job_999",
+                                  "state": "downloading", "progress": 0.1}]))
+
+    _use_real(monkeypatch, _Opener({
+        "/api/v2/auth/login": _Resp("", status=204),
+        "/api/v2/torrents/add": _http_error(
+            "http://127.0.0.1:8079/api/v2/torrents/add", 409),
+        "/api/v2/torrents/info": info,
+    }))
+    r = qbt_local.run_job(jid, MAGNET, "Show", "欧美剧", plan=dict(PLAN))
+    assert r.get("ok") is False
+    assert r.get("skipped") is True
+    assert r.get("infra") is not True
+    assert "该磁力已在 qBittorrent 队列的其他任务中，跳过重复提交" == r.get("error")
+    row, det = _row(jid)
+    assert row.get("status") == "skipped"
+    assert det.get("phase") == "qbt_duplicate"
+    assert det.get("existing_save_path") == "/downloads/job_999"
+
+
+def test_qbt_duplicate_hash_other_job_skipped(fresh_db, monkeypatch, tmp_path):
+    """预检发现同 hash 已在其他任务目录：不发 add，直接跳过。"""
+    _env(monkeypatch, tmp_path)
+    jid = _job(fresh_db)
+    existing = {"hash": HASH, "save_path": "/downloads/job_999",
+                "state": "downloading", "progress": 0.2, "size": 10, "dlspeed": 1}
+    fake = FakeQbt(existing=existing)
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05", "欧美剧", plan=dict(PLAN))
+    assert r.get("ok") is False
+    assert r.get("skipped") is True
+    assert "该磁力已在 qBittorrent 队列的其他任务中，跳过重复提交" == r.get("error")
+    assert fake.added == []
+
+
 # ---------------------------------------------------------------- F4
 def test_qbt_magnet_without_btih(fresh_db, monkeypatch, tmp_path):
     _env(monkeypatch, tmp_path)
