@@ -700,6 +700,10 @@ def _h_sub_create(h, path, method, q, body, mg):
     if _e:
         h._json(400, {"ok": False, "error": _e})
         return True
+    episode_offset, _e = _int_field(body, "episode_offset", 0, -100000, 100000)
+    if _e:
+        h._json(400, {"ok": False, "error": _e})
+        return True
     # P0-2：创建期去重。同名同季/同 tmdb_id 同季的订阅会让调度把同一批集反复投递。
     # 注意按季拆分的多条订阅（银魂 season 3..11）不算重复：season 必须参与比较，
     # 否则新建第 4 季会被第 3 季那条 409 挡掉。
@@ -728,7 +732,8 @@ def _h_sub_create(h, path, method, q, body, mg):
                          mt, interval,
                          (body.get("rename_regex") or None), (body.get("rename_repl") or None),
                          (body.get("ep_template") or None), (cron or None),
-                         quality, max_ep, season, archived, tmdb_id, filter_expr)
+                         quality, max_ep, season, archived, tmdb_id, filter_expr,
+                         episode_offset)
     h._json(200, {"id": sid})
     return True
 
@@ -743,10 +748,12 @@ def _h_sub_update(h, path, method, q, body, mg):
     fields = {k: body[k] for k in
               ("name", "keyword", "category", "media_type", "enabled", "archived",
                "interval_hours", "rename_regex", "rename_repl", "ep_template", "cron", "quality",
-               "max_episodes_per_run", "season", "tmdb_id", "filter_expr") if k in body}
+               "max_episodes_per_run", "season", "tmdb_id", "filter_expr",
+               "episode_offset") if k in body}
     # A-15：数值字段安全校验（不再直接 int()）
     _numfields = {"interval_hours": (3, 1, 8760),
                   "max_episodes_per_run": (0, 0, 100000),
+                  "episode_offset": (0, -100000, 100000),
                   "season": (0, 0, 10000),
                   "archived": (0, 0, 1),
                   # enabled 也必须夹成 0/1：此前直接透传，前端传 "false"/2 时会以字符串
@@ -873,7 +880,8 @@ def _h_share_list(h, path, method, q, body, mg):
 def _h_export(h, path, method, q, body, mg):
     keys = ("name", "keyword", "category", "media_type", "enabled", "archived",
             "interval_hours", "rename_regex", "rename_repl", "ep_template", "cron",
-            "quality", "max_episodes_per_run", "season", "tmdb_id", "filter_expr")
+            "quality", "max_episodes_per_run", "season", "tmdb_id", "filter_expr",
+            "episode_offset")
     items = [{k: s.get(k) for k in keys} for s in db.list_pan_subs()]
     h._json(200, {"ok": True, "count": len(items), "items": items})
     return True
@@ -899,7 +907,8 @@ def _h_import(h, path, method, q, body, mg):
     # 顶层 ok 反映"零失败"——任一校验/写入出错即 ok=false，自动化不会误判成功。
     _SQL = ("INSERT INTO pan_sub(name,keyword,category,media_type,interval_hours,created,"
             "rename_regex,rename_repl,ep_template,cron,quality,max_episodes_per_run,"
-            "season,archived,tmdb_id,filter_expr,enabled) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+            "season,archived,tmdb_id,filter_expr,enabled,episode_offset) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
     try:
         with db.connx() as _c:
             for idx, it in enumerate(items):
@@ -938,6 +947,11 @@ def _h_import(h, path, method, q, body, mg):
                     archived_v, _ar = _int_field(it, "archived", 0, 0, 1)
                     if _ar:
                         errors.append({"name": nm, "msg": _ar})
+                        continue
+                    episode_offset_v, _eo = _int_field(
+                        it, "episode_offset", 0, -100000, 100000)
+                    if _eo:
+                        errors.append({"name": nm, "msg": _eo})
                         continue
                     _rerr = _validate_rename_regex(it.get("rename_regex"))
                     if _rerr:
@@ -988,7 +1002,7 @@ def _h_import(h, path, method, q, body, mg):
                         (it.get("ep_template") or None), (cron or None),
                         quality, max_ep_v,
                         season, archived_v, tmdb_id,
-                        _fe, _enabled))
+                        _fe, _enabled, episode_offset_v))
                     existing.add(key)
                     created += 1
                 except Exception as e:

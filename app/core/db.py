@@ -506,6 +506,7 @@ def init():
         _add_pan_col("quality", "TEXT DEFAULT '2160p'")
         # P1：单次运行集数上限 / 跨进程运行租约
         _add_pan_col("max_episodes_per_run", "INTEGER DEFAULT 0")
+        _add_pan_col("episode_offset", "INTEGER DEFAULT 0")
         _add_pan_col("run_started_at", "REAL")
         _add_pan_col("run_owner", "TEXT")
     if "season" not in cols:
@@ -677,16 +678,17 @@ def prune_history(job_keep=2000, notif_keep=1000):
 def add_pan_sub(name, keyword, category, media_type="tv", interval_hours=3,
                 rename_regex=None, rename_repl=None, ep_template=None, cron=None,
                 quality="2160p", max_episodes_per_run=0, season=0, archived=0, tmdb_id=0,
-                filter_expr=""):
+                filter_expr="", episode_offset=0):
     with _lock, connx() as c:
-        cur = c.execute("INSERT INTO pan_sub(name,keyword,category,media_type,interval_hours,created,rename_regex,rename_repl,ep_template,cron,quality,max_episodes_per_run,season,archived,tmdb_id,filter_expr) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (name, keyword, category, media_type, interval_hours, now(), rename_regex, rename_repl, ep_template, cron, quality, int(max_episodes_per_run or 0), int(season or 0), int(archived or 0), int(tmdb_id or 0), str(filter_expr or "")))
+        cur = c.execute("INSERT INTO pan_sub(name,keyword,category,media_type,interval_hours,created,rename_regex,rename_repl,ep_template,cron,quality,max_episodes_per_run,season,archived,tmdb_id,filter_expr,episode_offset) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (name, keyword, category, media_type, interval_hours, now(), rename_regex, rename_repl, ep_template, cron, quality, int(max_episodes_per_run or 0), int(season or 0), int(archived or 0), int(tmdb_id or 0), str(filter_expr or ""), int(episode_offset or 0)))
         return cur.lastrowid
 
 def update_pan_sub(sid, **fields):
     allowed = {"name", "keyword", "category", "media_type", "enabled",
                "interval_hours", "rename_regex", "rename_repl", "ep_template", "cron", "quality",
-               "max_episodes_per_run", "season", "archived", "tmdb_id", "filter_expr"}
+               "max_episodes_per_run", "season", "archived", "tmdb_id", "filter_expr",
+               "episode_offset"}
     kv = {k: v for k, v in fields.items() if k in allowed}
     if not kv:
         return

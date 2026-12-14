@@ -36,6 +36,12 @@ def _no_show_dir_lookup(monkeypatch):
                         lambda category, name: (None, name))
 
 
+@pytest.fixture(autouse=True)
+def _no_tmdb_seasons(monkeypatch):
+    """既有用例不依赖 TMDB；需要季集数的用例在用例体内重新 monkeypatch。"""
+    monkeypatch.setattr(sub_magnet, "_tmdb_seasons", lambda sub: {})
+
+
 def _sub(**kw):
     base = {"id": 7, "name": "葬送的芙莉莲", "keyword": "葬送的芙莉莲",
             "category": "日番", "season": 1, "max_episodes_per_run": 0}
@@ -464,3 +470,156 @@ def test_label_sort_key_handles_large_episode():
     """D2-P2-11：集号 >=100 也能正确排序，不再固定 6 字符切片。"""
     labels = ["S01E100", "S01E9", "S01E02"]
     assert sorted(labels, key=sub_magnet._label_sort_key) == ["S01E02", "S01E9", "S01E100"]
+
+
+# ---------------- 2.41.3 绝对集号自动换算 ----------------
+
+_REAL_TMDB_SEASONS = sub_magnet._tmdb_seasons
+
+
+def _ih(n):
+    return "%040x" % n
+
+
+def test_episode_remap_black_clover_absolute_single(monkeypatch):
+    """黑色五叶草 S1=170：S02E181 → S02E11、S02E171 → S02E01；已存在 E01..E10。"""
+    _on(monkeypatch)
+    monkeypatch.setattr(sub_magnet, "_tmdb_seasons", lambda sub: {1: 170, 2: 26})
+    items = [
+        _item("黑色五叶草 Season 2 - 181 [1080p].mp4", _magnet(101), _ih(101)),
+        _item("黑色五叶草 Season 2 - 171 [1080p].mp4", _magnet(102), _ih(102)),
+    ]
+    monkeypatch.setattr(sub_magnet.magnet_search, "search",
+                        lambda q, limit=50, season=0: {"ok": True, "items": items, "errors": []})
+    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes",
+                        lambda c, n: {(2, e) for e in range(1, 11)})
+    p = sub_magnet.plan_for_sub(_sub(season=2), apply=False)
+    assert p["covered"] == ["S02E11"]
+    assert p["magnet"][0]["season"] == 2 and p["magnet"][0]["episode"] == 11
+    assert p["remapped"] == [{"from": "S02E181", "to": "S02E11"}]
+
+
+def test_episode_remap_pack_frieren_absolute_files(monkeypatch):
+    """葬送的芙莉莲 S1=28：整季包内 S02E29/S02E30 → S02E01/S02E02。"""
+    _on(monkeypatch)
+    monkeypatch.setattr(sub_magnet, "_tmdb_seasons", lambda sub: {1: 28, 2: 10})
+    it = _item("芙莉莲 第二季 [29-38]", _magnet(103), _ih(103))
+    it["files"] = [
+        {"name": "[Nekomoe] Sousou no Frieren S02E29 1080p.mkv", "size_bytes": 100},
+        {"name": "[Nekomoe] Sousou no Frieren S02E30 1080p.mkv", "size_bytes": 100},
+    ]
+    monkeypatch.setattr(sub_magnet.magnet_search, "search",
+                        lambda q, limit=50, season=0: {"ok": True, "items": [it], "errors": []})
+    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes",
+                        lambda c, n: {(2, 1)})
+    p = sub_magnet.plan_for_sub(_sub(season=2), apply=False)
+    assert p["covered"] == ["S02E02"]
+    g = p["magnet"][0]
+    assert g["season"] == 2 and g["episode"] == 2
+    assert [f["label"] for f in g["files"]] == ["S02E02"]
+    assert g["files"][0]["src"].endswith("S02E30 1080p.mkv")
+    assert "S02E02" in g["files"][0]["dst"] and "S02E30" not in g["files"][0]["dst"]
+    assert {"from": "S02E30", "to": "S02E02"} in p["remapped"]
+
+
+def test_episode_remap_normal_in_range_unchanged(monkeypatch):
+    """正常季内集号（<= TMDB 该季集数）不得被误换算。"""
+    _on(monkeypatch)
+    monkeypatch.setattr(sub_magnet, "_tmdb_seasons", lambda sub: {1: 170, 2: 26})
+    items = [_item("剧 S02E26.mkv", _magnet(104), _ih(104))]
+    monkeypatch.setattr(sub_magnet.magnet_search, "search",
+                        lambda q, limit=50, season=0: {"ok": True, "items": items, "errors": []})
+    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes", lambda c, n: set())
+    p = sub_magnet.plan_for_sub(_sub(season=2), apply=False)
+    assert p["covered"] == ["S02E26"]
+    assert p["remapped"] == []
+
+
+def test_episode_remap_without_tmdb_fail_open(monkeypatch):
+    """TMDB 不可用（无季集数）时保持原集号，不抛错。"""
+    _on(monkeypatch)
+    monkeypatch.setattr(sub_magnet, "_tmdb_seasons", lambda sub: {})
+    items = [_item("黑色五叶草 Season 2 - 181 [1080p].mp4", _magnet(105), _ih(105))]
+    monkeypatch.setattr(sub_magnet.magnet_search, "search",
+                        lambda q, limit=50, season=0: {"ok": True, "items": items, "errors": []})
+    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes", lambda c, n: set())
+    p = sub_magnet.plan_for_sub(_sub(season=2), apply=False)
+    assert p["covered"] == ["S02E181"]
+    assert p["remapped"] == []
+
+
+def test_episode_remap_library_absolute_convention_kept(monkeypatch):
+    """库内同季已有绝对集号（超出 TMDB 季集数）时，按库习惯保留绝对编号。"""
+    _on(monkeypatch)
+    monkeypatch.setattr(sub_magnet, "_tmdb_seasons", lambda sub: {1: 170, 2: 26})
+    items = [_item("黑色五叶草 Season 2 - 182 [1080p].mp4", _magnet(106), _ih(106))]
+    monkeypatch.setattr(sub_magnet.magnet_search, "search",
+                        lambda q, limit=50, season=0: {"ok": True, "items": items, "errors": []})
+    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes",
+                        lambda c, n: {(2, 181)})
+    p = sub_magnet.plan_for_sub(_sub(season=2), apply=False)
+    assert p["covered"] == ["S02E182"]
+    assert p["remapped"] == []
+
+
+def test_episode_gate_skips_unmappable_out_of_range(monkeypatch):
+    """明显越界且无法换算的候选跳过，不静默生成 S02E39；合法候选照常补。"""
+    _on(monkeypatch)
+    monkeypatch.setattr(sub_magnet, "_tmdb_seasons", lambda sub: {1: 28, 2: 10})
+    items = [
+        _item("芙莉莲 S02E39.mkv", _magnet(107), _ih(107)),
+        _item("芙莉莲 S02E29.mkv", _magnet(108), _ih(108)),
+    ]
+    monkeypatch.setattr(sub_magnet.magnet_search, "search",
+                        lambda q, limit=50, season=0: {"ok": True, "items": items, "errors": []})
+    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes", lambda c, n: set())
+    p = sub_magnet.plan_for_sub(_sub(season=2), apply=False)
+    # S02E29 → S02E01 合法；S02E39 → 39-28=11 > 10 被闸门跳过
+    assert p["covered"] == ["S02E01"]
+    monkeypatch.setattr(sub_magnet.magnet_search, "search",
+                        lambda q, limit=50, season=0: {"ok": True, "items": [items[0]], "errors": []})
+    assert sub_magnet.plan_for_sub(_sub(season=2), apply=False) is None
+
+
+def test_episode_manual_offset_overrides_auto(monkeypatch):
+    """订阅级 episode_offset 优先于 TMDB 自动换算。"""
+    _on(monkeypatch)
+    monkeypatch.setattr(sub_magnet, "_tmdb_seasons", lambda sub: {1: 170, 2: 26})
+    items = [_item("黑色五叶草 Season 2 - 181 [1080p].mp4", _magnet(109), _ih(109))]
+    monkeypatch.setattr(sub_magnet.magnet_search, "search",
+                        lambda q, limit=50, season=0: {"ok": True, "items": items, "errors": []})
+    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes", lambda c, n: set())
+    p = sub_magnet.plan_for_sub(_sub(season=2, episode_offset=-175), apply=False)
+    assert p["covered"] == ["S02E06"]
+    assert p["remapped"] == [{"from": "S02E181", "to": "S02E06"}]
+
+
+def test_episode_manual_offset_without_tmdb(monkeypatch):
+    """无 TMDB 数据时手动偏移仍可兜底；换算后 <=0 则跳过。"""
+    _on(monkeypatch)
+    monkeypatch.setattr(sub_magnet, "_tmdb_seasons", lambda sub: {})
+    items = [_item("黑色五叶草 Season 2 - 181 [1080p].mp4", _magnet(110), _ih(110))]
+    monkeypatch.setattr(sub_magnet.magnet_search, "search",
+                        lambda q, limit=50, season=0: {"ok": True, "items": items, "errors": []})
+    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes", lambda c, n: set())
+    p = sub_magnet.plan_for_sub(_sub(season=2, episode_offset=-170), apply=False)
+    assert p["covered"] == ["S02E11"]
+    assert sub_magnet.plan_for_sub(
+        _sub(season=2, episode_offset=-200), apply=False) is None
+
+
+def test_tmdb_seasons_parses_detail(monkeypatch):
+    """_tmdb_seasons 只保留正季号且集数 >0 的季，异常 fail-open。"""
+    from services import tmdb
+    monkeypatch.setattr(sub_magnet, "_tmdb_seasons", _REAL_TMDB_SEASONS)
+    monkeypatch.setattr(tmdb, "details", lambda title, media_type="tv", tmdb_id=0: {
+        "seasons": [
+            {"season_number": 0, "episode_count": 5},
+            {"season_number": 1, "episode_count": 170},
+            {"season_number": 2, "episode_count": 26},
+            {"season_number": 3, "episode_count": 0},
+        ]
+    })
+    assert sub_magnet._tmdb_seasons({"name": "黑色五叶草"}) == {1: 170, 2: 26}
+    monkeypatch.setattr(tmdb, "details", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
+    assert sub_magnet._tmdb_seasons({"name": "黑色五叶草"}) == {}

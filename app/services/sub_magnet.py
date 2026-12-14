@@ -133,6 +133,107 @@ def _item_season(title, season_no):
         return 1
 
 
+def _tmdb_seasons(sub):
+    """取 TMDB 各季集数 {季号: 集数}；不可用/异常返回 {}（fail-open 保持原集号）。"""
+    title = str((sub or {}).get("keyword") or (sub or {}).get("name") or "").strip()
+    try:
+        tid = int((sub or {}).get("tmdb_id") or 0)
+    except Exception:
+        tid = 0
+    if not title and not tid:
+        return {}
+    try:
+        from services import tmdb
+        detail = tmdb.details(
+            title, (sub or {}).get("media_type") or "tv", tid) or {}
+    except Exception as e:
+        log.warn("sub_magnet.tmdb", e, title)
+        return {}
+    out = {}
+    for s in detail.get("seasons") or []:
+        if not isinstance(s, dict):
+            continue
+        try:
+            sn = int(s.get("season_number") or 0)
+            cnt = int(s.get("episode_count") or 0)
+        except Exception:
+            continue
+        if sn > 0 and cnt > 0:
+            out[sn] = cnt
+    return out
+
+
+def _episode_offset(sub):
+    """订阅级手动集号偏移（绝对集号 → 季内集号，可为负）；缺省 0。"""
+    try:
+        return int((sub or {}).get("episode_offset") or 0)
+    except Exception:
+        return 0
+
+
+def _normalize_episode(sub, season, ep, season_counts, ex_pairs=None):
+    """把可能为全剧绝对集号的 ep 换算为季内集号。
+
+    返回 (episode, remap_from, skipped)：
+    - 手动 episode_offset 非 0 时优先：new = ep + offset；
+    - 否则当季节号 >0、TMDB 该季有集数、ep 超过该季集数，且
+      ep - 前几季总集数 ∈ [1, 该季集数] 时换算为季内集号；
+    - 库内同季已有超过 TMDB 季集数的集号 → 该库按绝对集号管理，保持原样；
+    - 仍明显越界且无法换算 → skipped=True（调用方跳过，避免生成 S02E181）。
+    """
+    try:
+        raw = int(ep)
+    except Exception:
+        return 0, 0, True
+    if raw <= 0:
+        return raw, 0, True
+    try:
+        season = int(season or 0)
+    except Exception:
+        season = 0
+    offset = _episode_offset(sub)
+    if offset:
+        new_ep = raw + offset
+        if new_ep <= 0:
+            log.warn("sub_magnet.episode_offset",
+                     "S%02dE%d offset=%d invalid" % (season, raw, offset))
+            return raw, 0, True
+        return new_ep, (raw if new_ep != raw else 0), False
+    counts = season_counts or {}
+    cur = 0
+    if season > 0:
+        try:
+            cur = int(counts.get(season) or 0)
+        except Exception:
+            cur = 0
+    if cur <= 0 or raw <= cur:
+        return raw, 0, False
+    # 库内同季已有超过该季 TMDB 集数的编号：说明库内按全剧绝对集号管理，不能换算。
+    for pair in (ex_pairs or ()):
+        try:
+            ps, pe = int(pair[0]), int(pair[1])
+        except Exception:
+            continue
+        if ps == season and pe > cur:
+            return raw, 0, False
+    prior = 0
+    for sn, cnt in counts.items():
+        try:
+            sn_i, cnt_i = int(sn), int(cnt or 0)
+        except Exception:
+            continue
+        if 0 < sn_i < season and cnt_i > 0:
+            prior += cnt_i
+    if prior > 0:
+        rel = raw - prior
+        if 1 <= rel <= cur:
+            return rel, raw, False
+    log.warn("sub_magnet.episode_gate",
+             "S%02dE%d out of range (tmdb=%d prior=%d) %s" % (
+                 season, raw, cur, prior, (sub or {}).get("name") or ""))
+    return raw, 0, True
+
+
 def _keywords(sub):
     """按季扩展搜索词：教父的续季常以「剧名+季号」单独建条目。"""
     kw = str(sub.get("keyword") or sub.get("name") or "").strip()
@@ -281,7 +382,7 @@ def _pending_plan(sub, apply, led_skipped, moved_wait=0):
             "missing_count": 0, "still_missing": [], "existing": [],
             "existing_count": 0, "magnet": [], "shares": [], "shares_count": 0,
             "ranking": [], "via": "magnet", "ledger_skipped": led_skipped,
-            "pending_ledger": True,
+            "pending_ledger": True, "remapped": [],
             "msg": msg}
 
 
@@ -338,6 +439,9 @@ def plan_for_sub(sub, apply=False):
         log.warn("sub_magnet.existing", e, str(sub.get("name") or ""))
         return None
     ex_pairs = _ex_pairs(existing, season_no)
+    season_counts = _tmdb_seasons(sub)
+    remapped = []
+    _remap_seen = set()
     log.warn("sub_magnet.plan", "items=%d existing=%d season=%d %s" % (
         len(items), len(ex_pairs), season_no, sub.get("name") or ""))
     show_dir = _show_dir(sub)
@@ -373,9 +477,19 @@ def plan_for_sub(sub, apply=False):
                         # R5-G-01：显式 S00（特别篇）保留 0，不归一到订阅季号；
                         # 只有「无季号」的兜底项才按订阅季处理（见上一分支）。
                         continue
+                    e, remap_from, skip = _normalize_episode(
+                        sub, s, e, season_counts, ex_pairs)
+                    if skip:
+                        continue
                     key = (s, int(e))
                     if key in ex_pairs:
                         continue
+                    if remap_from and (s, remap_from) not in _remap_seen:
+                        _remap_seen.add((s, remap_from))
+                        remapped.append({
+                            "from": episodes._label((s, remap_from)),
+                            "to": episodes._label((s, e)),
+                        })
                     cur = best.get(key)
                     if cur is None or f["size_bytes"] > int(cur.get("size") or 0):
                         best[key] = {"it": it, "file": f["name"],
@@ -398,9 +512,19 @@ def plan_for_sub(sub, apply=False):
         s = _item_season(title, season_no)
         if season_no > 0 and s != season_no:
             continue
+        ep, remap_from, skip = _normalize_episode(
+            sub, s, ep, season_counts, ex_pairs)
+        if skip:
+            continue
         key = (int(s), int(ep))
         if key in ex_pairs:
             continue
+        if remap_from and (int(s), int(remap_from)) not in _remap_seen:
+            _remap_seen.add((int(s), int(remap_from)))
+            remapped.append({
+                "from": episodes._label((int(s), int(remap_from))),
+                "to": episodes._label((int(s), int(ep))),
+            })
         cur = best.get(key)
         if cur is None or _rank_single(it) > _rank_single(cur["it"]):
             best[key] = {"it": it, "file": None, "size": int(it.get("size_bytes") or 0)}
@@ -462,6 +586,8 @@ def plan_for_sub(sub, apply=False):
         "ranking": [],
         "via": "magnet",
         "ledger_skipped": led_skipped,
+        "remapped": sorted(remapped, key=lambda x: (
+            _label_sort_key(x.get("to")), _label_sort_key(x.get("from")))),
         "msg": "磁力源 · 教父 · 可补 %d 集" % len(covered),
     }
 
