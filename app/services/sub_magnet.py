@@ -201,11 +201,52 @@ def _normalize_episode(sub, season, ep, season_counts, ex_pairs=None):
         return new_ep, (raw if new_ep != raw else 0), False
     counts = season_counts or {}
     cur = 0
+    prior = 0
     if season > 0:
         try:
             cur = int(counts.get(season) or 0)
         except Exception:
             cur = 0
+    if cur <= 0 and season > 1 and counts:
+        # TMDB 把多季合并成单季（如芙莉莲 TMDB 仅 S1=38，库内按 S1=28/S2=10 分季）：
+        # 用库内前季最大集号作偏移，并用合并总集数校验推断出的当季集数，
+        # 只允许当季已有集数不超过推断值且缺口 ≤2 集时启用，避免前季残缺时错位。
+        prior_lib = 0
+        prior_ok = True
+        for sn in range(1, season):
+            vals = []
+            for pair in (ex_pairs or ()):
+                try:
+                    ps, pe = int(pair[0]), int(pair[1])
+                except Exception:
+                    continue
+                if ps == sn and pe > 0:
+                    vals.append(pe)
+            if not vals:
+                prior_ok = False
+                break
+            prior_lib += max(vals)
+        cur_vals = []
+        for pair in (ex_pairs or ()):
+            try:
+                ps, pe = int(pair[0]), int(pair[1])
+            except Exception:
+                continue
+            if ps == season and pe > 0:
+                cur_vals.append(pe)
+        cur_lib = max(cur_vals) if cur_vals else 0
+        total_tmdb = 0
+        for cnt in counts.values():
+            try:
+                total_tmdb += int(cnt or 0)
+            except Exception:
+                continue
+        inferred = total_tmdb - prior_lib
+        if (prior_ok and prior_lib > 0 and cur_lib > 0
+                and inferred > 0 and inferred >= cur_lib
+                and inferred - cur_lib <= 2):
+            cur = inferred
+            prior = prior_lib
     if cur <= 0 or raw <= cur:
         return raw, 0, False
     # 库内同季已有超过该季 TMDB 集数的编号：说明库内按全剧绝对集号管理，不能换算。
@@ -216,14 +257,14 @@ def _normalize_episode(sub, season, ep, season_counts, ex_pairs=None):
             continue
         if ps == season and pe > cur:
             return raw, 0, False
-    prior = 0
-    for sn, cnt in counts.items():
-        try:
-            sn_i, cnt_i = int(sn), int(cnt or 0)
-        except Exception:
-            continue
-        if 0 < sn_i < season and cnt_i > 0:
-            prior += cnt_i
+    if prior <= 0:
+        for sn, cnt in counts.items():
+            try:
+                sn_i, cnt_i = int(sn), int(cnt or 0)
+            except Exception:
+                continue
+            if 0 < sn_i < season and cnt_i > 0:
+                prior += cnt_i
     if prior > 0:
         rel = raw - prior
         if 1 <= rel <= cur:
