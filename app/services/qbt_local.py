@@ -54,8 +54,8 @@ _NET_ERRORS = (urllib.error.URLError, OSError, http.client.HTTPException,
                _QbtError, _QbtHttpError)
 
 
-def _status(resp):
-    """取响应状态码；取不到时按 200 处理。"""
+def _status_or_none(resp):
+    """取响应状态码；取不到时返回 None（登录等场景须 fail-closed）。"""
     for attr in ("status", "code"):
         v = getattr(resp, attr, None)
         if v is not None:
@@ -66,7 +66,13 @@ def _status(resp):
     try:
         return int(resp.getcode())
     except Exception:
-        return 200
+        return None
+
+
+def _status(resp):
+    """取响应状态码；取不到时按 200 处理（沿用既有调用方语义）。"""
+    st = _status_or_none(resp)
+    return 200 if st is None else st
 
 
 def _read(resp):
@@ -171,9 +177,13 @@ class _QbtClient(object):
         req = urllib.request.Request(self.base + "/api/v2/auth/login", data=data, method="POST")
         resp = self._open(req)
         cookie = _cookie_from(getattr(resp, "headers", None))
+        st = _status_or_none(resp)
         text = _read(resp)
-        # qB 对错误凭据返回 403 + "Fails."，属登录失败而非网络故障。
-        if _status(resp) == 403 or text.strip() != "Ok.":
+        # qB 5.2.0（Web API 2.15）起登录成功为 204 + 空 body；旧版为 200 "Ok."。
+        # 只认这两种成功形态：3xx（如反代 http→https）与 401/403 均不得视为已登录。
+        # AuthSubnetWhitelist 认证绕过时亦返回 204，此时不需要 SID Cookie。
+        if not ((st == 200 and text.strip() == "Ok.")
+                or (st == 204 and text.strip() == "")):
             raise _QbtError("login failed")
         self._cookie = cookie
         return True
