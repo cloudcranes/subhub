@@ -320,6 +320,9 @@ def build_plan_from(sub, files, detail=None, folder_id="", folder_name="",
         reason = str(rr.get("reason") or "")
         if rr.get("skipped"):
             rec["skip_reason"] = reason or "skipped"
+            if reason == "other_season":
+                # 限定季订阅目录内其他季的合法文件，不属越界，忽略。
+                continue
             out_range.append(rec)
             continue
         if rs <= 0 or re_ <= 0:
