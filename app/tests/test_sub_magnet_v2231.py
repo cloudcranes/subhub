@@ -623,3 +623,43 @@ def test_tmdb_seasons_parses_detail(monkeypatch):
     assert sub_magnet._tmdb_seasons({"name": "黑色五叶草"}) == {1: 170, 2: 26}
     monkeypatch.setattr(tmdb, "details", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
     assert sub_magnet._tmdb_seasons({"name": "黑色五叶草"}) == {}
+
+
+def test_episode_remap_tmdb_merged_single_season_fallback(monkeypatch):
+    """TMDB 合并单季（芙莉莲 S1=38）时，用库内前季最大集号(28)+总集数校验换算 29→1、38→10。"""
+    _on(monkeypatch)
+    monkeypatch.setattr(sub_magnet, "_tmdb_seasons", lambda sub: {1: 38})
+    ex = {(1, e) for e in range(1, 29)} | {(2, e) for e in range(1, 9)}
+    it = _item("芙莉莲 第二季 [29-38]", _magnet(111), _ih(111))
+    it["files"] = [
+        {"name": "[Airota] Sousou no Frieren [37] 1080p.mkv", "size_bytes": 100},
+        {"name": "[Airota] Sousou no Frieren [38] 1080p.mkv", "size_bytes": 100},
+    ]
+    monkeypatch.setattr(sub_magnet.magnet_search, "search",
+                        lambda q, limit=50, season=0: {"ok": True, "items": [it], "errors": []})
+    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes", lambda c, n: ex)
+    p = sub_magnet.plan_for_sub(_sub(name="葬送的芙莉莲", season=2), apply=False)
+    assert p["covered"] == ["S02E09", "S02E10"]
+    assert [f["label"] for f in p["magnet"][0]["files"]] == ["S02E09", "S02E10"]
+    assert all("S02E37" not in f["dst"] and "S02E38" not in f["dst"]
+               for f in p["magnet"][0]["files"])
+    assert {"from": "S02E37", "to": "S02E09"} in p["remapped"]
+    assert {"from": "S02E38", "to": "S02E10"} in p["remapped"]
+
+
+def test_episode_remap_merged_season_rejects_incomplete_prior(monkeypatch):
+    """前季残缺（库内 S1 仅 1..10）时不得用合并季推断偏移，避免把 29 错换为 19。"""
+    _on(monkeypatch)
+    ex = {(1, e) for e in range(1, 11)} | {(2, e) for e in range(1, 10)}
+    ep, remap_from, skipped = sub_magnet._normalize_episode(
+        {"name": "剧", "season": 2}, 2, 29, {1: 38}, ex)
+    assert ep == 29 and remap_from == 0 and skipped is False
+
+
+def test_episode_merged_season_gate_out_of_total(monkeypatch):
+    """合并季换算仍受总集数上限约束：39 超出 38 → 跳过。"""
+    _on(monkeypatch)
+    ex = {(1, e) for e in range(1, 29)} | {(2, e) for e in range(1, 11)}
+    ep, remap_from, skipped = sub_magnet._normalize_episode(
+        {"name": "剧", "season": 2}, 2, 39, {1: 38}, ex)
+    assert ep == 39 and remap_from == 0 and skipped is True
