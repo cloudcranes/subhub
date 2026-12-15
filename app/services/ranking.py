@@ -6,6 +6,7 @@ import datetime
 
 from core import config
 from core.state import VIDEO_EXTS, _QMAP
+from services import source_pick
 
 _QORDER = {"4320p": 5, "2160p": 4, "1080p": 3, "720p": 2, "576p": 1, "480p": 1}
 
@@ -187,9 +188,10 @@ def features(link, lst):
             eps.add(se)
             _ep_hit = True
     episodes = len(eps) if _ep_hit else (len(videos) if is_pack else 1)
+    attrs = source_pick.parse_candidate(link, videos)
     return {"quality": q, "qscore": _qs(q), "is_pack": is_pack, "episodes": episodes,
             "video_count": len(videos), "total_size": total, "pub_ts": _pub_ts(link.get("pubDate")),
-            "channel": link.get("channel") or ""}
+            "channel": link.get("channel") or "", "attrs": attrs}
 
 
 def score(f, pref="quality", now_ts=None, prefer_quality=""):
@@ -285,6 +287,10 @@ def rank_candidates(cands, topk=8, pref="quality", prefer_quality="", query=""):
     from integrations import pan
     _info_list().clear()
     scored = []
+    try:
+        sp_settings = source_pick.get_settings()
+    except Exception:
+        sp_settings = dict(source_pick.DEFAULT_SETTINGS)
     # P1：先按标题匹配度/已有信号做一次排序再截断，避免候选多于 topk 时"截断发生在
     # 打分之前"——原来直接对 (cands)[:topk] 截断，若列表未按相关性排序会漏掉更好的
     # 候选（top 之外的真命中被丢弃 → 漏转 + 12h 退避）。这里对明显标题不匹配的往后放，
@@ -340,16 +346,40 @@ def rank_candidates(cands, topk=8, pref="quality", prefer_quality="", query=""):
             if lst:
                 item["via"] = "123"
             else:
-                item.update({"valid": False, "err": err or "无 list"})
+                _why = err or "无 list"
+                item.update({"valid": False, "err": _why})
+                try:
+                    source_pick.record_share(sc, c.get("channel") or "未知", False,
+                                             _why, source="probe")
+                except Exception:
+                    pass
                 scored.append(item)
                 continue
         f = features(c, lst)
-        item.update({"valid": True, "score": score(f, pref, prefer_quality=prefer_quality) + (100 if query else 0), "quality": f["quality"],
-                     "episodes": f["episodes"], "is_pack": f["is_pack"],
-                     "total_size": f["total_size"], "lst": lst})
+        try:
+            sp = source_pick.score_share(c, f, settings=sp_settings)
+            base = score(f, pref, prefer_quality=prefer_quality) + (100 if query else 0)
+            item.update({"valid": True, "score": round(base + sp["adjust"], 2),
+                         "quality": f["quality"], "episodes": f["episodes"],
+                         "is_pack": f["is_pack"], "total_size": f["total_size"],
+                         "attrs": sp["attrs"], "score_parts": sp["parts"],
+                         "reasons": sp["reasons"], "health": sp["health"],
+                         "blocked": sp["blocked"], "lst": lst})
+            source_pick.record_share(sc, c.get("channel") or "未知", True,
+                                     source="probe")
+        except Exception:
+            item.update({"valid": True,
+                         "score": score(f, pref, prefer_quality=prefer_quality) + (100 if query else 0),
+                         "quality": f["quality"], "episodes": f["episodes"],
+                         "is_pack": f["is_pack"], "total_size": f["total_size"],
+                         "lst": lst})
         scored.append(item)
     valid = [x for x in scored if x.get("valid")]
     valid.sort(key=lambda x: -x.get("score", 0))
+    if sp_settings.get("skip_failed"):
+        healthy = [x for x in valid if not x.get("blocked")]
+        if healthy:
+            valid = healthy
     return valid, scored
 
 

@@ -20,7 +20,7 @@ import os
 import re
 
 from core import config, db, log
-from services import episode_numbering, episodes, magnet_download, magnet_search, normalize, qbt_local
+from services import episode_numbering, episodes, magnet_download, magnet_search, normalize, qbt_local, source_pick
 
 _YEAR_TAIL_RE = re.compile(r"\s*[（(]\s*(\d{4})\s*[)）]\s*$")
 _PIX_RANK = {"480p": 1, "720p": 2, "1080p": 3, "2160p": 4}
@@ -429,6 +429,29 @@ def plan_for_sub(sub, apply=False):
     best = {}
     quality_cap = _quality_cap(sub)
     max_pack = _max_pack_bytes()
+    try:
+        sp_settings = source_pick.get_settings()
+    except Exception:
+        sp_settings = dict(source_pick.DEFAULT_SETTINGS)
+    sp_rows = []
+
+    def _sp_row(it, sp, **extra):
+        if len(sp_rows) >= 30:
+            return
+        row = {
+            "title": it.get("title") or "",
+            "info_hash": it.get("info_hash") or "",
+            "channel": it.get("source") or "",
+            "seeders": int(it.get("seeders") or 0),
+            "score": sp.get("score", 0),
+            "score_parts": sp.get("parts") or {},
+            "reasons": sp.get("reasons") or [],
+            "attrs": sp.get("attrs") or {},
+            "blocked": bool(sp.get("blocked")),
+        }
+        row.update(extra)
+        sp_rows.append(row)
+
     for it in items:
         title = str(it.get("title") or "")
         magnet = str(it.get("magnet") or "")
@@ -437,11 +460,23 @@ def plan_for_sub(sub, apply=False):
         # 清晰度高于订阅上限的整季包直接跳过，避免 4K 大包占满小磁盘。
         if quality_cap and _quality_rank(title) > quality_cap:
             continue
+        try:
+            sp = source_pick.score_magnet(it, sub, settings=sp_settings)
+        except Exception:
+            sp = {"score": 0, "parts": {}, "reasons": [], "attrs": {},
+                  "blocked": False, "seeders_known": False}
+        allowed, why = source_pick.magnet_allowed(it, sp, settings=sp_settings)
+        if not allowed:
+            _sp_row(it, sp, filtered=why)
+            continue
+        sp_score = float(sp.get("score") or 0)
         files = _pack_files(it, quality_cap)
         if files and max_pack and int(it.get("size_bytes") or 0) > max_pack:
             log.warn("sub_magnet.pack_skip", "too_large %s %s" % (
                 it.get("size_bytes"), title))
+            _sp_row(it, sp, filtered="整季包超过体积上限")
             continue
+        _sp_row(it, sp)
         if files:
             for f in files:
                 for (s, e, known) in f["eps"]:
@@ -467,9 +502,13 @@ def plan_for_sub(sub, apply=False):
                             "to": episodes._label((s, e)),
                         })
                     cur = best.get(key)
-                    if cur is None or f["size_bytes"] > int(cur.get("size") or 0):
+                    _better = (cur is None
+                               or (sp_score, int(f["size_bytes"] or 0))
+                               > (float(cur.get("score") or 0), int(cur.get("size") or 0)))
+                    if _better:
                         best[key] = {"it": it, "file": f["name"],
-                                     "size": int(f["size_bytes"] or 0)}
+                                     "size": int(f["size_bytes"] or 0),
+                                     "score": sp_score}
             continue
         # 逐集磁力
         if not title:
@@ -506,8 +545,14 @@ def plan_for_sub(sub, apply=False):
                 "to": episodes._label((s, ep)),
             })
         cur = best.get(key)
-        if cur is None or _rank_single(it) > _rank_single(cur["it"]):
-            best[key] = {"it": it, "file": None, "size": int(it.get("size_bytes") or 0)}
+        _rank_new = (sp_score, int(it.get("seeders") or 0), int(it.get("size_bytes") or 0))
+        _rank_old = ((float(cur.get("score") or 0),
+                      int((cur.get("it") or {}).get("seeders") or 0),
+                      int(cur.get("size") or 0)) if cur else None)
+        if cur is None or _rank_new > _rank_old:
+            best[key] = {"it": it, "file": None,
+                         "size": int(it.get("size_bytes") or 0),
+                         "score": sp_score}
 
     if not best:
         log.warn("sub_magnet.plan", "no_best items=%d existing=%d led_skip=%d %s" % (
@@ -530,6 +575,7 @@ def plan_for_sub(sub, apply=False):
                  "size_bytes": int(it.get("size_bytes") or 0),
                  "size_text": it.get("size_text") or "",
                  "seeders": int(it.get("seeders") or 0),
+                 "source": it.get("source") or "",
                  "season": int(s), "episode": int(e),
                  "episodes": [], "files": [], "pack": False}
             groups[mag] = g
@@ -563,7 +609,7 @@ def plan_for_sub(sub, apply=False):
         "magnet": magnets,
         "shares": [],
         "shares_count": 0,
-        "ranking": [],
+        "ranking": sp_rows,
         "via": "magnet",
         "ledger_skipped": led_skipped,
         "remapped": sorted(remapped, key=lambda x: (
@@ -645,6 +691,16 @@ def apply_for_sub(sub, job_id=None, cancel=None):
         except Exception as e:
             log.err("sub_magnet.run", e, title)
             r = {"ok": False, "error": str(e)}
+        try:
+            if _h:
+                if r and r.get("ok"):
+                    source_pick.record_magnet(_h, m.get("source") or "未知", True)
+                elif not (r and (r.get("infra") or r.get("skipped") or r.get("stopped"))):
+                    source_pick.record_magnet(
+                        _h, m.get("source") or "未知", False,
+                        str((r or {}).get("error") or "磁力下载失败"))
+        except Exception:
+            pass
         if r and r.get("stopped"):
             try:
                 db.update_job(child, "skipped", "已取消")

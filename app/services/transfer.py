@@ -2703,6 +2703,30 @@ def _movie_shape(r, target_name, ranking_pub):
     return r
 
 
+def _sp_record_share(t, r):
+    """v2.46.0：把 123 分享转存结果写入片源健康记忆（失败不阻断主流程）。"""
+    try:
+        from services import source_pick
+        sc = str((t or {}).get("shareCode") or "")
+        if not sc:
+            return
+        r = r if isinstance(r, dict) else {}
+        moved = len(r.get("moved") or [])
+        skipped = len(r.get("skipped") or [])
+        no_reuse = int(r.get("no_reuse") or 0)
+        if moved > 0 or (skipped > 0 and not no_reuse):
+            ok, err = True, ""
+        elif no_reuse or r.get("error") or r.get("strm_failed") or r.get("msg"):
+            ok = False
+            err = str(r.get("msg") or r.get("error")
+                      or ("无 123 哈希" if no_reuse else "转存失败"))
+        else:
+            return
+        source_pick.record_share(sc, (t or {}).get("channel") or "未知", ok, err)
+    except Exception:
+        pass
+
+
 def _apply_movie(sub, trees, target_name, ranking_pub, job_id=None):
     """F-P1-1：电影订阅按整片转存；逐候选尝试，成功一部即止。"""
     dest = _clouds.dest()
@@ -2721,6 +2745,7 @@ def _apply_movie(sub, trees, target_name, ranking_pub, job_id=None):
             last = dest.move_group(t["tmp"], cat, tgt, picks, True)
         else:
             continue
+        _sp_record_share(t, last)
         if (last or {}).get("moved"):
             return _movie_shape(last, tgt, ranking_pub)
     if last is not None:
@@ -3300,6 +3325,7 @@ def _apply_best(sub, season=None, job_id=None):
                 else:
                     r = _clouds.dest().move_group(t["tmp"], sub["category"], target_name, sh["picks"], True, needed_bytes=need,
                                              share_hash=_share_hash(sh.get("cand") or sh), source="cloudsaver")
+                _sp_record_share(t, r)
                 moved += len(r.get("moved") or [])
                 skipped += len(r.get("skipped") or [])
                 moved_labels += r.get("moved_labels") or []
