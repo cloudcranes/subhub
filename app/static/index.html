@@ -10,12 +10,12 @@
   var p = location.pathname.indexOf('/app/')===0 ? location.pathname.replace(/\/$/,'') : '';
   window.__P = p;
   try { var _tm = localStorage.getItem('subhub.theme'); var _lt = _tm === 'light' || (_tm === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches); if (_lt) { document.documentElement.classList.add('light'); } } catch (e) {}
-  var V='2.45.1'; window.V=V;
+  var V='2.46.0'; window.V=V;
   /* 令牌层必须先于 app.css：app.css 不再声明任何自定义属性，所有 token 与材质开关都来自 tokens.css */
   var tk=document.createElement('link'); tk.rel='stylesheet'; tk.href=p+'/static/css/tokens.css?v='+V; document.head.appendChild(tk);
   var l=document.createElement('link'); l.rel='stylesheet'; l.href=p+'/static/css/app.css?v='+V; document.head.appendChild(l);
   function boot(){
-    ['js/cache.js','js/api.js','js/ui.js','js/pages/dash.js','js/pages/subs.js','js/pages/search.js','js/pages/media.js','js/pages/organize.js','js/pages/tasks.js','js/pages/reap.js','js/pages/diagnosis.js','js/pages/corrections.js','js/pages/heal.js','js/pages/settings.js','js/boot.js'].forEach(function(s){
+    ['js/cache.js','js/api.js','js/ui.js','js/pages/dash.js','js/pages/subs.js','js/pages/search.js','js/pages/media.js','js/pages/organize.js','js/pages/tasks.js','js/pages/reap.js','js/pages/diagnosis.js','js/pages/corrections.js','js/pages/heal.js','js/pages/sources.js','js/pages/settings.js','js/boot.js'].forEach(function(s){
       var e=document.createElement('script'); e.src=p+'/static/'+s+'?v='+V; e.async=false; document.body.appendChild(e);
     });
   }
@@ -46,6 +46,7 @@
       <button data-t="diagnosis"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/><path d="m3 18 9 5 9-5"/></svg><span class="lbl">季结构诊断</span></button>
       <button data-t="corrections"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"/><path d="M7 9h10M7 13h6"/><path d="m15 16 2 2 3-4"/></svg><span class="lbl">纠偏记忆</span></button>
       <button data-t="heal"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-4.35-7-10a4 4 0 0 1 7-2.65A4 4 0 0 1 19 11c0 5.65-7 10-7 10Z"/><path d="M12 8v6M9 11h6"/></svg><span class="lbl">订阅自愈</span></button>
+      <button data-t="sources"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h10M4 17h7"/><path d="m16 14 2.5 3L21 14"/></svg><span class="lbl">片源优选</span></button>
       <button data-t="reap"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg><span class="lbl">本地清理</span></button>
       <button data-t="set"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/></svg><span class="lbl">设置</span></button>
     </nav>
@@ -324,6 +325,21 @@
         <div class="notice">检查只读，不会修改 123 文件；执行改名/去重会先写 manifest（可在库整理页回滚），补集会提交该订阅运行。</div>
         <div id="shsummary"></div>
         <div id="shbody"><div class="empty">加载自愈报告…</div></div>
+      </section>
+
+      <section id="sources">
+        <div class="section-head"><div><p class="small">按编码、HDR、中字、片源与做种数优选候选；记录渠道与候选成败，失败候选在冷却期内降权</p></div>
+          <div class="sub-head-side"><span class="small" id="spupdated"></span>
+            <button class="ghost" onclick="loadSourcePick()">刷新</button></div></div>
+        <div class="card"><div class="card-head"><h2>优选偏好</h2><span class="small">保存后立即作用于下一次预演与磁力规划</span></div>
+          <div id="spsettings" class="small">加载中…</div></div>
+        <div id="spstats" class="reapstats spstats"></div>
+        <div class="card"><div class="card-head"><h2>渠道健康</h2><span class="small">成功率参与候选排序</span></div>
+          <div id="spchannels" class="small">加载中…</div></div>
+        <div class="card"><div class="card-head"><h2>失败候选</h2>
+            <span class="small">冷却期内降权；开启「直接跳过」后不再优先尝试</span>
+            <button class="ghost danger" onclick="spResetHealth()">清空记录</button></div>
+          <div id="spfailures" class="small">加载中…</div></div>
       </section>
 
       <section id="set"><div id="setbody"></div></section>

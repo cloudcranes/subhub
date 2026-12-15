@@ -1431,3 +1431,14 @@ html.light .sh-suggest-line code{color:#0e7490}
 @media(max-width:760px){
   .topbar{gap:8px}.tb-left{overflow:hidden}.tb-title{min-width:0}.tb-left h1{font-size:16px;min-width:0;overflow:hidden;text-overflow:ellipsis}
 }
+
+/* v2.46.0 片源优选 */
+.sp-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px 16px;align-items:end}
+.sp-form .field{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--mut)}
+.sp-form input[type="number"],.sp-form select{padding:7px 9px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.03);color:var(--fg)}
+.sp-rate.ok{color:var(--ok)}.sp-rate.warn{color:var(--warn)}.sp-rate.bad{color:var(--err)}
+.sp-err{max-width:380px;word-break:break-word;color:var(--mut)}
+.plan-rank{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.plan-rank summary{cursor:pointer;font-size:12px;color:var(--mut);user-select:none}
+.plan-rank-row{padding:6px 0;border-bottom:1px dashed var(--line)}
+.plan-rank-row:last-child{border-bottom:0}
