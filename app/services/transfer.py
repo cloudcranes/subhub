@@ -1897,7 +1897,14 @@ def _run_pan(sid, apply, job_id=None):
                         retry=nr, poster=_sub_poster(sub))
             elif skip_kind:
                 hrs = int(config.g("NOSOURCE_RETRY_H", "12") or 12)
-                nr = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + hrs * 3600))
+                # v2.47.0：开播窗口内的 no_source 不退避 12h，改为窗口内加密重试；
+                # 即将开播时提前到开播可检索时刻，避免退避跨过首播窗口。
+                try:
+                    from services import release_calendar as _cal
+                    _retry_at = _cal.retry_ts(sub, time.time(), default_hours=hrs)
+                except Exception:
+                    _retry_at = time.time() + hrs * 3600
+                nr = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(_retry_at))
                 st = "noreuse" if res.get("no_reuse") else ("noepisode" if res.get("no_episode") else "nosource")
                 _prev = str(sub.get("last_status") or "")
                 db.set_pan_sched(sid, last_run=db.now(), last_status=st, fail_count=0, next_retry=nr)

@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from core import config, db, quota, log
 from core.state import AUTO_STATE, HERE
-from services import transfer, schedule, guards, substat
+from services import transfer, schedule, guards, substat, release_calendar
 
 try:
     _MAX = max(1, int(config.g("SCHED_MAX_WORKERS", "3") or 3))
@@ -204,6 +204,12 @@ def _scheduler():
             except Exception as e:
                 _log("sub_heal tick error: %r" % (e,))
 
+            # v2.47.0：追更日历后台刷新（TMDB 播出日期 + 库内已有集；不阻塞调度）
+            try:
+                release_calendar.maybe_refresh()
+            except Exception as e:
+                _log("calendar tick error: %r" % (e,))
+
             if AUTO_STATE["auto"]:
                 now = time.time()
                 # 最早未运行优先；没有 last_run 的排在最前，避免新订阅饿死老订阅。
@@ -225,7 +231,17 @@ def _scheduler():
                                     continue
                             except Exception:
                                 pass
-                        due, _reason = schedule.is_due(s, now, interval=_effective_interval(s))
+                        # v2.47.0：开播感知调度优先（开播窗口加密轮询 / 停更休眠 / 开播到期）；
+                        # 返回 None 时沿用既有 cron / 间隔 / 完成态降频逻辑。
+                        _ov = None
+                        try:
+                            _ov = release_calendar.sched_override(s, now)
+                        except Exception:
+                            _ov = None
+                        if _ov is not None:
+                            due, _reason = _ov
+                        else:
+                            due, _reason = schedule.is_due(s, now, interval=_effective_interval(s))
                         if due:
                             _submit(s["id"])
                     except Exception as e:

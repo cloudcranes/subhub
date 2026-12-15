@@ -14,6 +14,8 @@ _SEARCH = LRUDict(512)   # R-15 有界化
 _DETAIL = LRUDict(1024)  # R-15 有界化
 _POSTER = LRUDict(2048)  # 海报地址独立缓存：订阅页批量拉取不再逐卡打 TMDB
 _AIR = LRUDict(1024)     # R-15 有界化
+_EPISODES = LRUDict(512)  # v2.47.0：分集播出日期缓存（追更日历/开播调度）
+_EP_TTL = 6 * 3600
 _DISCOVER = LRUDict(256)  # M-21：榜单短 TTL 缓存
 _DISCOVER_TTL = 300
 _DISCOVER_KINDS = {"trending": "/trending/tv/week",
@@ -524,6 +526,53 @@ def _max_hole():
         return 3
 
 
+def _episode_rows(data):
+    """把 TMDB /tv/{id}/season/{n} 的 episodes 规范为 [{episode_number,name,air_date}]。"""
+    eps = []
+    for e in (data or {}).get("episodes") or []:
+        try:
+            en = int(e.get("episode_number") or 0)
+        except Exception:
+            en = 0
+        if en <= 0:
+            continue
+        eps.append({
+            "episode_number": en,
+            "name": str(e.get("name") or ""),
+            "air_date": str(e.get("air_date") or "").strip()[:10],
+        })
+    eps.sort(key=lambda x: x["episode_number"])
+    return eps
+
+
+def season_episodes(tv_id, season_number):
+    """一季的分集播出日期（含未播集），失败返回 None；缓存 6h。
+
+    供追更日历/开播感知调度使用；_aired_count 拉到的同季明细也会写入此缓存。
+    """
+    try:
+        tv_id = int(tv_id)
+        season_number = int(season_number)
+    except Exception:
+        return None
+    if tv_id <= 0 or season_number <= 0:
+        return None
+    ck = (tv_id, season_number)
+    now = time.time()
+    hit = _EPISODES.get(ck)
+    if hit and now - hit[1] < _EP_TTL:
+        return hit[0]
+    try:
+        data = _get("/tv/%s/season/%s" % (tv_id, season_number), {})
+    except Exception:
+        data = None
+    if data is None:
+        return None
+    eps = _episode_rows(data)
+    _EPISODES[ck] = (eps, now)
+    return eps
+
+
 def _aired_count(tv_id, season_number, today):
     """该季已播集数（按逐集 air_date 统计）；取不到明细时返回 None。
 
@@ -543,6 +592,10 @@ def _aired_count(tv_id, season_number, today):
         data = None
     if data is None:
         return None   # 查询失败：不写 _AIR（空结果才缓存 None）
+    try:
+        _EPISODES[(int(tv_id), int(season_number))] = (_episode_rows(data), time.time())
+    except Exception:
+        pass
     eps = data.get("episodes") or []
     if not eps:
         _AIR[ck] = (None, time.time())

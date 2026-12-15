@@ -14,6 +14,7 @@ from services.scheduler import _scheduler
 from api import overview, subs, search, cloud, cd2api, tasks, settings, dashboard, feiniu, downloads, review, runtime, xunlei, library, update, heal
 from api import reap as reap_api
 from api import source_pick as source_pick_api
+from api import calendar as calendar_api
 from services import downloader
 
 # D4-P2：/__auth 登录失败限速（内存滑动窗口，按来源 IP）。
@@ -86,7 +87,7 @@ except Exception as _e:
     except Exception:
         pass
 
-_API_GROUPS = (cd2api, overview, search, subs, cloud, feiniu, tasks, settings, reap_api, dashboard, downloads, review, runtime, xunlei, library, update, heal, source_pick_api)
+_API_GROUPS = (cd2api, overview, search, subs, cloud, feiniu, tasks, settings, reap_api, dashboard, downloads, review, runtime, xunlei, library, update, heal, source_pick_api, calendar_api)
 
 # M-11：请求体上限，防止超大 body 打满内存/阻塞处理线程。
 _MAX_BODY = 8 * 1024 * 1024  # 8MB
