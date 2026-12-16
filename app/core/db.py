@@ -708,6 +708,53 @@ def add_pan_sub(name, keyword, category, media_type="tv", interval_hours=3,
                         (name, keyword, category, media_type, interval_hours, now(), rename_regex, rename_repl, ep_template, cron, quality, int(max_episodes_per_run or 0), int(season or 0), int(archived or 0), int(tmdb_id or 0), str(filter_expr or ""), int(episode_offset or 0), str(season_map or "")))
         return cur.lastrowid
 
+
+def add_pan_sub_once(check, name, keyword, category, media_type="tv", interval_hours=3,
+                     rename_regex=None, rename_repl=None, ep_template=None, cron=None,
+                     quality="2160p", max_episodes_per_run=0, season=0, archived=0,
+                     tmdb_id=0, filter_expr="", episode_offset=0, season_map=""):
+    """单事务检查并创建订阅（跨进程幂等）。
+
+    check(subs) 在 BEGIN IMMEDIATE 写锁内收到当前全部订阅行；返回 None/0 表示可创建，
+    返回 (existing_id, tag) 表示已存在、不插入。返回 (sid, created, tag)。
+    """
+    with _lock:
+        c = _tls_conn()
+        outer = not bool(getattr(_TLS, "depth", 0)) and not c.in_transaction
+        try:
+            if outer:
+                c.execute("BEGIN IMMEDIATE")
+            rows = [dict(r) for r in c.execute("SELECT * FROM pan_sub ORDER BY id DESC")]
+            hit = check(rows)
+            if hit:
+                if isinstance(hit, (tuple, list)) and len(hit) >= 2:
+                    existing_id, tag = hit[0], hit[1]
+                else:
+                    existing_id, tag = hit, "existing"
+                if outer:
+                    c.commit()
+                return int(existing_id or 0), False, str(tag or "existing")
+            cur = c.execute(
+                "INSERT INTO pan_sub(name,keyword,category,media_type,interval_hours,created,"
+                "rename_regex,rename_repl,ep_template,cron,quality,max_episodes_per_run,season,"
+                "archived,tmdb_id,filter_expr,episode_offset,season_map) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (name, keyword, category, media_type, interval_hours, now(), rename_regex,
+                 rename_repl, ep_template, cron, quality, int(max_episodes_per_run or 0),
+                 int(season or 0), int(archived or 0), int(tmdb_id or 0),
+                 str(filter_expr or ""), int(episode_offset or 0), str(season_map or "")))
+            sid = cur.lastrowid
+            if outer:
+                c.commit()
+            return sid, True, ""
+        except Exception:
+            if outer:
+                try:
+                    c.rollback()
+                except Exception:
+                    pass
+            raise
+
 def update_pan_sub(sid, **fields):
     allowed = {"name", "keyword", "category", "media_type", "enabled",
                "interval_hours", "rename_regex", "rename_repl", "ep_template", "cron", "quality",

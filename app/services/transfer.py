@@ -1295,8 +1295,24 @@ def _sub_poster(sub):
         return ""
 
 
-def _auto_archive(sid):
-    """完成后自动归档：该季已播集齐全且无未播集时，停用并归档（记录保留）。"""
+def _hold_retry(sid):
+    """暂缓归档的订阅降低重试频率，避免按基础间隔反复空跑。"""
+    try:
+        h = max(1, int(config.g("SUB_DONE_INTERVAL_HOURS", "12") or 12))
+    except Exception:
+        h = 12
+    try:
+        nr = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + h * 3600))
+        db.set_pan_sched(sid, next_retry=nr)
+    except Exception:
+        pass
+
+
+def _auto_archive(sid, now=None, detail=None):
+    """完成后自动归档：该季已播集齐全且无未播集时，停用并归档（记录保留）。
+
+    v2.48.0：归档前交 season_renew 判定是否应自动续订下一季或暂缓归档。
+    """
     try:
         sub = db.get_pan_sub(sid)
         if not sub:
@@ -1304,13 +1320,53 @@ def _auto_archive(sid):
         # force=True：跳过 120s 缓存读，避免拿本轮补齐之前的旧 completion 判定
         r = _substat.describe(sub, force=True).get("completion") or {}
         if r.get("complete") and int(r.get("future") or 0) == 0 and int(r.get("extra") or 0) == 0:
+            ren = {}
+            try:
+                from services import season_renew
+                ren = season_renew.before_archive(sub, r, detail=detail, now=now) or {}
+            except Exception as e:
+                try:
+                    log.warn("transfer.season_renew", e, str(sub.get("name") or sid))
+                except Exception:
+                    pass
+                # 防提前归档开启时异常也保守暂缓，避免 TMDB/续订判定故障导致误归档。
+                try:
+                    from services import season_renew as _sr
+                    _st = _sr.get_settings()
+                    if _st.get("enabled") and _st.get("prevent_early_archive"):
+                        _hold_retry(sid)
+                        return
+                except Exception:
+                    pass
+            if isinstance(ren, dict) and ren.get("allow_archive") is False:
+                try:
+                    log.info("transfer.auto_archive", "hold sid=%s reason=%s"
+                             % (sid, ren.get("reason") or ""))
+                except Exception:
+                    pass
+                _hold_retry(sid)
+                return
             db.update_pan_sub(sid, enabled=0, archived=1)
+            detail_txt = "剧集已全部补齐，已自动停用并归档。"
+            stats = [("进度", "%s/%s 集" % (r.get("existing"), r.get("expected")))]
+            if isinstance(ren, dict) and ren.get("next_sid"):
+                _ns = int(ren.get("next_season") or 0)
+                _nid = ren.get("next_sid")
+                if ren.get("created"):
+                    detail_txt = "本季已补齐并自动归档；已自动创建第 %d 季订阅 #%s。" % (_ns, _nid)
+                    stats.append(("续订", "第 %d 季 #%s" % (_ns, _nid)))
+                elif ren.get("next_status") == "all_seasons":
+                    detail_txt = "本季已补齐并自动归档；下一季由全部季订阅 #%s 覆盖。" % _nid
+                    stats.append(("续订", "全部季 #%s" % _nid))
+                elif ren.get("next_status") == "existing":
+                    detail_txt = "本季已补齐并自动归档；下一季订阅 #%s 已存在。" % _nid
+                    stats.append(("续订", "第 %d 季 #%s" % (_ns, _nid)))
             try:
                 notify.send_task(
                     "archive", sub.get("name"),
-                    "剧集已全部补齐，已自动停用并归档。",
+                    detail_txt,
                     title_suffix="（%s/%s）" % (r.get("existing"), r.get("expected")),
-                    stats=[("进度", "%s/%s 集" % (r.get("existing"), r.get("expected")))],
+                    stats=stats,
                     poster=_sub_poster(sub))
             except Exception:
                 pass
