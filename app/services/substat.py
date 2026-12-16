@@ -360,6 +360,9 @@ def _describe(sub, existing_labels=None, force=False):
                 _s = dict(_s)
                 _s["episode_count"] = _sm[_sn]
                 _s["_season_total"] = _sm[_sn]
+                # 覆盖表已重新定义该季总集数，清掉 TMDB 裁剪残留的未播数，
+                # 避免 season_map 修正后仍被旧 _unaired 卡住完成/归档。
+                _s["_unaired"] = 0
             _rows.append(_s)
         for _sn, _cnt in sorted(_sm.items()):
             if _sn not in _seen_sn:

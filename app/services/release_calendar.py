@@ -305,6 +305,7 @@ def _effective_seasons(sub, detail):
         if sn in sm:
             s["episode_count"] = sm[sn]
             s["_season_total"] = sm[sn]
+            s["_unaired"] = 0
         out.append(s)
     for sn, cnt in sorted(sm.items()):
         if sn not in seen:
@@ -320,6 +321,11 @@ def _effective_seasons(sub, detail):
             })
     out.sort(key=lambda x: _int(x.get("season_number"), 0))
     return out, sm
+
+
+def effective_seasons(sub, detail):
+    """公开给上下季自动续订等模块复用：返回 (有效季列表, {季号: 集数})。"""
+    return _effective_seasons(sub, detail)
 
 
 class _CalendarEpisodes:
