@@ -37,6 +37,11 @@ function subStatus(x) {
   if (st === 'stopping') return ['停止中', 'run'];
   if (st === 'stopped') return ['已停止', 'idle'];
   if (st === 'interrupted') return ['已中断', 'err'];
+  const rel = x.release;
+  if (subType(x) === 'movie' && rel && int(x.enabled) !== 0 && !rel.in_library) {
+    if (rel.state === 'pending') return ['待上映', 'idle'];
+    if (rel.state === 'window' && !['fail', 'error', 'timeout', 'infra', 'sourceerror'].includes(st)) return ['窗口期', 'warn'];
+  }
   const c = x.completion;
   if (c && int(c.expected) > 0) {
     if (c.complete) {
@@ -75,8 +80,21 @@ function subStatusInfo(x) {
   const raw = normStatus(x.last_status);
   const nr = x.next_retry ? '，下次重试 ' + fmtTime(x.next_retry) : '';
   const dot = sc === 'err' ? 'err' : sc === 'warn' ? 'warn' : sc === 'ok' ? 'ok' : sc === 'run' ? 'run' : ((st === '同步中' || st === '计算中…') ? 'run' : 'idle');
+  const rel = x.release || null;
   let tip;
-  if (sc === 'run') tip = '正在执行订阅搜索…';
+  if ((st === '待上映' || st === '窗口期') && rel) {
+    const src = rel.override
+      ? ('手动覆盖 ' + rel.override)
+      : (rel.release_date
+        ? ((rel.release_label || '发行') + ' ' + rel.release_date + (rel.release_region ? '（' + rel.release_region + '）' : ''))
+        : '发行日期未知');
+    if (st === '待上映') {
+      tip = '电影待上映：' + src + '，窗口起点 ' + (rel.release_at || '—') + '，此前休眠等待，不累计失败次数' + nr;
+    } else {
+      tip = '电影处于上映窗口期：' + src + '，窗口至 ' + (rel.window_end_at || '—') + '，窗口内加密轮询' + nr;
+    }
+  }
+  else if (sc === 'run') tip = '正在执行订阅搜索…';
   else if (st === '同步中') tip = '正在读取 TMDB 与库内集数…';
   else if (st === '计算中…') tip = '正在后台统计集数，稍后自动刷新…';
   else if (st === '状态未知') tip = '暂时拿不到 TMDB / 库内状态，稍后会自动重试' + nr;
@@ -132,9 +150,13 @@ function subNext(x) {
   return '尚未运行';
 }
 function syncSeasonField() {
-  const sel = $('#pmt'), f = $('#pseasonField');
-  if (!sel || !f) return;
-  f.style.display = (sel.value === 'movie') ? 'none' : '';
+  const sel = $('#pmt');
+  if (!sel) return;
+  const isMovie = sel.value === 'movie';
+  const f = $('#pseasonField');
+  if (f) f.style.display = isMovie ? 'none' : '';
+  const rf = $('#prelfield');
+  if (rf) rf.style.display = isMovie ? '' : 'none';
 }
 
 function subType(x) {
@@ -796,6 +818,7 @@ function openAddSub() {
             <label class="field span2"><span>剧集命名模板（可选）</span><input id="pet" placeholder="留空默认：剧名 (年份) - SxxExx - 标题 [清晰度].ext；可用 {show}/{year}/{season}/{episode}/{title}/{quality}/{ext}"></label>
             <label class="field"><span>集号偏移（可选）</span><input id="poff" type="number" value="0" step="1" placeholder="如 -170；默认自动按 TMDB 季集数换算"></label>
             <label class="field"><span>季集数覆盖（可选）</span><input id="psmap" placeholder="如 1:28,2:10 或 JSON；优先于 TMDB 季结构"></label>
+            <label class="field" id="prelfield" style="display:none"><span>上映日期覆盖（可选）</span><input id="prel" placeholder="YYYY-MM-DD；留空按 TMDB"></label>
             <div class="field span2">
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                 <button type="button" class="ghost" id="subRenamePreview" onclick="subRenamePreview(this)">命名预览</button>
@@ -908,11 +931,12 @@ async function addPan(btn) {
       rename_repl: $('#prp').value.trim(), ep_template: $('#pet').value.trim(), cron: $('#pcron').value.trim(),
       tmdb_id: int(($('#ptmdb') ? $('#ptmdb').value : '0')) || 0,
       episode_offset: int(($('#poff') ? $('#poff').value : '0')) || 0,
-      season_map: ($('#psmap') ? $('#psmap').value.trim() : '')
+      season_map: ($('#psmap') ? $('#psmap').value.trim() : ''),
+      release_override: ($('#prel') ? $('#prel').value.trim() : '')
     })});
     toast('已添加订阅：' + name, 'ok');
     closeDrawer();
-    ['pn', 'pk', 'prgx', 'prp', 'pet', 'pcron', 'ptmdb', 'psmap'].forEach(id => { const e = $('#' + id); if (e) e.value = ''; });
+    ['pn', 'pk', 'prgx', 'prp', 'pet', 'pcron', 'ptmdb', 'psmap', 'prel'].forEach(id => { const e = $('#' + id); if (e) e.value = ''; });
     loadSubs();
   } catch (e) { toast('添加失败：' + e.message, 'err'); }
   finally { setBusy(btn, false); }
@@ -1460,6 +1484,7 @@ function editSub(id) {
   set('#ptmdb', int(x.tmdb_id) || 0);
   set('#poff', int(x.episode_offset) || 0);
   set('#psmap', x.season_map || '');
+  set('#prel', (x.release && x.release.override) || '');
   syncSeasonField(); cronPreview('pcron', 'pcronPrev');
   syncMtSeg(); syncSubPreview();
 }
@@ -1478,7 +1503,8 @@ async function saveEdit(btn) {
       cron: $('#pcron').value.trim(), rename_regex: $('#prgx').value.trim(), rename_repl: $('#prp').value.trim(),
       ep_template: $('#pet').value.trim(), tmdb_id: int($('#ptmdb').value) || 0,
       episode_offset: int(($('#poff') ? $('#poff').value : '0')) || 0,
-      season_map: ($('#psmap') ? $('#psmap').value.trim() : '')
+      season_map: ($('#psmap') ? $('#psmap').value.trim() : ''),
+      release_override: ($('#prel') ? $('#prel').value.trim() : '')
     })});
     toast('已保存', 'ok'); _EDITING = 0; closeAddSub(); loadSubs();
   } catch (e) { toast('保存失败：' + e.message, 'err'); setBusy(btn, false); }
@@ -1509,6 +1535,7 @@ async function detailSub(id) {
     const r = await api('/api/pan/subscriptions/' + id + '/detail', {timeout: 15000});
     if (!r || !r.ok) { toast('加载详情失败', 'err'); return; }
     const x = r.sub || {}, c = r.completion || {}, jobs = r.jobs || [];
+    const rel = r.release || x.release || null;
     if (r.computing) {
       openDrawer('订阅详情 · ' + (x.name || ('#' + id)),
         '<div class="empty" data-detail-id="' + id + '">正在统计集数（后台计算中，稍后自动刷新）…</div>',
@@ -1519,6 +1546,29 @@ async function detailSub(id) {
     const total = int(c.expected) || int(c.tmdb_total) || 0, ex = int(c.existing), miss = int(c.missing), extra = int(c.extra);
     const pct = total ? Math.min(100, Math.round(ex * 100 / total)) : 0;
     const poster = x.poster ? `<img src="${attr(x.poster)}" alt="">` : `${esc((x.name || '?').slice(0, 1))}`;
+    let relRows = '';
+    if (subType(x) === 'movie' && rel) {
+      const rd = [];
+      if (rel.release_date) {
+        rd.push(esc(rel.release_label || '发行') + ' ' + esc(rel.release_date)
+          + (rel.release_region ? '（' + esc(rel.release_region) + '）' : ''));
+      } else if (rel.error) {
+        rd.push(esc(rel.error));
+      } else {
+        rd.push('发行日期未知');
+      }
+      if (rel.override && rel.release_label !== '手动覆盖') rd.push('手动覆盖');
+      if (rel.in_library) rd.push('已入库');
+      const stLabel = rel.state === 'pending' ? '待上映'
+        : (rel.state === 'window' ? '窗口期'
+          : (rel.state === 'released' ? '已发行' : '未知'));
+      let winTxt = stLabel;
+      if (rel.state === 'pending' && rel.release_at) winTxt += ' · 休眠至 ' + esc(rel.release_at);
+      else if (rel.state === 'window' && rel.window_end_at) winTxt += ' · 窗口至 ' + esc(rel.window_end_at);
+      else if (rel.state === 'released' && rel.window_end_at) winTxt += ' · 结束于 ' + esc(rel.window_end_at);
+      relRows = `<span class="k">上映</span><span>${rd.join(' · ')}</span>
+        <span class="k">发行窗口</span><span>${winTxt}</span>`;
+    }
     let html = `<div class="detail-head"><div class="detail-poster">${poster}</div><div style="min-width:0;flex:1">
       <div style="font-size:16px;font-weight:800">${esc(x.name || '未命名')}</div>
       <div class="detail-meta" style="margin-top:8px">
@@ -1529,6 +1579,7 @@ async function detailSub(id) {
         <span class="k">上次运行</span><span>${esc(fmtTime(x.last_run) || '—')}</span>
         <span class="k">下次</span><span>${esc(subNext(x))}</span>
         <span class="k">TMDB</span><span>${int(x.tmdb_id) ? ('#' + int(x.tmdb_id)) : '未绑定'}</span>
+        ${relRows}
       </div></div></div>`;
     html += `<div class="detail-stats"><div class="ds"><b>${ex}</b><span>已有</span></div><div class="ds"><b>${miss}</b><span>缺集</span></div><div class="ds"><b>${total || '—'}</b><span>总集数</span></div><div class="ds"><b>${extra}</b><span>多余</span></div></div>`;
     if (total) html += `<div class="small">完成度 ${pct}%</div><div class="mpbar" style="margin-top:6px"><i style="width:${pct}%"></i></div>`;
@@ -1653,7 +1704,7 @@ function offerUndo(subs, label) {
   bar.classList.remove('hidden');
   clearTimeout(_UNDO_T); _UNDO_T = setTimeout(function () { bar.classList.add('hidden'); _UNDO_DATA = null; }, 6000);
 }
-function undoPayload(s) { return { name: s.name, keyword: s.keyword, category: s.category, media_type: s.media_type, interval_hours: s.interval_hours, rename_regex: s.rename_regex, rename_repl: s.rename_repl, ep_template: s.ep_template, cron: s.cron, quality: s.quality, max_episodes_per_run: s.max_episodes_per_run, season: s.season, tmdb_id: s.tmdb_id, episode_offset: s.episode_offset, season_map: s.season_map, archived: s.archived, enabled: s.enabled }; }
+function undoPayload(s) { return { name: s.name, keyword: s.keyword, category: s.category, media_type: s.media_type, interval_hours: s.interval_hours, rename_regex: s.rename_regex, rename_repl: s.rename_repl, ep_template: s.ep_template, cron: s.cron, quality: s.quality, max_episodes_per_run: s.max_episodes_per_run, season: s.season, tmdb_id: s.tmdb_id, episode_offset: s.episode_offset, season_map: s.season_map, release_override: s.release_override || (s.release && s.release.override) || '', archived: s.archived, enabled: s.enabled }; }
 async function doUndo() {
   const subs = _UNDO_DATA; if (!subs || !subs.length) return;
   const bar = $('#undoBar'); if (bar) bar.classList.add('hidden'); _UNDO_DATA = null; clearTimeout(_UNDO_T);

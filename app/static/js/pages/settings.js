@@ -43,7 +43,7 @@ const NOTIFY_TYPES = [
   ['ok','转存完成'], ['magnet','磁力下载'], ['partial','部分完成'],
   ['fail','转存失败'], ['error','运行异常'], ['timeout','运行超时'],
   ['stopped','已停止'], ['skip','跳过'], ['pending','等待入库'],
-  ['infra','环境异常'], ['sourceerror','源异常'], ['renew','自动续订'], ['inspection','智能巡检'], ['archive','已归档'],
+  ['infra','环境异常'], ['sourceerror','源异常'], ['renew','自动续订'], ['movie','电影上映'], ['inspection','智能巡检'], ['archive','已归档'],
   ['heartbeat','心跳异常'],
 ];
 const COMMON_ACCOUNT = ['PAN123_USER','PAN123_PASS','CLOUDSAVER_USER','CLOUDSAVER_PASS','JIAOFU_USER','JIAOFU_PASS'];

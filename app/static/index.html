@@ -10,7 +10,7 @@
   var p = location.pathname.indexOf('/app/')===0 ? location.pathname.replace(/\/$/,'') : '';
   window.__P = p;
   try { var _tm = localStorage.getItem('subhub.theme'); var _lt = _tm === 'light' || (_tm === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches); if (_lt) { document.documentElement.classList.add('light'); } } catch (e) {}
-  var V='2.49.0'; window.V=V;
+  var V='2.50.0'; window.V=V;
   /* 令牌层必须先于 app.css：app.css 不再声明任何自定义属性，所有 token 与材质开关都来自 tokens.css */
   var tk=document.createElement('link'); tk.rel='stylesheet'; tk.href=p+'/static/css/tokens.css?v='+V; document.head.appendChild(tk);
   var l=document.createElement('link'); l.rel='stylesheet'; l.href=p+'/static/css/app.css?v='+V; document.head.appendChild(l);
@@ -345,7 +345,7 @@
       </section>
 
       <section id="calendar">
-        <div class="section-head"><div><p class="small">按 TMDB 每集播出时间对照本周追更与缺集；开播窗口内加密轮询，停更/季间休眠</p></div>
+        <div class="section-head"><div><p class="small">按 TMDB 播出/发行时间对照本周追更、缺集与待上映电影；开播与上映窗口内加密轮询，停更/季间/未上映休眠</p></div>
           <div class="sub-head-side"><span class="small" id="calupdated"></span>
             <button class="ghost" onclick="loadCalendar()">刷新</button>
             <button class="act" id="calRun" onclick="calRefresh()">重算日历</button></div></div>
@@ -355,6 +355,8 @@
         <div id="calerrors" class="small" style="display:none"></div>
         <div class="card"><div class="card-head"><h2>追更日历</h2><span class="small">今日与未来播出排期；点击剧名查看订阅</span></div>
           <div id="caldays" class="small">加载中…</div></div>
+        <div class="card"><div class="card-head"><h2>待上映电影</h2><span class="small" id="calmoviesum"></span></div>
+          <div id="calmovies" class="small">加载中…</div></div>
         <div class="card"><div class="card-head"><h2>缺集与逾期</h2><span class="small" id="calmissum"></span></div>
           <div id="calmissing" class="small">加载中…</div></div>
       </section>
