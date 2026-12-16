@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from core import config, db, quota, log
 from core.state import AUTO_STATE, HERE
-from services import transfer, schedule, guards, substat, release_calendar
+from services import transfer, schedule, guards, substat, release_calendar, inspection
 
 try:
     _MAX = max(1, int(config.g("SCHED_MAX_WORKERS", "3") or 3))
@@ -209,6 +209,12 @@ def _scheduler():
                 release_calendar.maybe_refresh()
             except Exception as e:
                 _log("calendar tick error: %r" % (e,))
+
+            # v2.49.0：智能巡检摘要（只读已持久化状态，不阻塞调度）
+            try:
+                inspection.maybe_run_scheduled()
+            except Exception as e:
+                _log("inspection tick error: %r" % (e,))
 
             if AUTO_STATE["auto"]:
                 now = time.time()

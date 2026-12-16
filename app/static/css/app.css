@@ -1479,3 +1479,14 @@ html.light .cal-errors b{color:#991b1b}
   .cal-date{flex:none;flex-direction:row;gap:8px;align-items:baseline}
   .cal-item{align-items:flex-start;flex-wrap:wrap}
 }
+
+/* v2.49.0 智能巡检与报告 */
+.inspect-item{border:1px solid var(--line);border-radius:11px;padding:12px 14px;background:rgba(255,255,255,.02);display:flex;flex-direction:column;gap:6px}
+.inspect-item+.inspect-item{margin-top:9px}
+.inspect-item-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.inspect-item-head b{font-size:13px;word-break:break-word}
+.inspect-detail{color:var(--mut);line-height:1.6;word-break:break-word}
+.inspect-actions{display:flex;gap:8px;flex-wrap:wrap}
+#inspectitems .empty{margin-top:6px}
+html.light .inspect-item{background:rgba(16,28,45,.02)}
+@media(max-width:760px){.inspect-item{padding:11px 12px}.inspect-actions .btn-mini,.inspect-actions .ghost{min-height:36px}}
