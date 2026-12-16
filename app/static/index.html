@@ -10,12 +10,12 @@
   var p = location.pathname.indexOf('/app/')===0 ? location.pathname.replace(/\/$/,'') : '';
   window.__P = p;
   try { var _tm = localStorage.getItem('subhub.theme'); var _lt = _tm === 'light' || (_tm === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches); if (_lt) { document.documentElement.classList.add('light'); } } catch (e) {}
-  var V='2.48.0'; window.V=V;
+  var V='2.49.0'; window.V=V;
   /* 令牌层必须先于 app.css：app.css 不再声明任何自定义属性，所有 token 与材质开关都来自 tokens.css */
   var tk=document.createElement('link'); tk.rel='stylesheet'; tk.href=p+'/static/css/tokens.css?v='+V; document.head.appendChild(tk);
   var l=document.createElement('link'); l.rel='stylesheet'; l.href=p+'/static/css/app.css?v='+V; document.head.appendChild(l);
   function boot(){
-    ['js/cache.js','js/api.js','js/ui.js','js/pages/dash.js','js/pages/subs.js','js/pages/search.js','js/pages/media.js','js/pages/organize.js','js/pages/tasks.js','js/pages/reap.js','js/pages/diagnosis.js','js/pages/corrections.js','js/pages/heal.js','js/pages/sources.js','js/pages/calendar.js','js/pages/settings.js','js/boot.js'].forEach(function(s){
+    ['js/cache.js','js/api.js','js/ui.js','js/pages/dash.js','js/pages/subs.js','js/pages/search.js','js/pages/media.js','js/pages/organize.js','js/pages/tasks.js','js/pages/reap.js','js/pages/diagnosis.js','js/pages/corrections.js','js/pages/heal.js','js/pages/sources.js','js/pages/calendar.js','js/pages/inspect.js','js/pages/settings.js','js/boot.js'].forEach(function(s){
       var e=document.createElement('script'); e.src=p+'/static/'+s+'?v='+V; e.async=false; document.body.appendChild(e);
     });
   }
@@ -43,6 +43,7 @@
       <div class="ng">运行</div>
       <button data-t="tasks"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span class="lbl">任务</span></button>
       <div class="ng">系统</div>
+      <button data-t="inspect"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2h6v2"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/></svg><span class="lbl">智能巡检</span></button>
       <button data-t="calendar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/><path d="M8 14h2M14 14h2M8 17h2"/></svg><span class="lbl">追更日历</span></button>
       <button data-t="diagnosis"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/><path d="m3 18 9 5 9-5"/></svg><span class="lbl">季结构诊断</span></button>
       <button data-t="corrections"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"/><path d="M7 9h10M7 13h6"/><path d="m15 16 2 2 3-4"/></svg><span class="lbl">纠偏记忆</span></button>
@@ -356,6 +357,27 @@
           <div id="caldays" class="small">加载中…</div></div>
         <div class="card"><div class="card-head"><h2>缺集与逾期</h2><span class="small" id="calmissum"></span></div>
           <div id="calmissing" class="small">加载中…</div></div>
+      </section>
+
+      <section id="inspect">
+        <div class="section-head"><div><p class="small">定时汇总订阅、季结构、纠偏、任务、片源与磁盘状态；生成分级异常清单与一键处理入口</p></div>
+          <div class="sub-head-side"><span class="small" id="inspupdated"></span>
+            <button class="ghost" onclick="loadInspection()">刷新</button>
+            <button class="act" id="inspRun" onclick="inspRun()">立即巡检</button></div></div>
+        <div class="card"><div class="card-head"><h2>巡检设置</h2><span class="small">保存后作用于下一次定时巡检与通知摘要</span></div>
+          <div id="inspsettings" class="small">加载中…</div></div>
+        <div id="inspstats" class="reapstats"></div>
+        <div id="insperrors" class="small" style="display:none"></div>
+        <div class="card"><div class="card-head"><h2>子系统状态</h2><span class="small">单个数据源失败不影响其余巡检项</span></div>
+          <div id="inspsources" class="small">加载中…</div></div>
+        <div class="card"><div class="card-head"><h2>异常清单</h2><span class="small" id="inspcount"></span></div>
+          <div class="chips" id="inspfilters">
+            <button type="button" class="chip on" data-sev="all" aria-pressed="true" onclick="inspSetFilter('all',this)">全部</button>
+            <button type="button" class="chip" data-sev="error" aria-pressed="false" onclick="inspSetFilter('error',this)">错误</button>
+            <button type="button" class="chip" data-sev="warn" aria-pressed="false" onclick="inspSetFilter('warn',this)">警告</button>
+            <button type="button" class="chip" data-sev="info" aria-pressed="false" onclick="inspSetFilter('info',this)">提示</button>
+          </div>
+          <div id="inspectitems" class="small">加载中…</div></div>
       </section>
 
       <section id="set"><div id="setbody"></div></section>
