@@ -231,19 +231,50 @@ def _scheduler():
                     try:
                         # 失败退避：未到 next_retry 直接跳过
                         nr = s.get("next_retry")
+                        _ov_pre = None
                         if nr:
                             try:
                                 if time.mktime(time.strptime(nr, "%Y-%m-%d %H:%M:%S")) > now:
-                                    continue
+                                    # v2.50.0：电影上映窗口守卫可能因覆盖/报告/设置变化提前到期，
+                                    # 先让守卫判定；未到期或仍待上映则继续按 next_retry 休眠。
+                                    if str(s.get("media_type") or "").strip().lower() == "movie":
+                                        try:
+                                            _ov_pre = release_calendar.sched_override(s, now)
+                                        except Exception:
+                                            _ov_pre = None
+                                        if _ov_pre is not None:
+                                            if not _ov_pre[0]:
+                                                continue
+                                            try:
+                                                _woke = release_calendar.clear_pending_movie_wake(s, nr=nr)
+                                            except Exception:
+                                                _woke = False
+                                            if not _woke:
+                                                # next_retry 是失败退避/源站退避等普通退避，尊重它
+                                                continue
+                                            s["next_retry"] = ""
+                                        elif release_calendar.is_movie_pending_wake(s, nr):
+                                            # 守卫已不适用（已发行/已入库/报告异常/守卫关闭/改名）：
+                                            # 清掉旧的待上映唤醒，交回常规调度与失败退避。
+                                            try:
+                                                release_calendar.clear_pending_movie_wake(s, nr=nr)
+                                            except Exception:
+                                                pass
+                                            s["next_retry"] = ""
+                                        else:
+                                            continue
+                                    else:
+                                        continue
                             except Exception:
                                 pass
                         # v2.47.0：开播感知调度优先（开播窗口加密轮询 / 停更休眠 / 开播到期）；
                         # 返回 None 时沿用既有 cron / 间隔 / 完成态降频逻辑。
-                        _ov = None
-                        try:
-                            _ov = release_calendar.sched_override(s, now)
-                        except Exception:
-                            _ov = None
+                        _ov = _ov_pre
+                        if _ov is None:
+                            try:
+                                _ov = release_calendar.sched_override(s, now)
+                            except Exception:
+                                _ov = None
                         if _ov is not None:
                             due, _reason = _ov
                         else:

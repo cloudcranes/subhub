@@ -189,6 +189,7 @@ _TASK_ST = {
     "infra":       ("🛠️", "环境异常"),
     "sourceerror": ("📡", "源异常"),
     "renew":       ("🔁", "自动续订"),
+    "movie":       ("🎬", "电影上映"),
     "inspection":  ("🩺", "智能巡检"),
     "archive":     ("📦", "已归档"),
     "heartbeat":   ("⚠️", "心跳异常"),

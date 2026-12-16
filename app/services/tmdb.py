@@ -1,4 +1,5 @@
 """TMDB lookup: search titles and fetch full TV/movie details."""
+import datetime
 import json
 import os
 import re
@@ -16,6 +17,12 @@ _POSTER = LRUDict(2048)  # 海报地址独立缓存：订阅页批量拉取不�
 _AIR = LRUDict(1024)     # R-15 有界化
 _EPISODES = LRUDict(512)  # v2.47.0：分集播出日期缓存（追更日历/开播调度）
 _EP_TTL = 6 * 3600
+_RELEASE = LRUDict(512)  # v2.50.0：电影发行日期缓存（上映窗口守卫）
+_RELEASE_TTL = 12 * 3600
+_RELEASE_SCHEMA = 1
+_RELEASE_REGIONS = ("CN", "HK", "TW", "US")
+_RELEASE_TYPE_KIND = {1: "premiere", 2: "theatrical", 3: "theatrical",
+                      4: "digital", 5: "physical", 6: "tv"}
 _DISCOVER = LRUDict(256)  # M-21：榜单短 TTL 缓存
 _DISCOVER_TTL = 300
 _DISCOVER_KINDS = {"trending": "/trending/tv/week",
@@ -780,6 +787,169 @@ def details(title, media_type="tv", tmdb_id=0):
     _DETAIL[ck] = (out, now)
     _disk_put(ck, out)
     return out
+
+
+def _release_dates_map(data, regions=None):
+    """把 /movie/{id}/release_dates 响应整理为 {地区: {类型: 最早日期}}。
+
+    仅保留关注地区（默认 CN/HK/TW/US），类型合并为 premiere / theatrical /
+    digital / physical / tv；日期只认合法的 YYYY-MM-DD。
+    """
+    want = set(regions or _RELEASE_REGIONS)
+    out = {}
+    for block in (data or {}).get("results") or []:
+        if not isinstance(block, dict):
+            continue
+        cc = str(block.get("iso_3166_1") or "").strip().upper()
+        if not cc or cc not in want:
+            continue
+        row = out.setdefault(cc, {})
+        for rd in block.get("release_dates") or []:
+            if not isinstance(rd, dict):
+                continue
+            date = str(rd.get("release_date") or "").strip()[:10]
+            if len(date) != 10:
+                continue
+            try:
+                datetime.date.fromisoformat(date)
+            except Exception:
+                continue
+            try:
+                rtype = int(rd.get("type") or 0)
+            except Exception:
+                rtype = 0
+            kind = _RELEASE_TYPE_KIND.get(rtype)
+            if not kind:
+                continue
+            cur = row.get(kind)
+            if not cur or date < cur:
+                row[kind] = date
+    return out
+
+
+def _pick_movie_release(by_region, regions=None):
+    """按地区优先级挑选电影可观看发行日期。
+
+    优先取 CN/HK/TW/US 中最早的数字/实体/电视发行（同日按区域顺序），
+    全无时回退最早的院线/首映日期；同时给出各类别的最早日期用于展示。
+    """
+    order = [str(r or "").strip().upper() for r in (regions or _RELEASE_REGIONS)
+             if str(r or "").strip()] or list(_RELEASE_REGIONS)
+    prio = {"digital": 0, "physical": 1, "tv": 2, "theatrical": 3, "premiere": 4}
+    best = None
+    for kind in ("digital", "physical", "tv"):
+        for ri, cc in enumerate(order):
+            date = (by_region.get(cc) or {}).get(kind)
+            if not date:
+                continue
+            cand = (date, prio[kind], ri, cc, kind)
+            if best is None or cand < best:
+                best = cand
+    if best is None:
+        for kind in ("theatrical", "premiere"):
+            for ri, cc in enumerate(order):
+                date = (by_region.get(cc) or {}).get(kind)
+                if not date:
+                    continue
+                cand = (date, prio[kind], ri, cc, kind)
+                if best is None or cand < best:
+                    best = cand
+    picks = {"digital_date": "", "physical_date": "", "theatrical_date": ""}
+    for kind, key in (("digital", "digital_date"), ("physical", "physical_date"),
+                      ("theatrical", "theatrical_date")):
+        vals = []
+        for ri, cc in enumerate(order):
+            date = (by_region.get(cc) or {}).get(kind)
+            if date:
+                vals.append((date, ri))
+        if vals:
+            vals.sort()
+            picks[key] = vals[0][0]
+    return {
+        "date": best[0] if best else "",
+        "kind": best[4] if best else "",
+        "region": best[3] if best else "",
+        **picks,
+    }
+
+
+def movie_release(title, tmdb_id=0, regions=None, now=None):
+    """获取电影发行日期并选出可观看发行日（v2.50.0 电影上映窗口守卫）。
+
+    返回 dict（永不抛异常）：
+      ok / error / tmdb_id / title / date / kind / region /
+      digital_date / physical_date / theatrical_date / regions / fetched_ts
+    未配置 TMDB 或条目无法解析时 ok=False；接口成功但无日期时 ok=True 且 date=""。
+    12h 内存+磁盘缓存；请求失败时回落上次成功缓存。
+    """
+    title = (title or "").strip()
+    try:
+        tmdb_id = int(tmdb_id or 0)
+    except Exception:
+        tmdb_id = 0
+    now = time.time() if now is None else float(now)
+    base = {
+        "ok": False, "error": "", "tmdb_id": tmdb_id, "title": title,
+        "date": "", "kind": "", "region": "",
+        "digital_date": "", "physical_date": "", "theatrical_date": "",
+        "regions": {}, "fetched_ts": int(now),
+    }
+    if not _key() or (not title and not tmdb_id):
+        out = dict(base)
+        out["error"] = "TMDB 未配置"
+        return out
+    regs = tuple(str(r or "").strip().upper() for r in (regions or _RELEASE_REGIONS)
+                 if str(r or "").strip()) or _RELEASE_REGIONS
+    ck = ("movie_release", title, tmdb_id, ".".join(regs), _RELEASE_SCHEMA)
+    hit = _RELEASE.get(ck)
+    if hit and now - hit[1] < _RELEASE_TTL:
+        return dict(hit[0])
+    fresh = _disk_fresh(ck, now)
+    if isinstance(fresh, dict):
+        _RELEASE[ck] = (fresh, now)
+        return dict(fresh)
+    item = None
+    try:
+        item = _search_item(title, "movie", tmdb_id)
+    except Exception:
+        item = None
+    if item is None:
+        cached = _disk_val(_disk_entry(ck))
+        if isinstance(cached, dict):
+            _RELEASE[ck] = (cached, now - _TTL + 600)
+            return dict(cached)
+        out = dict(base)
+        out["error"] = "TMDB 未匹配"
+        return out
+    mid = tmdb_id or _override_id(title) or item.get("id")
+    if not mid:
+        cached = _disk_val(_disk_entry(ck))
+        if isinstance(cached, dict):
+            _RELEASE[ck] = (cached, now - _TTL + 600)
+            return dict(cached)
+        out = dict(base)
+        out["error"] = "TMDB 条目缺少 id"
+        return out
+    data = _get("/movie/%s/release_dates" % mid, {})
+    if data is None:
+        cached = _disk_val(_disk_entry(ck))
+        if isinstance(cached, dict):
+            _RELEASE[ck] = (cached, now - _TTL + 600)
+            return dict(cached)
+        out = dict(base)
+        out["error"] = "TMDB 发行日期获取失败"
+        return out
+    by_region = _release_dates_map(data, regs)
+    picked = _pick_movie_release(by_region, regs)
+    out = dict(base)
+    out.update({
+        "ok": True, "error": "", "tmdb_id": int(mid), "title": title,
+        "regions": by_region, "fetched_ts": int(now),
+    })
+    out.update(picked)
+    _RELEASE[ck] = (out, now)
+    _disk_put(ck, out)
+    return dict(out)
 
 
 def _poster_url(path):

@@ -17,7 +17,7 @@ from core.errtext import safe_err
 from core.cache import LRUDict
 from integrations import pan, pan123
 from services import transfer, normalize, tmdb, substat, schedule, rulesets
-from services import episode_numbering, episode_learning, season_diagnosis
+from services import episode_numbering, episode_learning, season_diagnosis, release_calendar
 
 # ── 有界运行池（R-10 / 线程建池 + M-06 全局配额）──────────────────────────────
 # 手动「执行」、批量执行、手动分享转存都不再裸起 threading.Thread（无上限）。
@@ -565,6 +565,14 @@ def _h_sub_list(h, path, method, q, body, mg):
             s["cooldown_left"] = int(_cdt)
             s["cooldown_until"] = int(time.time() + _cdt)
             s["cooldown_msg"] = "上一次运行收尾中，约 %d 秒后可重试" % int(_cdt)
+        if str(s.get("media_type") or "tv").strip().lower() == "movie":
+            try:
+                _rel = release_calendar.movie_entry_for(s)
+                s["release"] = _rel
+                if not s.get("poster") and isinstance(_rel, dict) and _rel.get("poster"):
+                    s["poster"] = _rel.get("poster")
+            except Exception:
+                s["release"] = None
     h._json(200, subs)
     return True
 
@@ -689,6 +697,12 @@ def _h_sub_create(h, path, method, q, body, mg):
     if _e:
         h._json(400, {"ok": False, "error": _e})
         return True
+    rel_ovr = ""
+    if "release_override" in body:
+        rel_ovr, _re = release_calendar.validate_movie_date(body.get("release_override"))
+        if _re:
+            h._json(400, {"ok": False, "error": _re})
+            return True
     interval, _e = _int_field(body, "interval_hours", 3, 1, 8760)
     if _e:
         h._json(400, {"ok": False, "error": _e})
@@ -747,6 +761,15 @@ def _h_sub_create(h, path, method, q, body, mg):
                          (body.get("ep_template") or None), (cron or None),
                          quality, max_ep, season, archived, tmdb_id, filter_expr,
                          episode_offset, season_map)
+    if rel_ovr and mt == "movie":
+        _d, _oe = release_calendar.set_movie_override(sid, rel_ovr)
+        if _oe:
+            try:
+                db.del_pan_sub(int(sid))
+            except Exception:
+                pass
+            h._json(500, {"ok": False, "error": _oe})
+            return True
     h._json(200, {"id": sid})
     return True
 
@@ -792,6 +815,13 @@ def _h_sub_update(h, path, method, q, body, mg):
             h._json(400, {"ok": False, "error": _e})
             return True
         fields["media_type"] = _mt
+    has_rel_ovr = "release_override" in body
+    rel_ovr = ""
+    if has_rel_ovr:
+        rel_ovr, _re = release_calendar.validate_movie_date(body.get("release_override"))
+        if _re:
+            h._json(400, {"ok": False, "error": _re})
+            return True
     if "quality" in fields:
         fields["quality"] = fields["quality"] if fields["quality"] in ("2160p", "1080p", "auto") else "2160p"
     if "cron" in fields and not fields["cron"]:
@@ -824,7 +854,32 @@ def _h_sub_update(h, path, method, q, body, mg):
     if fields.get("cron") and not schedule.cron_valid(fields["cron"]):
         h._json(400, {"ok": False, "error": "cron 语法无效: " + fields["cron"]})
         return True
-    db.update_pan_sub(int(mg.group(1)), **fields)
+    _sid = int(mg.group(1))
+    _cur_sub = db.get_pan_sub(_sid) or {}
+    _final_mt = str(fields.get("media_type") or _cur_sub.get("media_type") or "tv").strip().lower()
+    if _cur_sub:
+        try:
+            if str(_cur_sub.get("media_type") or "").strip().lower() == "movie":
+                release_calendar.clear_pending_movie_wake(_cur_sub)
+        except Exception:
+            pass
+        if has_rel_ovr:
+            if _final_mt == "movie":
+                _d, _oe = release_calendar.set_movie_override(_sid, rel_ovr)
+                if _oe:
+                    h._json(500, {"ok": False, "error": _oe})
+                    return True
+            elif release_calendar.get_movie_override(_sid):
+                _d, _oe = release_calendar.set_movie_override(_sid, "")
+                if _oe:
+                    h._json(500, {"ok": False, "error": _oe})
+                    return True
+        elif _final_mt != "movie" and str(_cur_sub.get("media_type") or "").strip().lower() == "movie":
+            _d, _oe = release_calendar.set_movie_override(_sid, "")
+            if _oe:
+                h._json(500, {"ok": False, "error": _oe})
+                return True
+    db.update_pan_sub(_sid, **fields)
     h._json(200, {"ok": True})
     return True
 
@@ -901,7 +956,14 @@ def _h_export(h, path, method, q, body, mg):
             "interval_hours", "rename_regex", "rename_repl", "ep_template", "cron",
             "quality", "max_episodes_per_run", "season", "tmdb_id", "filter_expr",
             "episode_offset", "season_map")
-    items = [{k: s.get(k) for k in keys} for s in db.list_pan_subs()]
+    items = []
+    for s in db.list_pan_subs():
+        it = {k: s.get(k) for k in keys}
+        try:
+            it["release_override"] = release_calendar.get_movie_override(s.get("id")) or None
+        except Exception:
+            it["release_override"] = None
+        items.append(it)
     h._json(200, {"ok": True, "count": len(items), "items": items})
     return True
 
@@ -922,6 +984,7 @@ def _h_import(h, path, method, q, body, mg):
     except Exception:
         pass
     created, skipped, errors, adjusted = 0, 0, [], []
+    pending_ovr = []
     # M-24：整批写入包在单个 connx() 事务里（一次提交/回滚），不再逐条独立提交；
     # 顶层 ok 反映"零失败"——任一校验/写入出错即 ok=false，自动化不会误判成功。
     _SQL = ("INSERT INTO pan_sub(name,keyword,category,media_type,interval_hours,created,"
@@ -950,6 +1013,11 @@ def _h_import(h, path, method, q, body, mg):
                     media_type, _me = _media_type_field(it)
                     if _me:
                         errors.append({"name": nm, "msg": _me})
+                        continue
+                    rel_ovr, _roe = release_calendar.validate_movie_date(
+                        it.get("release_override"))
+                    if _roe:
+                        errors.append({"name": nm, "msg": _roe})
                         continue
                     season, _se = _int_field(it, "season", 0, 0, 10000)
                     if _se:
@@ -1018,7 +1086,7 @@ def _h_import(h, path, method, q, body, mg):
                         _enabled = 1 if int(it.get("enabled", 1)) else 0
                     except Exception:
                         _enabled = 1
-                    _c.execute(_SQL, (
+                    _cur = _c.execute(_SQL, (
                         nm, kw, category, media_type,
                         interval_h, db.now(),
                         (it.get("rename_regex") or None), (it.get("rename_repl") or None),
@@ -1026,6 +1094,13 @@ def _h_import(h, path, method, q, body, mg):
                         quality, max_ep_v,
                         season, archived_v, tmdb_id,
                         _fe, _enabled, episode_offset_v, season_map_v))
+                    if media_type == "movie" and rel_ovr:
+                        try:
+                            _new_id = int(_cur.lastrowid or 0)
+                        except Exception:
+                            _new_id = 0
+                        if _new_id > 0:
+                            pending_ovr.append((_new_id, rel_ovr, nm))
                     existing.add(key)
                     created += 1
                 except Exception as e:
@@ -1033,6 +1108,17 @@ def _h_import(h, path, method, q, body, mg):
     except Exception as e:
         # 事务级失败：connx 已整体回滚，顶层 ok=false。
         errors.append({"msg": "import transaction failed: %s" % e})
+    else:
+        for _osid, _odate, _oname in pending_ovr:
+            _d, _oe = release_calendar.set_movie_override(_osid, _odate)
+            if _oe:
+                # 覆盖写入失败时回滚新建的订阅，避免重复导入被去重跳过而永久丢失覆盖。
+                try:
+                    db.del_pan_sub(int(_osid))
+                    created -= 1
+                except Exception:
+                    pass
+                errors.append({"name": _oname, "msg": "release_override: " + _oe})
     h._json(200, {"ok": len(errors) == 0, "created": created,
                   "skipped": skipped, "adjusted": adjusted, "errors": errors})
     return True
@@ -1085,7 +1171,14 @@ def _h_sub_detail(h, path, method, q, body, mg):
                          "message": r.get("message")})
     except Exception:
         pass
+    _release = None
+    if str(sub_.get("media_type") or "tv").strip().lower() == "movie":
+        try:
+            _release = release_calendar.movie_entry_for(sub_)
+        except Exception:
+            _release = None
     h._json(200, {"ok": True, "sub": sub_, "completion": completion,
+                  "release": _release,
                   "computing": computing, "jobs": jobs})
     return True
 

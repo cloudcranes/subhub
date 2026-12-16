@@ -33,9 +33,9 @@ function calRenderSettings(st) {
   CAL_SET_KEY = key;
   el.dataset.ready = '1';
   el.innerHTML = `<div class="sp-form cal-form">
-    <label class="field"><span>播出日可检索延迟（小时，0-72）</span>
+    <label class="field"><span>播出/上映日可检索延迟（小时，0-72）</span>
       <input id="caldelay" type="number" min="0" max="72" value="${int(s.air_delay_hours)}"></label>
-    <label class="field"><span>开播窗口（小时，1-72）</span>
+    <label class="field"><span>开播/上映窗口（小时，1-72）</span>
       <input id="calwin" type="number" min="1" max="72" value="${int(s.air_window_hours) || 24}"></label>
     <label class="field"><span>窗口内轮询（分钟，10-720）</span>
       <input id="calpoll" type="number" min="10" max="720" value="${int(s.air_poll_minutes) || 60}"></label>
@@ -48,6 +48,7 @@ function calRenderSettings(st) {
     <label class="field"><span>最长休眠（小时，1-720）</span>
       <input id="calmaxhib" type="number" min="1" max="720" value="${int(s.max_hibernate_hours) || 168}"></label>
     <label class="setcheck"><input type="checkbox" id="calenabled" ${calBool(s.enabled) ? 'checked' : ''}>启用开播感知调度</label>
+    <label class="setcheck"><input type="checkbox" id="calmovieenabled" ${calBool(s.movie_enabled) ? 'checked' : ''}>启用电影上映窗口守卫</label>
     <label class="setcheck"><input type="checkbox" id="calhib" ${calBool(s.hibernate) ? 'checked' : ''}>停更 / 季间自动休眠</label>
   </div>
   <div class="form-actions"><button class="act" id="calSave" onclick="calSaveSettings()">保存设置</button></div>`;
@@ -157,6 +158,65 @@ function calRenderMissing(r) {
     + ((r && r.missing_truncated) ? '<div class="small mt-2">仅显示最近 ' + list.length + ' 条。</div>' : '');
 }
 
+function calRenderMovies(r) {
+  const el = $('#calmovies');
+  const sm = $('#calmoviesum');
+  if (!el) return;
+  const list = Object.values((r && r.movies) || {});
+  const rank = x => x.state === 'window' ? 0 : (x.state === 'pending' ? 1 : (x.state === 'released' ? 2 : 3));
+  list.sort((a, b) => {
+    const d = rank(a) - rank(b);
+    if (d) return d;
+    return int(a.release_ts) - int(b.release_ts);
+  });
+  const s = (r && r.summary) || {};
+  if (sm) {
+    sm.textContent = list.length
+      ? ('待上映 ' + int(s.movies_pending) + ' · 窗口期 ' + int(s.movies_window)
+        + ' · 已发行 ' + int(s.movies_released) + ' · 未知 ' + int(s.movies_unknown)
+        + (int(s.movies_in_library) ? ' · 已入库 ' + int(s.movies_in_library) : ''))
+      : '';
+  }
+  if (!list.length) {
+    el.innerHTML = '<div class="empty">暂无电影订阅；在订阅页添加电影后可跟踪上映窗口。</div>';
+    return;
+  }
+  const meta = {
+    pending: ['待上映', 'info'],
+    window: ['窗口期', 'warn'],
+    released: ['已发行', 'ok'],
+    unknown: ['未知', 'idle'],
+  };
+  el.innerHTML = list.map(x => {
+    const mm = meta[x.state] || [x.state || '', 'info'];
+    const poster = x.poster ? `<img class="cal-poster" src="${attr(x.poster)}" alt="" loading="lazy">` : '';
+    const parts = [];
+    if (x.release_date) {
+      parts.push(esc(x.release_label || '发行') + ' ' + esc(x.release_date));
+    } else if (x.error) {
+      parts.push(esc(x.error));
+    } else {
+      parts.push('发行日期未知');
+    }
+    if (x.release_region) parts.push('地区 ' + esc(x.release_region));
+    if (x.override && x.release_label !== '手动覆盖') parts.push('手动覆盖');
+    if (x.state === 'pending' && x.release_at) parts.push('休眠至 ' + esc(x.release_at));
+    if (x.state === 'window' && x.window_end_at) parts.push('窗口至 ' + esc(x.window_end_at));
+    if (x.in_library) parts.push('已入库');
+    if (x.scan_error) parts.push('库内扫描失败');
+    let stateTxt = mm[0];
+    if (x.state === 'pending' && x.release_at) stateTxt += ' · 休眠';
+    return `<div class="cal-item">
+      ${poster}
+      <div class="cal-item-main">
+        <button type="button" class="cal-name" onclick="calOpenSub(${int(x.sid)})" title="查看订阅">${esc(x.name || '')}</button>
+        <span class="small cal-epname">${parts.join(' · ')}</span>
+      </div>
+      <span class="cal-state ${mm[1]}">${esc(stateTxt)}</span>
+    </div>`;
+  }).join('');
+}
+
 function calRender() {
   const st = CAL_STATE || {};
   const todayStr = calTodayStr();
@@ -172,11 +232,14 @@ function calRender() {
     const msum = $('#calmissum'); if (msum) msum.textContent = '';
     const errs = $('#calerrors'); if (errs) { errs.innerHTML = ''; errs.style.display = 'none'; }
     const d = $('#caldays'); if (d) d.innerHTML = '<div class="empty">尚无日历报告，点「重算日历」生成（后台执行，可能需要一两分钟）。</div>';
+    const mv = $('#calmovies'); if (mv) mv.innerHTML = '<div class="empty">尚无日历报告，点「重算日历」生成。</div>';
+    const mvsum = $('#calmoviesum'); if (mvsum) mvsum.textContent = '';
     const m = $('#calmissing'); if (m) m.innerHTML = '<div class="empty">暂无缺集数据。</div>';
   } else {
     calRenderErrors(r, todayStr);
     calRenderSummary(r, todayStr);
     calRenderDays(r, todayStr);
+    calRenderMovies(r);
     calRenderMissing(r);
   }
   if (running) calPoll();
@@ -236,6 +299,7 @@ async function calSaveSettings() {
   const chk = id => { const el = $('#' + id); return !!(el && el.checked); };
   const body = {
     enabled: chk('calenabled'),
+    movie_enabled: chk('calmovieenabled'),
     hibernate: chk('calhib'),
     air_delay_hours: int(val('caldelay')),
     air_window_hours: int(val('calwin')),

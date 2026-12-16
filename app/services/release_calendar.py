@@ -24,9 +24,17 @@ from services import substat, tmdb
 
 SETTINGS_FILE = os.path.join(DATA_DIR, "release_calendar_settings.json")
 REPORT_FILE = os.path.join(DATA_DIR, "release_calendar.json")
+# v2.50.0：电影上映窗口守卫（手动日期覆盖 / 窗口开始通知去重）
+MOVIE_OVERRIDES_FILE = os.path.join(DATA_DIR, "movie_release_overrides.json")
+MOVIE_NOTIFY_FILE = os.path.join(DATA_DIR, "movie_release_notify.json")
+MOVIE_WAKES_FILE = os.path.join(DATA_DIR, "movie_release_wakes.json")
+_OVR_LOCK = threading.RLock()
+_NOTIFY_LOCK = threading.RLock()
+_WAKE_LOCK = threading.RLock()
 
 DEFAULT_SETTINGS = {
     "enabled": True,
+    "movie_enabled": True,
     "air_delay_hours": 12,
     "air_window_hours": 24,
     "air_poll_minutes": 60,
@@ -46,11 +54,22 @@ _BOUNDS = {
     "refresh_hours": (1, 168, 6),
     "max_hibernate_hours": (1, 720, 168),
 }
-_BOOL_KEYS = ("enabled", "hibernate")
+_BOOL_KEYS = ("enabled", "movie_enabled", "hibernate")
 _WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+_MOVIE_REGIONS = ("CN", "HK", "TW", "US")
+_RELEASE_KIND_LABEL = {
+    "digital": "数字版", "physical": "实体版", "tv": "电视",
+    "theatrical": "院线", "premiere": "首映", "manual": "手动覆盖",
+}
+_MOVIE_STATE_LABEL = {
+    "pending": "待上映", "window": "窗口期", "released": "已发行", "unknown": "未知",
+}
 
 _SET_MEM = {"path": None, "mtime": None, "data": None}
 _REP_MEM = {"path": None, "mtime": None, "data": None}
+_OVR_MEM = {"path": None, "mtime": None, "data": None}
+_NOTIFY_MEM = {"path": None, "mtime": None, "data": None}
+_WAKE_MEM = {"path": None, "mtime": None, "data": None}
 _JOB = {"jid": 0, "started": 0.0, "running": False}
 _JOB_LK = threading.Lock()
 _LAST_FAIL = {"ts": 0.0}
@@ -204,7 +223,133 @@ def save_settings(patch):
     if not _atomic_write(SETTINGS_FILE, out):
         return cur, "写入设置失败"
     _SET_MEM.update({"path": None, "mtime": None, "data": None})
+    if any(cur.get(k) != out.get(k) for k in
+           ("movie_enabled", "enabled", "air_delay_hours", "air_window_hours")):
+        _resync_pending_movie_wakes(cur)
     return out, ""
+
+
+# ── 电影上映手动覆盖与窗口通知去重（v2.50.0）────────────────────────────────
+def validate_movie_date(value):
+    """校验手动上映覆盖日期；空值表示清除。返回 (YYYY-MM-DD, error)。"""
+    s = str(value or "").strip()
+    if not s:
+        return "", ""
+    if (len(s) != 10 or s[4] != "-" or s[7] != "-"
+            or not (s[:4].isdigit() and s[5:7].isdigit() and s[8:].isdigit())):
+        return "", "日期格式应为 YYYY-MM-DD"
+    try:
+        datetime.date.fromisoformat(s)
+    except Exception:
+        return "", "日期格式应为 YYYY-MM-DD"
+    return s, ""
+
+
+def get_movie_overrides():
+    """读取按订阅的上映日期覆盖表：{sid字符串: YYYY-MM-DD}。"""
+    try:
+        mt = os.path.getmtime(MOVIE_OVERRIDES_FILE)
+    except Exception:
+        mt = None
+    if (_OVR_MEM["path"] == MOVIE_OVERRIDES_FILE and _OVR_MEM["mtime"] == mt
+            and _OVR_MEM["data"] is not None):
+        return dict(_OVR_MEM["data"])
+    raw = _read_json(MOVIE_OVERRIDES_FILE)
+    out = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            ks = str(k or "").strip()
+            if not ks.isdigit() or int(ks) <= 0:
+                continue
+            if isinstance(v, dict):
+                v = v.get("date")
+            d, _err = validate_movie_date(v)
+            if d:
+                out[str(int(ks))] = d
+    _OVR_MEM.update({"path": MOVIE_OVERRIDES_FILE, "mtime": mt, "data": dict(out)})
+    return out
+
+
+def get_movie_override(sid):
+    try:
+        key = str(int(sid or 0))
+    except Exception:
+        return ""
+    if key == "0":
+        return ""
+    return get_movie_overrides().get(key, "")
+
+
+def set_movie_override(sid, date):
+    """设置/清除单订阅上映日期覆盖；返回 (date, error)。"""
+    try:
+        sid = int(sid or 0)
+    except Exception:
+        sid = 0
+    if sid <= 0:
+        return "", "订阅 ID 无效"
+    d, err = validate_movie_date(date)
+    if err:
+        return "", err
+    with _OVR_LOCK:
+        try:
+            clear_pending_movie_wake(sid)
+        except Exception:
+            pass
+        cur = dict(get_movie_overrides())
+        if cur.get(str(sid), "") == d:
+            return d, ""
+        if d:
+            cur[str(sid)] = d
+        else:
+            cur.pop(str(sid), None)
+        if not _atomic_write(MOVIE_OVERRIDES_FILE, cur):
+            return "", "写入上映日期覆盖失败"
+        _OVR_MEM.update({"path": None, "mtime": None, "data": None})
+    return d, ""
+
+
+def _get_movie_notify_state():
+    try:
+        mt = os.path.getmtime(MOVIE_NOTIFY_FILE)
+    except Exception:
+        mt = None
+    if (_NOTIFY_MEM["path"] == MOVIE_NOTIFY_FILE and _NOTIFY_MEM["mtime"] == mt
+            and _NOTIFY_MEM["data"] is not None):
+        return dict(_NOTIFY_MEM["data"])
+    raw = _read_json(MOVIE_NOTIFY_FILE)
+    out = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            ks = str(k or "").strip()
+            if not ks.isdigit() or int(ks) <= 0:
+                continue
+            if isinstance(v, dict):
+                v = v.get("release_date")
+            d, _err = validate_movie_date(v)
+            if d:
+                out[str(int(ks))] = d
+    _NOTIFY_MEM.update({"path": MOVIE_NOTIFY_FILE, "mtime": mt, "data": dict(out)})
+    return out
+
+
+def _mark_movie_notified(sid, release_date):
+    """记录某订阅已就某个发行日发送窗口开始通知；已记录返回 False。"""
+    try:
+        key = str(int(sid or 0))
+    except Exception:
+        return False
+    if key == "0" or not release_date:
+        return False
+    with _NOTIFY_LOCK:
+        cur = dict(_get_movie_notify_state())
+        if cur.get(key) == str(release_date):
+            return False
+        cur[key] = str(release_date)
+        if not _atomic_write(MOVIE_NOTIFY_FILE, cur):
+            return True
+        _NOTIFY_MEM.update({"path": None, "mtime": None, "data": None})
+    return True
 
 
 # ── 报告读写 ────────────────────────────────────────────────────────────────
@@ -491,6 +636,557 @@ def _item_base(sid, row, sn, ep, label, ep_name):
     }
 
 
+# ── 电影上映窗口守卫（v2.50.0）─────────────────────────────────────────────
+def _movie_synthetic_row(sub):
+    """无报告条目时构造电影基础行；库内状态只读已有缓存，避免请求线程触发全盘扫描。"""
+    sub = sub or {}
+    sid = _int(sub.get("id"), 0)
+    comp = sub.get("completion") if isinstance(sub.get("completion"), dict) else {}
+    if not comp:
+        try:
+            comp = substat.get_cached_completion(substat.completion_key(sub)) or {}
+        except Exception:
+            comp = {}
+    return {
+        "sid": sid, "fp": _sub_fp(sub), "name": sub.get("name") or "",
+        "category": sub.get("category") or "", "media_type": "movie",
+        "poster": "", "tmdb_title": "", "tmdb_id": _int(sub.get("tmdb_id"), 0),
+        "year": "", "in_library": bool(comp.get("complete") or _int(comp.get("existing"), 0) > 0),
+        "scan_error": bool(comp.get("scan_error")),
+        "tmdb_date": "", "tmdb_kind": "", "tmdb_region": "",
+        "tmdb_error": "", "digital_date": "", "physical_date": "",
+        "theatrical_date": "",
+    }
+
+
+def _movie_effective(row, override, st, now):
+    """按当前覆盖/设置/时间把电影报告行换算为生效发行信息与窗口状态。"""
+    out = dict(row or {})
+    override = str(override or "").strip()
+    out["override"] = override
+    if override:
+        date, kind, region, source, error = override, "manual", "", "override", ""
+    elif out.get("tmdb_date"):
+        date = str(out.get("tmdb_date") or "")
+        kind = str(out.get("tmdb_kind") or "")
+        region = str(out.get("tmdb_region") or "")
+        source, error = "tmdb", ""
+    else:
+        date, kind, region, source = "", "", "", ""
+        error = str(out.get("tmdb_error") or "")
+    out["release_date"] = date
+    out["release_kind"] = kind
+    out["release_region"] = region
+    out["release_source"] = source
+    out["source"] = source
+    out["error"] = error
+    out["release_label"] = _RELEASE_KIND_LABEL.get(kind, kind or "")
+    mid = _parse_date(date) if date else None
+    old_date = False
+    if date and mid is None:
+        try:
+            datetime.date.fromisoformat(date)
+            old_date = True  # 合法日期但本地 mktime 不支持（Python/平台差异下的 1970 前老片）
+        except Exception:
+            old_date = False
+    delay_sec = int(_int(st.get("air_delay_hours"), 12) or 0) * 3600
+    win_h = max(1, _int(st.get("air_window_hours"), 24) or 24)
+    rel_ts = int(mid) + delay_sec if mid is not None else 0
+    win_end = rel_ts + win_h * 3600 if rel_ts else 0
+    out["release_ts"] = rel_ts
+    out["window_hours"] = win_h
+    out["window_end_ts"] = win_end
+    out["release_at"] = _now_str(rel_ts) if rel_ts else (date + " 00:00:00" if old_date else "")
+    out["window_end_at"] = _now_str(win_end) if win_end else (date + " 00:00:00" if old_date else "")
+    if not rel_ts:
+        state = "released" if old_date else "unknown"
+    elif now < rel_ts:
+        state = "pending"
+    elif now < win_end:
+        state = "window"
+    else:
+        state = "released"
+    out["state"] = state
+    out["state_label"] = _MOVIE_STATE_LABEL.get(state, state)
+    return out
+
+
+def _movie_row(sub, now, st, overrides):
+    """只读采集单个电影订阅：库内是否已存在 + TMDB 发行日期 + 手动覆盖。"""
+    sid = _int((sub or {}).get("id"), 0)
+    name = str((sub or {}).get("name") or (sub or {}).get("keyword") or "")
+    base = {
+        "sid": sid, "fp": _sub_fp(sub), "name": name,
+        "category": str((sub or {}).get("category") or ""),
+        "media_type": "movie", "poster": "", "tmdb_title": "",
+        "tmdb_id": _int((sub or {}).get("tmdb_id"), 0), "year": "",
+        "in_library": False, "scan_error": False,
+        "tmdb_date": "", "tmdb_kind": "", "tmdb_region": "", "tmdb_error": "",
+        "digital_date": "", "physical_date": "", "theatrical_date": "",
+    }
+    detail = {}
+    try:
+        desc = substat.describe(sub)
+        comp = (desc or {}).get("completion") or {}
+        detail = (desc or {}).get("tmdb") or {}
+        base["in_library"] = bool(comp.get("complete") or _int(comp.get("existing"), 0) > 0)
+        base["scan_error"] = bool(comp.get("scan_error"))
+    except Exception:
+        base["scan_error"] = True
+    if not isinstance(detail, dict):
+        detail = {}
+    base["poster"] = str(detail.get("poster") or "")
+    base["tmdb_title"] = str(detail.get("title") or "")
+    base["year"] = str(detail.get("year") or "")
+    if _int(detail.get("id"), 0) > 0:
+        base["tmdb_id"] = _int(detail.get("id"), 0)
+    try:
+        rel = tmdb.movie_release(name, base["tmdb_id"], regions=_MOVIE_REGIONS, now=now)
+        if not isinstance(rel, dict):
+            rel = {}
+    except Exception as e:
+        rel = {"ok": False, "error": str(e)}
+    base["tmdb_date"] = str(rel.get("date") or "")
+    base["tmdb_kind"] = str(rel.get("kind") or "")
+    base["tmdb_region"] = str(rel.get("region") or "")
+    base["digital_date"] = str(rel.get("digital_date") or "")
+    base["physical_date"] = str(rel.get("physical_date") or "")
+    base["theatrical_date"] = str(rel.get("theatrical_date") or "")
+    if rel.get("ok") and base["tmdb_date"]:
+        base["tmdb_error"] = ""
+    elif rel.get("ok"):
+        base["tmdb_error"] = "未收录发行日期"
+    else:
+        base["tmdb_error"] = str(rel.get("error") or "TMDB 发行日期获取失败")
+    override = (overrides or {}).get(str(sid), "")
+    return _movie_effective(base, override, st, now)
+
+
+def movie_entry_for(sub, now=None):
+    """订阅列表/详情展示用：按当前覆盖与时间实时重算电影发行信息。"""
+    sub = sub or {}
+    if str(sub.get("media_type") or "tv").strip().lower() != "movie":
+        return None
+    sid = _int(sub.get("id"), 0)
+    if sid <= 0:
+        return None
+    st = get_settings()
+    now = time.time() if now is None else float(now)
+    override = get_movie_override(sid)
+    row = None
+    try:
+        rep = load_report()
+        entry = (rep.get("movies") or {}).get(str(sid)) if isinstance(rep, dict) else None
+    except Exception:
+        entry = None
+    if isinstance(entry, dict):
+        fp = str(entry.get("fp") or "")
+        if not fp or fp == _sub_fp(sub):
+            row = dict(entry)
+    if row is None:
+        if not override:
+            return None
+        row = _movie_synthetic_row(sub)
+    return _movie_effective(row, override, st, now)
+
+
+def _movie_state_at(entry, now):
+    """按报告条目里的窗口时间戳与当前时间判定电影窗口状态。"""
+    rel_ts = _int((entry or {}).get("release_ts"), 0)
+    if rel_ts <= 0:
+        return "unknown"
+    win_end = _int((entry or {}).get("window_end_ts"), 0)
+    if win_end <= 0:
+        win_h = max(1, _int((entry or {}).get("window_hours"), 24) or 24)
+        win_end = rel_ts + win_h * 3600
+    if now < rel_ts:
+        return "pending"
+    if now < win_end:
+        return "window"
+    return "released"
+
+
+def _fresh_movie_entry(sub, now, st):
+    """取该电影订阅的新鲜报告条目；过期/错误/未知/指纹不符返回 None。
+
+    无新鲜报告条目但订阅设有手动上映日期覆盖时，以覆盖实时合成条目，
+    使新建/改名后的覆盖无需等待下一次日历刷新即可参与守卫与窗口轮询。
+    """
+    sid = _int((sub or {}).get("id"), 0)
+    override = get_movie_override(sid)
+    try:
+        rep = load_report()
+    except Exception:
+        rep = None
+    if isinstance(rep, dict) and rep:
+        gen = float(rep.get("generated_ts") or 0) or _parse_ts(rep.get("generated_at"))
+        max_age = max(1.0, float(st.get("refresh_hours") or 6) * 2.0) * 3600.0
+        if gen and now - gen <= max_age:
+            entry = (rep.get("movies") or {}).get(str(sid))
+            if isinstance(entry, dict):
+                fp = str(entry.get("fp") or "")
+                if not fp or fp == _sub_fp(sub):
+                    eff = _movie_effective(entry, override, st, now)
+                    if eff.get("scan_error") or eff.get("error"):
+                        return None
+                    if _int(eff.get("release_ts"), 0) <= 0:
+                        return None
+                    return eff
+    if not override:
+        return None
+    row = _movie_synthetic_row(sub)
+    if row.get("scan_error"):
+        return None
+    eff = _movie_effective(row, override, st, now)
+    if eff.get("scan_error") or eff.get("error"):
+        return None
+    if _int(eff.get("release_ts"), 0) <= 0:
+        return None
+    return eff
+
+
+def report_view(rep=None, now=None):
+    """返回按当前覆盖/设置/时间实时重算电影行的报告视图（不修改落盘文件）。"""
+    try:
+        if rep is None:
+            rep = load_report()
+        if not isinstance(rep, dict):
+            return rep or {}
+        movies = rep.get("movies")
+        if not isinstance(movies, dict) or not movies:
+            return rep
+        st = get_settings()
+        ovr = get_movie_overrides()
+        now = time.time() if now is None else float(now)
+        out = dict(rep)
+        new_movies = {}
+        counts = {"pending": 0, "window": 0, "released": 0, "unknown": 0}
+        in_library = 0
+        for sid, row in movies.items():
+            if not isinstance(row, dict):
+                continue
+            eff = _movie_effective(row, ovr.get(str(sid), ""), st, now)
+            new_movies[str(sid)] = eff
+            state = str(eff.get("state") or "")
+            counts[state if state in counts else "unknown"] += 1
+            if eff.get("in_library"):
+                in_library += 1
+        out["movies"] = new_movies
+        errors = []
+        for e in rep.get("errors") or []:
+            if isinstance(e, dict):
+                try:
+                    if str(int(e.get("sid") or 0)) in new_movies and e.get("sid"):
+                        continue
+                except Exception:
+                    pass
+            errors.append(e)
+        for sid, eff in new_movies.items():
+            try:
+                sid_i = int(sid)
+            except Exception:
+                sid_i = sid
+            if eff.get("error"):
+                errors.append({"sid": sid_i, "name": eff.get("name") or "", "error": eff["error"]})
+            if eff.get("scan_error"):
+                errors.append({"sid": sid_i, "name": eff.get("name") or "", "error": "库内扫描失败"})
+        out["errors"] = errors
+        summary = dict(rep.get("summary") or {})
+        summary.update({
+            "errors": len(errors),
+            "movies": len(new_movies),
+            "movies_pending": counts["pending"],
+            "movies_window": counts["window"],
+            "movies_released": counts["released"],
+            "movies_unknown": counts["unknown"],
+            "movies_in_library": in_library,
+        })
+        out["summary"] = summary
+        return out
+    except Exception:
+        return rep if isinstance(rep, dict) else {}
+
+
+def _get_movie_wakes():
+    """读取电影守卫预约的待上映唤醒：{sid字符串: 'YYYY-MM-DD HH:MM:SS'}。"""
+    try:
+        mt = os.path.getmtime(MOVIE_WAKES_FILE)
+    except Exception:
+        mt = None
+    if (_WAKE_MEM["path"] == MOVIE_WAKES_FILE and _WAKE_MEM["mtime"] == mt
+            and _WAKE_MEM["data"] is not None):
+        return dict(_WAKE_MEM["data"])
+    raw = _read_json(MOVIE_WAKES_FILE)
+    out = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            ks = str(k or "").strip()
+            if not ks.isdigit() or int(ks) <= 0:
+                continue
+            vs = str(v or "").strip()
+            if vs:
+                out[str(int(ks))] = vs
+    _WAKE_MEM.update({"path": MOVIE_WAKES_FILE, "mtime": mt, "data": dict(out)})
+    return out
+
+
+def _remember_movie_wake(sid, wake):
+    try:
+        key = str(int(sid or 0))
+    except Exception:
+        return
+    wake = str(wake or "").strip()
+    if key == "0" or not wake:
+        return
+    with _WAKE_LOCK:
+        cur = dict(_get_movie_wakes())
+        if cur.get(key) == wake:
+            return
+        cur[key] = wake
+        if _atomic_write(MOVIE_WAKES_FILE, cur):
+            _WAKE_MEM.update({"path": None, "mtime": None, "data": None})
+
+
+def _forget_movie_wake(sid):
+    try:
+        key = str(int(sid or 0))
+    except Exception:
+        return
+    with _WAKE_LOCK:
+        cur = dict(_get_movie_wakes())
+        if key not in cur:
+            return
+        cur.pop(key, None)
+        if _atomic_write(MOVIE_WAKES_FILE, cur):
+            _WAKE_MEM.update({"path": None, "mtime": None, "data": None})
+
+
+def is_movie_pending_wake(sub_or_sid, nr=None):
+    """next_retry 是否正是电影守卫此前预约的待上映唤醒时刻。"""
+    try:
+        if isinstance(sub_or_sid, dict):
+            sub = sub_or_sid
+        else:
+            sub = db.get_pan_sub(int(sub_or_sid or 0)) or {}
+        sid = _int(sub.get("id"), 0)
+        if sid <= 0:
+            return False
+        if nr is None:
+            nr = str(sub.get("next_retry") or "")
+        nr = str(nr or "")
+        if not nr:
+            return False
+        return _get_movie_wakes().get(str(sid)) == nr
+    except Exception:
+        return False
+
+
+def _pending_movie_wake(sub, now=None, st=None):
+    """按当前报告/覆盖/设置计算待上映电影应预约的 next_retry；不适用返回 ""。"""
+    try:
+        st = st or get_settings()
+        now = time.time() if now is None else float(now)
+        sid = _int((sub or {}).get("id"), 0)
+        if sid <= 0:
+            return ""
+        override = get_movie_override(sid)
+        entry = None
+        try:
+            rep = load_report()
+            entry = (rep.get("movies") or {}).get(str(sid)) if isinstance(rep, dict) else None
+        except Exception:
+            entry = None
+        eff = None
+        if isinstance(entry, dict):
+            fp = str(entry.get("fp") or "")
+            if not fp or fp == _sub_fp(sub):
+                eff = _movie_effective(entry, override, st, now)
+        if eff is None and override:
+            row = _movie_synthetic_row(sub)
+            if not row.get("scan_error"):
+                eff = _movie_effective(row, override, st, now)
+        if not eff or eff.get("scan_error") or eff.get("error"):
+            return ""
+        if _movie_state_at(eff, now) != "pending":
+            return ""
+        rel_ts = _int(eff.get("release_ts"), 0)
+        return _now_str(rel_ts) if rel_ts else ""
+    except Exception:
+        return ""
+
+
+def clear_pending_movie_wake(sub_or_sid, now=None, st=None, nr=None):
+    """若电影订阅的 next_retry 是守卫预约的待上映唤醒时刻，则清空以便重新排程。"""
+    try:
+        if isinstance(sub_or_sid, dict):
+            sub = sub_or_sid
+        else:
+            sub = db.get_pan_sub(int(sub_or_sid or 0)) or {}
+        sid = _int(sub.get("id"), 0)
+        if sid <= 0:
+            return False
+        if str(sub.get("media_type") or "").strip().lower() != "movie":
+            return False
+        nr = str(nr if nr is not None else (sub.get("next_retry") or ""))
+        if not nr:
+            return False
+        by_marker = _get_movie_wakes().get(str(sid)) == nr
+        by_calc = False
+        if not by_marker:
+            wake = _pending_movie_wake(sub, now, st)
+            by_calc = bool(wake and wake == nr)
+        if not (by_marker or by_calc):
+            return False
+        db.set_pan_sched(sid, next_retry="")
+        _forget_movie_wake(sid)
+        return True
+    except Exception:
+        return False
+
+
+def _resync_pending_movie_wakes(old_st, now=None):
+    try:
+        subs = db.list_pan_subs()
+    except Exception:
+        return
+    for s in subs or []:
+        try:
+            clear_pending_movie_wake(s, now=now, st=old_st)
+        except Exception:
+            pass
+
+
+def _notify_movie_window(sub, entry, now=None):
+    """上映窗口开始通知（同一订阅同一发行日只发一次）。"""
+    sid = _int((sub or {}).get("id"), 0)
+    rdate = str((entry or {}).get("release_date") or "")
+    if sid <= 0 or not rdate:
+        return False
+    try:
+        if not _mark_movie_notified(sid, rdate):
+            return False
+    except Exception:
+        pass
+    name = str((sub or {}).get("name") or (sub or {}).get("keyword") or "")
+    label = str((entry or {}).get("release_label") or "发行")
+    region = str((entry or {}).get("release_region") or "")
+    detail = "《%s》已进入上映窗口：%s %s%s，开始自动加密轮询补全。" % (
+        name, label, rdate, ("（地区 %s）" % region) if region else "")
+    try:
+        from services import notify as _notify
+        _notify.send_task(
+            "movie", name, detail,
+            title_suffix="（上映窗口开始）",
+            stats=[("发行日期", rdate), ("类型", label),
+                   ("窗口至", str((entry or {}).get("window_end_at") or "—"))],
+            poster=str((entry or {}).get("poster") or ""))
+    except Exception:
+        pass
+    try:
+        db.add_notif("info", "电影进入上映窗口 · %s（%s %s）" % (name, label, rdate),
+                     kind="pan_movie", target=name)
+    except Exception:
+        pass
+    return True
+
+
+def movie_sched_override(sub, now=None):
+    """电影上映窗口调度门控：返回 (due, reason) 或 None（交回常规调度）。
+
+    - 待上映：休眠并把 next_retry 预约到窗口起点（发行日 + air_delay_hours）；
+    - 窗口期：窗口开始立即运行一次（并发通知），其后按 air_poll_minutes 加密轮询；
+    - 已发行 / 未知 / 已入库 / 报告过期或失败 / 关闭 / 合法 cron：返回 None 沿用旧逻辑。
+    """
+    st = get_settings()
+    if not st.get("enabled") or not st.get("movie_enabled"):
+        return None
+    sub = sub or {}
+    if str(sub.get("media_type") or "tv").strip().lower() != "movie":
+        return None
+    cron = str(sub.get("cron") or "").strip()
+    if cron:
+        try:
+            from services import schedule as _schedule
+            if _schedule.cron_valid(cron):
+                return None
+        except Exception:
+            pass
+    now = time.time() if now is None else float(now)
+    entry = _fresh_movie_entry(sub, now, st)
+    if entry is None:
+        return None
+    if entry.get("in_library"):
+        return None
+    sid = _int(sub.get("id"), 0)
+    if not sid:
+        return None
+    state = _movie_state_at(entry, now)
+    rel_ts = _int(entry.get("release_ts"), 0)
+    if state == "pending":
+        wake_str = _now_str(rel_ts)
+        if str(sub.get("next_retry") or "") != wake_str:
+            try:
+                db.set_pan_sched(sid, next_retry=wake_str)
+            except Exception:
+                pass
+        _remember_movie_wake(sid, wake_str)
+        return False, "待上映休眠"
+    if state == "window":
+        base_h = _int(sub.get("interval_hours"), 3) or 3
+        base_s = max(1, base_h) * 3600.0
+        poll = max(60, _int(st.get("air_poll_minutes"), 60) * 60)
+        poll = min(float(poll), base_s)
+        last = _last_run_ts(sub)
+        if not last:
+            _notify_movie_window(sub, entry, now)
+            return True, "上映窗口开始"
+        _notified = _notify_movie_window(sub, entry, now)
+        if now - last >= poll:
+            return True, "上映窗口轮询"
+        if _notified:
+            return True, "上映窗口开始"
+        return False, "上映窗口未到期"
+    return None
+
+
+def movie_retry_ts(sub, now=None, default_hours=12):
+    """电影 no_source 等退避的重试时间：待上映预约窗口起点，窗口内缩短为轮询。"""
+    now = time.time() if now is None else float(now)
+    try:
+        hrs = max(1, int(default_hours or 12))
+    except Exception:
+        hrs = 12
+    base = now + hrs * 3600.0
+    try:
+        st = get_settings()
+    except Exception:
+        return base
+    if not st.get("enabled") or not st.get("movie_enabled"):
+        return base
+    if str((sub or {}).get("media_type") or "tv").strip().lower() != "movie":
+        return base
+    entry = _fresh_movie_entry(sub, now, st)
+    if entry is None or entry.get("in_library"):
+        return base
+    state = _movie_state_at(entry, now)
+    rel_ts = _int(entry.get("release_ts"), 0)
+    if state == "pending" and rel_ts > now:
+        return float(rel_ts)
+    if state == "window":
+        base_s = max(1, _int((sub or {}).get("interval_hours"), 3) or 3) * 3600.0
+        poll = max(60, _int(st.get("air_poll_minutes"), 60) * 60)
+        poll = min(float(poll), base_s)
+        cand = min(base, now + poll)
+        win_end = _int(entry.get("window_end_ts"), 0)
+        if win_end <= 0:
+            win_h = max(1, _int(entry.get("window_hours"), 24) or 24)
+            win_end = rel_ts + win_h * 3600
+        if win_end > now:
+            cand = min(cand, float(win_end))
+        return max(cand, now + 60.0)
+    return base
+
+
 def build_report(subs=None, now=None, progress=None):
     """只读扫描订阅，生成追更日历报告（不落盘，调用方决定保存）。"""
     now = time.time() if now is None else float(now)
@@ -732,6 +1428,43 @@ def build_report(subs=None, now=None, progress=None):
             row["sched"] = row["sched"][:_MAX_SCHED]
             row["sched_truncated"] = True
 
+    movie_rows = {}
+    movie_pending = 0
+    movie_window = 0
+    movie_released = 0
+    movie_unknown = 0
+    movie_in_library = 0
+    overrides = get_movie_overrides()
+    for idx, sub in enumerate(subs):
+        if not sub.get("enabled") or _int(sub.get("archived"), 0):
+            continue
+        if str(sub.get("media_type") or "tv").lower() != "movie":
+            continue
+        sid = _int(sub.get("id"), 0)
+        name = str(sub.get("name") or sub.get("keyword") or "")
+        if progress:
+            try:
+                progress("待上映电影：%s（%d/%d）" % (name, idx + 1, len(subs)))
+            except Exception:
+                pass
+        row = _movie_row(sub, now, st, overrides)
+        movie_rows[str(sid)] = row
+        if row.get("error"):
+            errors.append({"sid": sid, "name": name, "error": row["error"]})
+        if row.get("scan_error"):
+            errors.append({"sid": sid, "name": name, "error": "库内扫描失败"})
+        state = str(row.get("state") or "")
+        if state == "pending":
+            movie_pending += 1
+        elif state == "window":
+            movie_window += 1
+        elif state == "released":
+            movie_released += 1
+        else:
+            movie_unknown += 1
+        if row.get("in_library"):
+            movie_in_library += 1
+
     days = []
     for i in range(cal_days):
         d = base_day + datetime.timedelta(days=i)
@@ -761,6 +1494,12 @@ def build_report(subs=None, now=None, progress=None):
         "missing": len(all_missing),
         "overdue": len(all_overdue),
         "next_air": next_air,
+        "movies": len(movie_rows),
+        "movies_pending": movie_pending,
+        "movies_window": movie_window,
+        "movies_released": movie_released,
+        "movies_unknown": movie_unknown,
+        "movies_in_library": movie_in_library,
     }
     return {
         "ok": True,
@@ -774,6 +1513,7 @@ def build_report(subs=None, now=None, progress=None):
         "missing_truncated": len(all_missing) > _MAX_MISSING_LIST,
         "overdue_truncated": len(all_overdue) > _MAX_MISSING_LIST,
         "subs": subs_map,
+        "movies": movie_rows,
         "errors": errors,
         "summary": summary,
     }
@@ -958,7 +1698,7 @@ def sched_override(sub, now=None):
         return None
     sub = sub or {}
     if str(sub.get("media_type") or "tv").lower() == "movie":
-        return None
+        return movie_sched_override(sub, now)
     cron = str(sub.get("cron") or "").strip()
     if cron:
         try:
@@ -1040,6 +1780,8 @@ def retry_ts(sub, now=None, default_hours=12):
         return base
     if not st.get("enabled"):
         return base
+    if str((sub or {}).get("media_type") or "tv").strip().lower() == "movie":
+        return movie_retry_ts(sub, now, default_hours)
     entry, _rep = _fresh_entry(sub, now, st)
     if entry is None:
         return base
