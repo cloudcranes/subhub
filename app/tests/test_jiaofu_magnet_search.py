@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from core import config
 from integrations import jiaofu
 from services import magnet_search
 
@@ -145,6 +146,113 @@ def test_detail_magnets_scalar_pack_from_downlist(monkeypatch):
     assert "说明.txt" in names
     mkv = [f for f in r["files"] if f["name"].endswith(".mkv")][0]
     assert mkv["size_bytes"] == int(151.36 * 1024 * 1024)
+
+
+def test_detail_magnets_lazy_fetch_hash_and_cache(monkeypatch):
+    """站点 downlist.m 与 /bt magnet 为空时，按 /res/magnet/<code> 懒加载并缓存。"""
+    jiaofu._DETAIL_CACHE.clear()
+    jiaofu._MAGNET_CACHE.clear()
+    jiaofu._MAGNET_LAST[0] = 0.0
+    monkeypatch.setitem(config.ENV, "JIAOFU_MAGNET_INTERVAL", "0")
+    detail = {"downlist": {"list": {
+        "u": ["Pd5xV"], "m": [""],
+        "t": ["[DBD-Raws][死神少爷与黑女仆 第二季][01-12TV全集]"],
+        "s": ["6.91G"]}}}
+    pack = {"title": "[DBD-Raws][死神少爷与黑女仆 第二季][01-12TV全集]",
+            "type": "", "i": "Pd5xV", "magnet": "",
+            "filelist": ["S02E01.mkv (151.36MB)"]}
+    page = "<script>var _obj={};_obj.d=" + json.dumps(pack, ensure_ascii=False) + ";</script>"
+    calls = []
+
+    def fake_get(s, path):
+        calls.append(path)
+        if path.startswith("/res/downurl/"):
+            return _Resp(obj=detail)
+        if path.startswith("/bt/Pd5xV"):
+            return _Resp(text=page)
+        if path == "/res/magnet/Pd5xV":
+            return _Resp(obj={"code": 200, "hash": H1})
+        raise AssertionError("unexpected path " + path)
+
+    monkeypatch.setattr(jiaofu, "_session", lambda: object())
+    monkeypatch.setattr(jiaofu, "_get", fake_get)
+    rows = jiaofu._detail_magnets("ac", "LvXd")
+    assert len(rows) == 1
+    assert rows[0]["magnet"] == "magnet:?xt=urn:btih:" + H1
+    assert rows[0]["title"].endswith("[01-12TV全集]")
+    assert rows[0]["size"] == "6.91G"
+    assert rows[0]["files"][0]["name"] == "S02E01.mkv"
+    # 清掉详情缓存后重查，/res/magnet 命中缓存不再请求。
+    jiaofu._DETAIL_CACHE.clear()
+    rows2 = jiaofu._detail_magnets("ac", "LvXd")
+    assert len(rows2) == 1
+    assert calls.count("/res/magnet/Pd5xV") == 1
+
+
+def test_detail_magnets_lazy_fetch_list_for_downs(monkeypatch):
+    """downs 多文件条目：/res/magnet 返回 list{idx: hash}，逐项补全。"""
+    jiaofu._DETAIL_CACHE.clear()
+    jiaofu._MAGNET_CACHE.clear()
+    jiaofu._MAGNET_LAST[0] = 0.0
+    monkeypatch.setitem(config.ENV, "JIAOFU_MAGNET_INTERVAL", "0")
+    detail = {"downlist": {"list": {
+        "u": ["downs1"], "m": [""], "t": ["合集"], "s": ["2G"]}}}
+    pack = {"title": "合集", "type": "downs", "i": "downs1",
+            "magnet": ["", ""], "filename": ["ep01.mkv", "ep02.mkv"],
+            "size": ["1G", "1G"], "filelist": ["ep01.mkv (1G)", "ep02.mkv (1G)"]}
+    page = "<script>var _obj={};_obj.d=" + json.dumps(pack, ensure_ascii=False) + ";</script>"
+
+    def fake_get(s, path):
+        if path.startswith("/res/downurl/"):
+            return _Resp(obj=detail)
+        if path.startswith("/bt/downs1"):
+            return _Resp(text=page)
+        if path == "/res/magnet/downs1":
+            return _Resp(obj={"code": 200, "list": {"0": H1, "1": H2}})
+        raise AssertionError("unexpected path " + path)
+
+    monkeypatch.setattr(jiaofu, "_session", lambda: object())
+    monkeypatch.setattr(jiaofu, "_get", fake_get)
+    rows = jiaofu._detail_magnets("ac", "Show1")
+    assert len(rows) == 2
+    assert rows[0]["magnet"] == "magnet:?xt=urn:btih:" + H1
+    assert rows[0]["title"] == "ep01.mkv"
+    assert rows[1]["magnet"] == "magnet:?xt=urn:btih:" + H2
+    assert rows[1]["title"] == "ep02.mkv"
+
+
+def test_fetch_magnet_code_retries_429_and_parses_magnet(monkeypatch):
+    jiaofu._MAGNET_CACHE.clear()
+    jiaofu._MAGNET_LAST[0] = 0.0
+    monkeypatch.setitem(config.ENV, "JIAOFU_MAGNET_INTERVAL", "2")
+    sleeps = []
+    monkeypatch.setattr(jiaofu.time, "sleep", lambda x: sleeps.append(x))
+    responses = [
+        _Resp(obj={"code": 429, "msg": "操作过于频繁，请 2 秒后再试"}),
+        _Resp(obj={"code": 200, "magnet": "magnet:?xt=urn:btih:" + H2 + "&dn=ok"}),
+    ]
+    calls = []
+
+    def fake_get(s, path):
+        calls.append(path)
+        return responses.pop(0)
+
+    monkeypatch.setattr(jiaofu, "_get", fake_get)
+    out = jiaofu._fetch_magnet_code(object(), "abc")
+    assert len(calls) == 2
+    assert out["single"] == "magnet:?xt=urn:btih:" + H2 + "&dn=ok"
+    assert sleeps and sleeps[0] > 0
+
+
+def test_fetch_magnet_code_non_200_returns_empty(monkeypatch):
+    jiaofu._MAGNET_CACHE.clear()
+    jiaofu._MAGNET_LAST[0] = 0.0
+    monkeypatch.setitem(config.ENV, "JIAOFU_MAGNET_INTERVAL", "0")
+    monkeypatch.setattr(jiaofu, "_get",
+                        lambda s, path: _Resp(obj={"code": 404, "msg": "not found"}))
+    out = jiaofu._fetch_magnet_code(object(), "missing")
+    assert out == {"single": "", "list": {}}
+    assert ("magnet", "missing") not in jiaofu._MAGNET_CACHE
 
 
 def test_search_magnets_empty_keyword(monkeypatch):

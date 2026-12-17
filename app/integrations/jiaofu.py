@@ -23,6 +23,10 @@ _LOCK = threading.RLock()
 _SESSION = None
 _DETAIL_CACHE = LRUDict(512)  # R-15 有界化
 _SEARCH_CACHE = LRUDict(256)  # R-15 有界化
+_MAGNET_CACHE = LRUDict(1024)  # /res/magnet/<hid> 懒加载磁力
+_MAGNET_LOCK = threading.Lock()
+_MAGNET_LAST = [0.0]
+_BUDGET = threading.local()
 _TTL = 600
 
 
@@ -566,13 +570,145 @@ def _as_list(v):
     return [v]
 
 
+def _magnet_interval():
+    raw = g("JIAOFU_MAGNET_INTERVAL", "2")
+    if raw is None or str(raw).strip() == "":
+        raw = "2"
+    try:
+        return max(0.0, float(raw))
+    except Exception:
+        return 2.0
+
+
+def _magnet_budget():
+    raw = g("JIAOFU_MAGNET_BUDGET", "12")
+    if raw is None or str(raw).strip() == "":
+        raw = "12"
+    try:
+        return max(0.0, float(raw))
+    except Exception:
+        return 12.0
+
+
+def _magnet_value(val):
+    """把 /res/magnet 返回的 hash 或 magnet 统一成 magnet:?xt=urn:btih:...。"""
+    if not isinstance(val, str):
+        return ""
+    s = val.strip()
+    if not s:
+        return ""
+    if "\n" in s:
+        for line in s.splitlines():
+            m = _magnet_value(line)
+            if m:
+                return m
+        return ""
+    if s.lower().startswith("magnet:?xt=urn:btih:"):
+        return s if _ih(s) else ""
+    if re.fullmatch(r"(?i)[0-9a-f]{40}|[0-9a-z]{32}", s):
+        return "magnet:?xt=urn:btih:" + s.lower()
+    return ""
+
+
+def _magnet_payload(obj):
+    """解析 /res/magnet 的 code=200 响应；返回 {single, list}，非成功返回 None。"""
+    if not isinstance(obj, dict) or str(obj.get("code") or "") != "200":
+        return None
+    single = ""
+    raw_mag = obj.get("magnet")
+    if isinstance(raw_mag, list):
+        for x in raw_mag:
+            single = _magnet_value(x)
+            if single:
+                break
+    else:
+        single = _magnet_value(raw_mag)
+    if not single:
+        single = _magnet_value(obj.get("hash"))
+    mp = {}
+    raw_list = obj.get("list")
+    if isinstance(raw_list, dict):
+        items = raw_list.items()
+    elif isinstance(raw_list, list):
+        items = enumerate(raw_list)
+    else:
+        items = ()
+    for k, v in items:
+        m = _magnet_value(v)
+        if m:
+            mp[str(k)] = m
+    return {"single": single, "list": mp}
+
+
+def _fetch_magnet_code(s, code):
+    """按站点前端懒加载接口 GET /res/magnet/<hid> 取磁力（限速、重试、缓存）。"""
+    code = str(code or "").strip()
+    empty = {"single": "", "list": {}}
+    if not code:
+        return empty
+    key = ("magnet", code)
+    now = time.time()
+    hit = _MAGNET_CACHE.get(key)
+    if hit and now - hit[0] < _TTL:
+        return hit[1]
+    interval = _magnet_interval()
+    attempts = 3
+    with _MAGNET_LOCK:
+        now = time.time()
+        hit = _MAGNET_CACHE.get(key)
+        if hit and now - hit[0] < _TTL:
+            return hit[1]
+        for n in range(attempts):
+            if interval > 0:
+                gap = time.time() - _MAGNET_LAST[0]
+                if gap < interval:
+                    time.sleep(interval - gap)
+            path = "/res/magnet/" + urllib.parse.quote(code)
+            try:
+                r = _get(s, path)
+            except Exception as e:
+                _MAGNET_LAST[0] = time.time()
+                _magnet_log("magnet/%s 请求失败：%s" % (code, e))
+                if n + 1 < attempts:
+                    continue
+                return empty
+            _MAGNET_LAST[0] = time.time()
+            try:
+                obj = r.json()
+            except Exception:
+                obj = None
+            if not isinstance(obj, dict):
+                _magnet_log("magnet/%s 非 JSON 响应" % code)
+                if n + 1 < attempts:
+                    continue
+                return empty
+            if str(obj.get("code") or "") == "429":
+                _magnet_log("magnet/%s 限流：%s" % (code, obj.get("msg") or ""))
+                if n + 1 < attempts:
+                    continue
+                return empty
+            if str(obj.get("code") or "") == "200":
+                parsed = _magnet_payload(obj)
+                if parsed and (parsed.get("single") or parsed.get("list")):
+                    _MAGNET_CACHE[key] = (time.time(), parsed)
+                    return parsed
+                # code=200 但无磁力：不缓存空结果，便于后续重试。
+                return empty
+            _magnet_log("magnet/%s code=%s %s" % (
+                code, obj.get("code"), obj.get("msg") or ""))
+            return empty
+    return empty
+
+
 def _detail_magnets(dir_name, item_id):
     """解析详情页 downlist 的磁力。
 
-    两个来源合并去重：
+    三个来源合并去重：
     1. `downlist.list`（`m` infohash / `t` 标题 / `s` 大小 / `u` code）——**整季包磁力只有这里有**；
     2. `/bt/<code>` 的 `_obj.d` —— 逐集数组形式（magnet[]/filename[]/size[]），
-       以及整季包的 `filelist`（用于判断包内含哪些集）。
+       以及整季包的 `filelist`（用于判断包内含哪些集）；
+    3. 站点改为懒加载后 `downlist.list.m` 为空、`/bt` 的 `d.magnet` 也为空，
+       此时按前端 `fetchMagnet` / `fetchAllMagnets` 的方式请求 `/res/magnet/<code>`。
 
     返回 [{title, magnet, size, size_bytes, filename, files, code}]；只保留 btih 磁力。
     """
@@ -581,6 +717,10 @@ def _detail_magnets(dir_name, item_id):
     hit = _DETAIL_CACHE.get(key)
     if hit and now - hit[0] < _TTL:
         return hit[1]
+    deadline = getattr(_BUDGET, "deadline", None)
+    if deadline is None:
+        deadline = time.monotonic() + _magnet_budget()
+    truncated = False
     s = _session()
     r = _get_retry(s, "/res/downurl/%s/%s" % (dir_name, item_id))
     try:
@@ -609,13 +749,17 @@ def _detail_magnets(dir_name, item_id):
                     "files": list(files or []), "code": str(code or "")})
 
     for n, code in enumerate(codes):
+        if time.monotonic() >= deadline:
+            truncated = True
+            break
         d = _bt_detail(s, code) if code else {}
         dtitle = str(d.get("title") or "").strip()
         files = _parse_filelist(d.get("filelist"))
         # downlist.list 里的磁力：整季包/单条都在这里，标题与大小也比 /bt 页完整，
         # 故先加它，/bt 页的数组形式只补 downlist 里没有的逐集磁力。
         hx = hexes[n] if n < len(hexes) else ""
-        if hx and re.fullmatch(r"(?i)[0-9a-f]{40}|[0-9a-z]{32}", hx):
+        has_hx = bool(hx and re.fullmatch(r"(?i)[0-9a-f]{40}|[0-9a-z]{32}", hx))
+        if has_hx:
             t = titles[n] if n < len(titles) else ""
             sz = sizes[n] if n < len(sizes) else ""
             _add("magnet:?xt=urn:btih:" + hx.lower(), t or dtitle,
@@ -623,13 +767,75 @@ def _detail_magnets(dir_name, item_id):
         mags = [x for x in _as_list(d.get("magnet")) if isinstance(x, str)]
         fns = _as_list(d.get("filename"))
         szs = _as_list(d.get("size"))
+        is_downs = str(d.get("type") or "").strip().lower() == "downs"
+        if is_downs:
+            count = max(len(mags), len(fns), len(szs))
+            need = count == 0 or any(
+                i >= len(mags) or not _magnet_value(mags[i]) for i in range(count))
+            lazy = {"single": "", "list": {}}
+            if code and need:
+                if time.monotonic() >= deadline:
+                    truncated = True
+                else:
+                    lazy = _fetch_magnet_code(s, code)
+            lmap = lazy.get("list") or {}
+            lsingle = lazy.get("single") or ""
+            m_idx = _as_list(d.get("m_idx"))
+            if count == 0 and (lmap or lsingle):
+                if lsingle and not lmap:
+                    _add(lsingle, dtitle, str(d.get("s") or ""), "", files, code)
+                else:
+                    keys = sorted(lmap, key=lambda x: (
+                        not str(x).isdigit(),
+                        int(x) if str(x).isdigit() else 0, str(x)))
+                    for k in keys:
+                        ri = int(k) if str(k).isdigit() else 0
+                        fn = str(fns[ri]).strip() if ri < len(fns) and fns[ri] else ""
+                        sz = szs[ri] if ri < len(szs) else ""
+                        title = fn or (dtitle + (" %02d" % (ri + 1) if dtitle else ""))
+                        _add(lmap[k], title, sz, fn,
+                             files if len(keys) == 1 else None, code)
+            else:
+                for i in range(count):
+                    mag = _magnet_value(mags[i]) if i < len(mags) else ""
+                    raw_idx = m_idx[i] if i < len(m_idx) and m_idx[i] is not None else i
+                    if not mag and lmap:
+                        mag = lmap.get(str(raw_idx)) or lmap.get(str(i)) or ""
+                    if not mag and lsingle and count == 1:
+                        mag = lsingle
+                    if not mag:
+                        continue
+                    fn = str(fns[i]).strip() if i < len(fns) and fns[i] else ""
+                    sz = szs[i] if i < len(szs) else ""
+                    title = fn or (dtitle + (" %02d" % (i + 1) if dtitle else ""))
+                    _add(mag, title, sz, fn, files if count == 1 else None, code)
+            continue
+        # 兼容旧结构：/bt 页直接返回 magnet 数组（可能为标量字符串）。
+        valid_any = False
         for i, mag in enumerate(mags):
+            nmag = _magnet_value(mag)
+            if not nmag:
+                continue
+            valid_any = True
             fn = str(fns[i]).strip() if i < len(fns) and fns[i] else ""
             sz = szs[i] if i < len(szs) else ""
             title = fn or (dtitle + (" %02d" % (i + 1) if dtitle else ""))
             # 单条磁力时把 filelist 挂上去（整季包）；多条时 filelist 无法一一对应，丢弃。
-            _add(mag, title, sz, fn, files if len(mags) == 1 else None, code)
-    if out:
+            _add(nmag, title, sz, fn, files if len(mags) == 1 else None, code)
+        if code and not valid_any and not has_hx:
+            if time.monotonic() >= deadline:
+                truncated = True
+            else:
+                lazy = _fetch_magnet_code(s, code)
+                lm = lazy.get("single") or ""
+                if not lm and lazy.get("list"):
+                    lm = next(iter(lazy["list"].values()), "")
+                if lm:
+                    t = titles[n] if n < len(titles) else ""
+                    sz = sizes[n] if n < len(sizes) else ""
+                    _add(lm, t or dtitle, sz or str(d.get("s") or ""),
+                         "", files, code)
+    if out and not truncated:
         _DETAIL_CACHE[key] = (now, out)
     return out
 
@@ -666,7 +872,8 @@ def search_magnets(keyword, limit=50, season=0):
     """按关键词搜剧集，再取每个 show 详情下的磁力列表；单 show 失败只跳过。
 
     season>0 时只保留季号匹配的 show（如「大理寺日志3」），避免把 S1/S2 的
-    逐集磁力当成目标季的候选。
+    逐集磁力当成目标季的候选。磁力改为 /res/magnet 懒加载后有 2 秒限流，
+    这里用时间预算限制单次搜索的等待，避免把上层 magnet_search 拖到超时。
     """
     if str(g("JIAOFU_ENABLED", "1")).lower() in ("0", "false", "no", "off", ""):
         return []
@@ -681,56 +888,64 @@ def search_magnets(keyword, limit=50, season=0):
         n_show = int(g("JIAOFU_MAGNET_SHOWS", "12") or 12)
     except Exception:
         n_show = 12
+    prev_deadline = getattr(_BUDGET, "deadline", None)
+    deadline = time.monotonic() + _magnet_budget()
+    _BUDGET.deadline = deadline
     try:
-        _all = _search_shows(kw)
-        shows = _pick_shows(_all, kw, season, n_show)
-        _magnet_log("search_magnets kw=%s all=%d picked=%d season=%d" % (kw, len(_all), len(shows), season))
-    except Exception as e:
-        _magnet_log("search_shows 失败：%s" % e)
-        return []
-    out = []
-    seen = set()
-    cap = max(1, int(limit or 50))
-    for show in shows:
         try:
-            rows = _detail_magnets(show.get("dir"), show.get("id"))
+            _all = _search_shows(kw)
+            shows = _pick_shows(_all, kw, season, n_show)
+            _magnet_log("search_magnets kw=%s all=%d picked=%d season=%d" % (kw, len(_all), len(shows), season))
         except Exception as e:
-            _magnet_log("detail_magnets %s/%s 失败：%s" % (show.get("dir"), show.get("id"), e))
-            continue
-        for n, row in enumerate(rows):
-            mag = row.get("magnet") or ""
-            ih = _ih(mag)
-            if not mag or not ih or ih in seen:
+            _magnet_log("search_shows 失败：%s" % e)
+            return []
+        out = []
+        seen = set()
+        cap = max(1, int(limit or 50))
+        for show in shows:
+            if time.monotonic() >= deadline:
+                break
+            try:
+                rows = _detail_magnets(show.get("dir"), show.get("id"))
+            except Exception as e:
+                _magnet_log("detail_magnets %s/%s 失败：%s" % (show.get("dir"), show.get("id"), e))
                 continue
-            # 同一 show 可能混放多季（尤其站内没按季拆条的剧）：行内能解析出季号
-            # 且全部不等于目标季时才丢弃；解析不出季号的行保留，避免误杀。
-            if season > 0:
-                seen_s, has_target = False, False
-                _texts = [row.get("title"), row.get("filename")]
-                _texts += [f.get("name") for f in (row.get("files") or []) if isinstance(f, dict)]
-                for _t in _texts:
-                    _sn = _show_season(_t, kw)
-                    if not _sn:
-                        continue
-                    seen_s = True
-                    if _sn == season:
-                        has_target = True
-                        break
-                if seen_s and not has_target:
+            for n, row in enumerate(rows):
+                mag = row.get("magnet") or ""
+                ih = _ih(mag)
+                if not mag or not ih or ih in seen:
                     continue
-            seen.add(ih)
-            title = row.get("title") or ((show.get("title") or "") + (" %02d" % (n + 1)))
-            out.append({"title": title, "magnet": mag, "size": row.get("size") or "",
-                        "size_bytes": int(row.get("size_bytes") or 0),
-                        "filename": row.get("filename") or "",
-                        "files": row.get("files") or [],
-                        "show": show.get("title") or "",
-                        "source": "jiaofu", "category": "教父"})
-            if len(out) >= cap:
-                _magnet_log("search_magnets kw=%s out=%d" % (kw, len(out)))
-                return out
-    _magnet_log("search_magnets kw=%s out=%d" % (kw, len(out)))
-    return out
+                # 同一 show 可能混放多季（尤其站内没按季拆条的剧）：行内能解析出季号
+                # 且全部不等于目标季时才丢弃；解析不出季号的行保留，避免误杀。
+                if season > 0:
+                    seen_s, has_target = False, False
+                    _texts = [row.get("title"), row.get("filename")]
+                    _texts += [f.get("name") for f in (row.get("files") or []) if isinstance(f, dict)]
+                    for _t in _texts:
+                        _sn = _show_season(_t, kw)
+                        if not _sn:
+                            continue
+                        seen_s = True
+                        if _sn == season:
+                            has_target = True
+                            break
+                    if seen_s and not has_target:
+                        continue
+                seen.add(ih)
+                title = row.get("title") or ((show.get("title") or "") + (" %02d" % (n + 1)))
+                out.append({"title": title, "magnet": mag, "size": row.get("size") or "",
+                            "size_bytes": int(row.get("size_bytes") or 0),
+                            "filename": row.get("filename") or "",
+                            "files": row.get("files") or [],
+                            "show": show.get("title") or "",
+                            "source": "jiaofu", "category": "教父"})
+                if len(out) >= cap:
+                    _magnet_log("search_magnets kw=%s out=%d" % (kw, len(out)))
+                    return out
+        _magnet_log("search_magnets kw=%s out=%d" % (kw, len(out)))
+        return out
+    finally:
+        _BUDGET.deadline = prev_deadline
 
 
 def _norm_123(url):

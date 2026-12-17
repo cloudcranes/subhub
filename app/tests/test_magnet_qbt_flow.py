@@ -154,6 +154,20 @@ def test_magnet_plan_override_and_pack_passthrough(fresh_db, monkeypatch):
     assert seen.get("pack") is True
 
 
+def test_magnet_dead_link_meta_timeout_not_infra(fresh_db, monkeypatch):
+    """元数据超时属于死链/源失败，不能被兜底误判为 infra。"""
+    _enable(monkeypatch)
+    monkeypatch.setattr(
+        qbt_local, "run_job",
+        lambda *a, **k: {"ok": False, "infra": False, "dead": True,
+                         "error": "qBittorrent 未在 120 秒内获取到磁力元数据（磁力可能已失效）"})
+    jid = _new_job(fresh_db)
+    r = _run(jid)
+    assert r.get("ok") is False
+    assert r.get("infra") is not True
+    assert r.get("dead") is True
+
+
 # ---------------------------------------------------------------- D6
 def test_magnet_failure_has_no_fallback_fields(fresh_db, monkeypatch):
     _enable(monkeypatch)
