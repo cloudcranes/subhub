@@ -16,7 +16,8 @@ _DEFAULTS = {
     # v2.29.0：PanSou 源可见性与排除（无服务端过滤，客户端按 item.source 后过滤）
     "PANSOU_EXCLUDE_SOURCES": "dy4k,kkv",
     "PANSOU_HEALTH_TTL": "60",
-    "MAGNET_SEARCH_TIMEOUT": "6",
+    # 教父磁力改为 /res/magnet 懒加载后有 2 秒限流，搜索总时限需覆盖详情拉取预算（默认 12s）。
+    "MAGNET_SEARCH_TIMEOUT": "20",
     # 磁力下载移入转移目录后等待 CD2 上传 123 的冷却；超时仍未入库才重新下载。
     "MAGNET_MOVED_TTL_H": "12",
     # v2.28.1：教父登录态复用。Cookie 文件统一一份（多进程/多环境共用），
