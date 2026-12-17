@@ -192,6 +192,57 @@ def test_apply_truncates_and_counts(fresh_db, monkeypatch):
     assert r["ok"] is True and r["partial"] is True
 
 
+def test_apply_retries_alternate_after_dead_link(fresh_db, monkeypatch):
+    _on(monkeypatch)
+    primary = _item("葬送的芙莉莲 S01E01 1080p.mkv", _magnet(41), "4" * 40, seeders=99)
+    alt = _item("葬送的芙莉莲 S01E01 720p.mkv", _magnet(42), "5" * 40, seeders=1)
+    items = [primary, alt]
+    monkeypatch.setattr(sub_magnet.magnet_search, "search",
+                        lambda q, limit=50, season=0: {"ok": True, "items": items, "errors": []})
+    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes", lambda c, n: set())
+    runs = []
+
+    def _run(jid, magnet, title, cat, dry_run=False, cancel=None,
+             show_dir=None, season=None, episode=None, name_map=None, pack=False):
+        runs.append(magnet)
+        if magnet == primary["magnet"]:
+            return {"ok": False, "dead": True,
+                    "error": "qBittorrent 未在 120 秒内获取到磁力元数据（磁力可能已失效）"}
+        return {"ok": True, "labels": ["S01E01"]}
+
+    monkeypatch.setattr(sub_magnet.magnet_download, "run_job", _run)
+    r = sub_magnet.apply_for_sub(_sub())
+    assert runs == [primary["magnet"], alt["magnet"]]
+    assert r["ok"] is True and r["moved_count"] == 1
+    assert r["still_missing"] == []
+    assert r["errors"] == []
+    assert r["partial"] is False
+
+
+def test_apply_dead_link_exhausts_candidates(fresh_db, monkeypatch):
+    _on(monkeypatch)
+    primary = _item("葬送的芙莉莲 S01E01 1080p.mkv", _magnet(51), "6" * 40, seeders=99)
+    alt = _item("葬送的芙莉莲 S01E01 720p.mkv", _magnet(52), "7" * 40, seeders=1)
+    items = [primary, alt]
+    monkeypatch.setattr(sub_magnet.magnet_search, "search",
+                        lambda q, limit=50, season=0: {"ok": True, "items": items, "errors": []})
+    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes", lambda c, n: set())
+    runs = []
+
+    def _run(jid, magnet, title, cat, dry_run=False, cancel=None,
+             show_dir=None, season=None, episode=None, name_map=None, pack=False):
+        runs.append(magnet)
+        return {"ok": False, "dead": True, "error": "无元数据"}
+
+    monkeypatch.setattr(sub_magnet.magnet_download, "run_job", _run)
+    r = sub_magnet.apply_for_sub(_sub())
+    assert runs == [primary["magnet"], alt["magnet"]]
+    assert r["ok"] is False
+    assert r["still_missing"] == ["S01E01"]
+    assert len(r["errors"]) == 2
+    assert r["partial"] is False
+
+
 def test_apply_stops_on_stopped(fresh_db, monkeypatch):
     _on(monkeypatch)
     items = [_item("剧 S01E0%d.mkv" % i, _magnet(30 + i), "%040d" % (30 + i)) for i in range(1, 4)]

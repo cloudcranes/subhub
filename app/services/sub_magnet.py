@@ -63,6 +63,14 @@ def _retry_h():
         return 24
 
 
+def _dead_retry_rounds():
+    """候选失败（死链/无元数据等）后，同一轮内换源重试的额外轮数。"""
+    try:
+        return max(0, min(5, int(config.g("MAGNET_DEAD_RETRY_ROUNDS", "2") or 2)))
+    except Exception:
+        return 2
+
+
 def _moved_ttl_h():
     """已移入转移目录后的等待窗口（小时）：CD2 上传失败时不能按 ok 的 720h 卡住。"""
     try:
@@ -359,8 +367,12 @@ def _pending_plan(sub, apply, led_skipped, moved_wait=0):
             "msg": msg}
 
 
-def plan_for_sub(sub, apply=False):
-    """只读规划：返回与 renderPlan 兼容的 dict，或 None（无结果/失败/关闭）。"""
+def plan_for_sub(sub, apply=False, exclude_hashes=None, exclude_labels=None):
+    """只读规划：返回与 renderPlan 兼容的 dict，或 None（无结果/失败/关闭）。
+
+    exclude_hashes / exclude_labels 供 apply_for_sub 在死链重试时排除本轮已失败的
+    磁力与已下载完成的集，避免重复下载同一集或再次投递同一条死链。
+    """
     if not sub or not _enabled():
         return None
     kws = _keywords(sub)
@@ -369,6 +381,13 @@ def plan_for_sub(sub, apply=False):
     season_no = _season_no(sub)
     sid = int(sub.get("id") or 0)
     retry_h = _retry_h()
+    excl_hashes = {str(x or "").strip().lower()
+                   for x in (exclude_hashes or ()) if str(x or "").strip()}
+    excl_pairs = set()
+    for lb in (exclude_labels or ()):
+        m = re.match(r"^S(\d+)E(\d+)$", str(lb or "").strip(), re.I)
+        if m:
+            excl_pairs.add((int(m.group(1)), int(m.group(2))))
     led_skipped = 0
     led_moved = 0
     items = []
@@ -379,6 +398,8 @@ def plan_for_sub(sub, apply=False):
             if not isinstance(it, dict):
                 continue
             h = str(it.get("info_hash") or "").lower()
+            if h and h in excl_hashes:
+                continue
             if h and h in seen_hash:
                 continue
             if h:
@@ -417,6 +438,8 @@ def plan_for_sub(sub, apply=False):
         log.warn("sub_magnet.existing", e, str(sub.get("name") or ""))
         return None
     ex_pairs = _ex_pairs(existing_all, season_no)
+    if excl_pairs:
+        ex_pairs |= excl_pairs
     season_counts = _tmdb_seasons(sub)
     resolver = episode_numbering.Resolver(sub, counts=season_counts, ex_pairs=ex_pairs)
     remapped = []
@@ -623,6 +646,8 @@ def apply_for_sub(sub, job_id=None, cancel=None):
 
     cancel：可选取消回调（transfer.is_cancelled 包装）。订阅停止后 qB 轮询
     据此删除种子并退出，不再出现「已停止却仍新起一次下载」。
+    单条磁力失败（死链/无元数据/内容不匹配等非环境错误）时，标记台账并重新
+    规划，自动换下一条候选重试；环境类失败仍中断本批后续磁力。
     """
     plan = plan_for_sub(sub, apply=True)
     if not plan:
@@ -636,22 +661,10 @@ def apply_for_sub(sub, job_id=None, cancel=None):
                 "missing_count": 0, "still_missing": [], "existing_count": 0,
                 "errors": [], "magnet": [], "via": "magnet",
                 "msg": plan.get("msg") or "磁力已提交过，等待下载落库"}
-    magnets = list(plan.get("magnet") or [])
     try:
         limit = max(0, int(sub.get("max_episodes_per_run") or 0))
     except Exception:
         limit = 0
-    if limit:
-        # 逐集磁力按集截断；整季包整体保留（截断会让包内缺集）。
-        singles = [m for m in magnets if not m.get("pack")]
-        packs = [m for m in magnets if m.get("pack")]
-        keep = []
-        for m in singles:
-            if len(keep) >= limit:
-                break
-            keep.append(m)
-        magnets = keep + packs
-
     show_dir = plan.get("show_dir") or str(sub.get("name") or "")
     moved = []
     moved_labels = []
@@ -661,127 +674,218 @@ def apply_for_sub(sub, job_id=None, cancel=None):
     infra_err = 0
     infra_msg = ""
     sid = int(sub.get("id") or 0)
-    for m in magnets:
+    attempted_hashes = set()
+    attempted_magnets = []
+    all_covered = []
+    covered_seen = set()
+    existing_count = int(plan.get("existing_count") or 0)
+    missing_count = int(plan.get("missing_count") or 0)
+
+    def _add_covered(pl):
+        for lb in (pl.get("covered") or []):
+            if lb not in covered_seen:
+                covered_seen.add(lb)
+                all_covered.append(lb)
+
+    _add_covered(plan)
+    retry_rounds = _dead_retry_rounds()
+    round_no = 0
+    while True:
+        round_no += 1
+        magnets = list(plan.get("magnet") or [])
+        if limit:
+            # 逐集磁力按集截断；整季包整体保留（截断会让包内缺集）。
+            singles = [m for m in magnets if not m.get("pack")]
+            packs = [m for m in magnets if m.get("pack")]
+            keep = []
+            for m in singles:
+                if len(keep) >= limit:
+                    break
+                keep.append(m)
+            magnets = keep + packs
+        round_had_error = False
+        for m in magnets:
+            if cancel and cancel():
+                stopped = True
+                break
+            labels = list(m.get("episodes") or [])
+            title = m.get("title") or m.get("magnet") or (labels[0] if labels else "")
+            attempted_magnets.append(m)
+            _h = str(m.get("info_hash") or "").strip().lower()
+            if _h:
+                attempted_hashes.add(_h)
+            try:
+                child = db.add_job("magnet", title, "queued", "订阅磁力补集", sid=sid)
+            except Exception as e:
+                errors.append({"title": title, "error": "创建任务失败：%s" % e,
+                               "_labels": labels})
+                round_had_error = True
+                continue
+            _se = int(m.get("season") or 0)
+            _ep = int(m.get("episode") or 0)
+            if _h:
+                try:
+                    db.magnet_mark(sid, _h, title, "submitted", _se, _ep, job_id=child)
+                except Exception as e:
+                    log.warn("sub_magnet.ledger", e, title)
+            name_map = [{"src": f.get("src"), "dst": f.get("dst"), "label": f.get("label")}
+                        for f in (m.get("files") or [])]
+            try:
+                r = magnet_download.run_job(
+                    child, m.get("magnet"), title, sub.get("category"),
+                    cancel=cancel, show_dir=show_dir, season=int(m.get("season") or 0),
+                    episode=int(m.get("episode") or 0),
+                    name_map=name_map or None, pack=bool(m.get("pack")))
+            except Exception as e:
+                log.err("sub_magnet.run", e, title)
+                r = {"ok": False, "error": str(e)}
+            try:
+                if _h:
+                    if r and r.get("ok"):
+                        source_pick.record_magnet(_h, m.get("source") or "未知", True)
+                    elif not (r and (r.get("infra") or r.get("skipped") or r.get("stopped"))):
+                        source_pick.record_magnet(
+                            _h, m.get("source") or "未知", False,
+                            str((r or {}).get("error") or "磁力下载失败"))
+            except Exception:
+                pass
+            if r and r.get("stopped"):
+                try:
+                    db.update_job(child, "skipped", "已取消")
+                except Exception:
+                    pass
+                stopped = True
+                break
+            if r and r.get("ok"):
+                done = [x for x in (r.get("labels") or []) if x]
+                # moved 记「集标签」而非磁力标题：整季包一个 magnet 覆盖多集，
+                # 上层 _run_pan 用 len(moved) 当「新增 N 集」，记标题会把 12 集报成 1 集。
+                moved.extend(done or labels)
+                moved_labels.extend(done or labels)
+                if _h:
+                    try:
+                        # 只记「已移入转移目录」，不记 ok：此刻文件还没经 CD2 上传到
+                        # 123，若上传失败，ok 的 720h 冷却会让该磁力 30 天内不再重试。
+                        # moved 用短冷却（MAGNET_MOVED_TTL_H，默认 12h），入库后由
+                        # ex_pairs 过滤，不再重复下载。
+                        db.magnet_mark(sid, _h, title, "moved", _se, _ep, job_id=child)
+                    except Exception:
+                        pass
+                # 子任务必须落终态：qbt_local 正常会写，但异常路径下补充一次，
+                # 避免任务中心常驻「运行中」、runtime 的 magnet 活动数一直虚高。
+                try:
+                    db.update_job(child, "done",
+                                  str((r or {}).get("msg") or "磁力下载完成"),
+                                  (r or {}).get("detail"))
+                except Exception:
+                    pass
+            elif r and r.get("infra"):
+                # 环境类失败（本机 qB 连接/路径/磁盘/权限）：不算订阅失败次数。
+                # 记台账 infra（短冷却 1h 即可重试），并中断本批后续磁力——
+                # 同一环境对后续磁力必然同样失败，继续投递只是徒增任务行。
+                infra_err += 1
+                infra_msg = str((r or {}).get("error") or "本机下载环境故障")
+                if _h:
+                    try:
+                        db.magnet_mark(sid, _h, title, "infra", _se, _ep, job_id=child)
+                    except Exception:
+                        pass
+                try:
+                    db.update_job(child, "fail", infra_msg)
+                except Exception:
+                    pass
+                break
+            elif r and r.get("skipped"):
+                # 幂等跳过（本机 qBittorrent 已有同种子等）：不算失败，
+                # 不推进 fail_count，只记 skipped，避免订阅进入永久退避。
+                skipped += 1
+                if _h:
+                    try:
+                        db.magnet_mark(sid, _h, title, "skipped", _se, _ep, job_id=child)
+                    except Exception:
+                        pass
+                try:
+                    db.update_job(child, "skipped", str((r or {}).get("error") or "已在下载队列，跳过"))
+                except Exception:
+                    pass
+            else:
+                err = (r or {}).get("error") or "磁力下载失败"
+                errors.append({"title": title, "error": err, "_labels": labels})
+                round_had_error = True
+                if (r or {}).get("dead"):
+                    log.warn("sub_magnet.dead", "hash=%s %s" % (_h, title))
+                if _h:
+                    try:
+                        db.magnet_mark(sid, _h, title, "fail", _se, _ep, job_id=child)
+                    except Exception:
+                        pass
+                try:
+                    db.update_job(child, "fail", str(err))
+                except Exception:
+                    pass
+
+        if stopped or infra_err:
+            break
         if cancel and cancel():
             stopped = True
             break
-        labels = list(m.get("episodes") or [])
-        title = m.get("title") or m.get("magnet") or (labels[0] if labels else "")
+        if round_no > retry_rounds or not round_had_error:
+            break
+        still_missing_now = [x for x in all_covered if x not in moved_labels]
+        if not still_missing_now:
+            break
+        failed_labels = set()
+        for e in errors:
+            for lb in (e.get("_labels") or []):
+                if lb not in moved_labels:
+                    failed_labels.add(lb)
+        if not failed_labels:
+            break
+        log.warn("sub_magnet.retry", "round=%d failed=%s" % (
+            round_no, ",".join(sorted(failed_labels)[:12])))
         try:
-            child = db.add_job("magnet", title, "queued", "订阅磁力补集", sid=sid)
-        except Exception as e:
-            errors.append({"title": title, "error": "创建任务失败：%s" % e})
-            continue
-        _h = str(m.get("info_hash") or "").strip().lower()
-        _se = int(m.get("season") or 0)
-        _ep = int(m.get("episode") or 0)
-        if _h:
+            plan2 = plan_for_sub(
+                sub, apply=True, exclude_hashes=set(attempted_hashes),
+                exclude_labels=set(moved_labels))
+        except TypeError:
+            # 兼容单测或旧调用方把 plan_for_sub 替换成两参函数。
             try:
-                db.magnet_mark(sid, _h, title, "submitted", _se, _ep, job_id=child)
+                plan2 = plan_for_sub(sub, apply=True)
             except Exception as e:
-                log.warn("sub_magnet.ledger", e, title)
-        name_map = [{"src": f.get("src"), "dst": f.get("dst"), "label": f.get("label")}
-                    for f in (m.get("files") or [])]
-        try:
-            r = magnet_download.run_job(
-                child, m.get("magnet"), title, sub.get("category"),
-                cancel=cancel, show_dir=show_dir, season=int(m.get("season") or 0),
-                episode=int(m.get("episode") or 0),
-                name_map=name_map or None, pack=bool(m.get("pack")))
+                log.warn("sub_magnet.replan", e, str(sub.get("name") or ""))
+                plan2 = None
         except Exception as e:
-            log.err("sub_magnet.run", e, title)
-            r = {"ok": False, "error": str(e)}
-        try:
-            if _h:
-                if r and r.get("ok"):
-                    source_pick.record_magnet(_h, m.get("source") or "未知", True)
-                elif not (r and (r.get("infra") or r.get("skipped") or r.get("stopped"))):
-                    source_pick.record_magnet(
-                        _h, m.get("source") or "未知", False,
-                        str((r or {}).get("error") or "磁力下载失败"))
-        except Exception:
-            pass
-        if r and r.get("stopped"):
-            try:
-                db.update_job(child, "skipped", "已取消")
-            except Exception:
-                pass
-            stopped = True
+            log.warn("sub_magnet.replan", e, str(sub.get("name") or ""))
+            plan2 = None
+        if not plan2 or plan2.get("pending_ledger"):
             break
-        if r and r.get("ok"):
-            done = [x for x in (r.get("labels") or []) if x]
-            # moved 记「集标签」而非磁力标题：整季包一个 magnet 覆盖多集，
-            # 上层 _run_pan 用 len(moved) 当「新增 N 集」，记标题会把 12 集报成 1 集。
-            moved.extend(done or labels)
-            moved_labels.extend(done or labels)
-            if _h:
-                try:
-                    # 只记「已移入转移目录」，不记 ok：此刻文件还没经 CD2 上传到
-                    # 123，若上传失败，ok 的 720h 冷却会让该磁力 30 天内不再重试。
-                    # moved 用短冷却（MAGNET_MOVED_TTL_H，默认 12h），入库后由
-                    # ex_pairs 过滤，不再重复下载。
-                    db.magnet_mark(sid, _h, title, "moved", _se, _ep, job_id=child)
-                except Exception:
-                    pass
-            # 子任务必须落终态：qbt_local 正常会写，但异常路径下补充一次，
-            # 避免任务中心常驻「运行中」、runtime 的 magnet 活动数一直虚高。
-            try:
-                db.update_job(child, "done",
-                              str((r or {}).get("msg") or "磁力下载完成"),
-                              (r or {}).get("detail"))
-            except Exception:
-                pass
-        elif r and r.get("infra"):
-            # 环境类失败（本机 qB 连接/路径/磁盘/权限）：不算订阅失败次数。
-            # 记台账 infra（短冷却 1h 即可重试），并中断本批后续磁力——
-            # 同一环境对后续磁力必然同样失败，继续投递只是徒增任务行。
-            infra_err += 1
-            infra_msg = str((r or {}).get("error") or "本机下载环境故障")
-            if _h:
-                try:
-                    db.magnet_mark(sid, _h, title, "infra", _se, _ep, job_id=child)
-                except Exception:
-                    pass
-            try:
-                db.update_job(child, "fail", infra_msg)
-            except Exception:
-                pass
+        retry_m = []
+        for m in (plan2.get("magnet") or []):
+            mh = str(m.get("info_hash") or "").strip().lower()
+            if mh and mh in attempted_hashes:
+                continue
+            meps = [str(x) for x in (m.get("episodes") or [])]
+            if meps and not any(lb in failed_labels for lb in meps):
+                continue
+            retry_m.append(m)
+        if not retry_m:
             break
-        elif r and r.get("skipped"):
-            # 幂等跳过（本机 qBittorrent 已有同种子等）：不算失败，
-            # 不推进 fail_count，只记 skipped，避免订阅进入永久退避。
-            skipped += 1
-            if _h:
-                try:
-                    db.magnet_mark(sid, _h, title, "skipped", _se, _ep, job_id=child)
-                except Exception:
-                    pass
-            try:
-                db.update_job(child, "skipped", str((r or {}).get("error") or "已在下载队列，跳过"))
-            except Exception:
-                pass
-        else:
-            err = (r or {}).get("error") or "磁力下载失败"
-            errors.append({"title": title, "error": err})
-            if _h:
-                try:
-                    db.magnet_mark(sid, _h, title, "fail", _se, _ep, job_id=child)
-                except Exception:
-                    pass
-            try:
-                db.update_job(child, "fail", str(err))
-            except Exception:
-                pass
+        plan = dict(plan2, magnet=retry_m)
+        _add_covered(plan)
 
-    covered = list(plan.get("covered") or [])
+    covered = list(all_covered)
     still_missing = [x for x in covered if x not in moved_labels]
-    missing_count = int(plan.get("missing_count") or 0)
-    existing_count = int(plan.get("existing_count") or 0)
+    final_errors = []
+    for e in errors:
+        lbs = list(e.get("_labels") or [])
+        if lbs and not any(lb in still_missing for lb in lbs):
+            continue
+        final_errors.append({k: v for k, v in e.items() if k != "_labels"})
     # 部分成功不再算整轮失败：有成功集即 ok=True，混合结果由 partial 表达；
     # 否则一条磁力失败会让已下载的集也推「转存失败」并 fail_count++。
     ok = bool(moved_labels)
     # 全部命中幂等跳过（已在下载队列 / 冷却窗口内）：不算失败，交由上层置 pending。
-    _pending = (not moved_labels) and (not errors) and skipped > 0 and not stopped
+    _pending = (not moved_labels) and (not final_errors) and skipped > 0 and not stopped
     if moved_labels:
         msg = "磁力补集：已下载 %d 集，等待 CD2 上传 123 入库" % len(moved_labels)
     elif _pending:
@@ -792,8 +896,8 @@ def apply_for_sub(sub, job_id=None, cancel=None):
         msg = "磁力补集：未下载任何集"
     if skipped:
         msg += "，已在队列跳过 %d 条" % skipped
-    if errors:
-        msg += "，失败 %d 条" % len(errors)
+    if final_errors:
+        msg += "，失败 %d 条" % len(final_errors)
     if infra_err:
         msg += "，环境故障跳过 %d 条" % infra_err
     if stopped:
@@ -804,7 +908,7 @@ def apply_for_sub(sub, job_id=None, cancel=None):
         "pending_magnet": _pending,
         "infra_error": bool(infra_err),
         "infra_msg": infra_msg,
-        "partial": bool(moved_labels) and bool(errors),
+        "partial": bool(moved_labels) and bool(final_errors),
         "dry": False,
         "target_name": sub.get("name"),
         "show_dir": show_dir,
@@ -814,8 +918,8 @@ def apply_for_sub(sub, job_id=None, cancel=None):
         "missing_count": missing_count,
         "still_missing": still_missing,
         "existing_count": existing_count,
-        "errors": errors,
-        "magnet": magnets,
+        "errors": final_errors,
+        "magnet": attempted_magnets,
         "via": "magnet",
         "msg": msg,
     }

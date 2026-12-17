@@ -736,8 +736,9 @@ def test_qbt_metadata_timeout(fresh_db, monkeypatch, tmp_path):
     _use_fake(monkeypatch, fake)
     r = qbt_local.run_job(jid, MAGNET, "Show", "欧美剧", plan=dict(PLAN))
     assert r.get("ok") is False
-    assert r.get("infra") is True
-    assert r.get("error") == "qBittorrent 未在 1 秒内获取到磁力元数据"
+    assert r.get("infra") is False
+    assert r.get("dead") is True
+    assert r.get("error") == "qBittorrent 未在 1 秒内获取到磁力元数据（磁力可能已失效）"
     assert (HASH, True) in fake.deleted
 
 

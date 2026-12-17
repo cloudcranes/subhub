@@ -472,14 +472,20 @@ def _rmtree(path):
         log.warn("qbt_local.rmtree", e, str(path))
 
 
-def _cleanup_fail(jid, detail, client, info_hash, host_dir, msg, phase):
+def _cleanup_fail(jid, detail, client, info_hash, host_dir, msg, phase,
+                  infra=True, dead=False):
     """下载期失败：停止并清理（deleteFiles=true + 删临时目录），落 fail。"""
     d = dict(detail or {})
     d.update({"phase": phase, "info_hash": info_hash})
+    if dead:
+        d["dead"] = True
     _stop_and_delete(client, info_hash, True)
     _rmtree(host_dir)
     _update(jid, "fail", msg, d)
-    return {"ok": False, "infra": True, "error": msg, "detail": d}
+    out = {"ok": False, "infra": bool(infra), "error": msg, "detail": d}
+    if dead:
+        out["dead"] = True
+    return out
 
 
 def _cancelled(jid, detail, client, info_hash, host_dir):
@@ -756,8 +762,9 @@ def run_job(job_id, url, name, category, plan=None, name_map=None, pack=False, c
                 return _cancelled(jid, detail, client, info_hash, host_dir)
             if now - t_added >= meta_timeout:
                 return _cleanup_fail(jid, detail, client, info_hash, host_dir,
-                                     "qBittorrent 未在 %d 秒内获取到磁力元数据" % meta_timeout,
-                                     "qbt_meta_timeout")
+                                     "qBittorrent 未在 %d 秒内获取到磁力元数据（磁力可能已失效）"
+                                     % meta_timeout,
+                                     "qbt_meta_timeout", infra=False, dead=True)
             time.sleep(poll)
             continue
         progress = float(item.get("progress") or 0)
