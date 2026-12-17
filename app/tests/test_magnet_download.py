@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""磁力下载编排：本机 qBittorrent（`services.qbt_local`）是唯一后端。
+"""磁力下载编排：本机 qBittorrent（`services.qbt_local`）为主后端，NAS 本机迅雷
+（`services.xunlei_local`）为死磁力兜底（`XUNLEI_LOCAL_ENABLED=1` 时生效）。
 
-改造后不再有 VPS qBittorrent / 本机迅雷 / CD2 离线回退，因此这里只断言
-「单后端 + 不建回退分支」：未启用直接失败、预演不碰 qB、成功/失败/停止原样透传、
-订阅覆盖参数与整季包原样透传，以及 detail 里不出现任何 fallback 字段。
-路由与 qB 客户端细节分别由 test_magnet_routes_qbt.py / test_qbt_local.py 覆盖。
+断言：未启用直接失败、预演不碰 qB、成功/失败/停止原样透传、订阅覆盖参数与整季包
+原样透传；只有 qB 判定死链（dead=True）才尝试迅雷兜底，环境故障与普通失败不回退。
+路由与 qB 客户端细节分别由 test_magnet_routes_qbt.py / test_qbt_local.py 覆盖，
+迅雷兜底细节由 test_xunlei_local.py 覆盖。
 """
 import pytest
 
@@ -142,3 +143,103 @@ def test_cp227_dispatch_rolls_back_active_on_thread_start_failure(monkeypatch):
     monkeypatch.setattr(dl.threading, "Thread", _BadThread)
     dl._dispatch()
     assert 123 not in dl._ACTIVE
+
+
+# ---------------------------------------------------------------- 死磁力兜底（xunlei_local）
+_DEAD_QBT = {"ok": False, "dead": True, "infra": False,
+             "error": "qBittorrent 未在 120 秒内获取到磁力元数据（磁力可能已失效）",
+             "detail": {"phase": "qbt_meta_timeout"}}
+
+
+def test_dead_magnet_falls_back_to_xunlei(monkeypatch):
+    monkeypatch.setitem(config.ENV, "XUNLEI_LOCAL_ENABLED", "1")
+    rows = []
+    monkeypatch.setattr(magnet_download.db, "update_job",
+                        lambda jid, st, msg, det=None: rows.append((jid, st, msg, det)))
+    seen = {}
+
+    def _xl(jid, url, name, category, **kw):
+        seen.update({"jid": jid, "url": url, "name": name, "category": category})
+        seen.update(kw)
+        return {"ok": True, "msg": "已移入转移目录，等待 CD2 上传 123",
+                "labels": ["S01E01"], "detail": {"phase": "xunlei_done"}}
+
+    monkeypatch.setattr(magnet_download.qbt_local, "run_job", lambda *a, **k: dict(_DEAD_QBT))
+    monkeypatch.setattr(magnet_download.xunlei_local, "run_job", _xl)
+    r = magnet_download.run_job(11, "magnet:?xt=urn:btih:abc", "Show.S01E01.1080p.mkv",
+                                "欧美剧", show_dir="Show (2025)", season=1, episode=1)
+    assert r["ok"] is True
+    assert r["mode"] == "xunlei_local" and r["via"] == "xunlei_fallback"
+    assert seen["jid"] == 11 and seen["url"].startswith("magnet:?xt=urn:btih:abc")
+    assert seen["plan"]["show"] == "Show" and seen["plan"]["year"] == "2025"
+    assert "S01E01" in seen["plan"]["target_name"] and seen["plan"]["target_name"].endswith(".mkv")
+    assert r["detail"]["qbt_phase"] == "qbt_meta_timeout"
+    assert rows[-1][1] == "done"
+
+
+def test_dead_magnet_no_fallback_when_xunlei_disabled(monkeypatch):
+    monkeypatch.setitem(config.ENV, "XUNLEI_LOCAL_ENABLED", "0")
+    monkeypatch.setattr(magnet_download.db, "update_job", _no_job)
+    monkeypatch.setattr(magnet_download.qbt_local, "run_job", lambda *a, **k: dict(_DEAD_QBT))
+    monkeypatch.setattr(magnet_download.xunlei_local, "run_job", _boom("xunlei_local.run_job"))
+    r = magnet_download.run_job(12, "magnet:?xt=urn:btih:def", "Show.S01E02.mkv", "欧美剧")
+    assert r["ok"] is False and r.get("dead") is True
+    assert r["mode"] == "qbt_local"
+    assert "qBittorrent" in r["error"]
+
+
+def test_infra_failure_does_not_fall_back_to_xunlei(monkeypatch):
+    monkeypatch.setitem(config.ENV, "XUNLEI_LOCAL_ENABLED", "1")
+    monkeypatch.setattr(magnet_download.db, "update_job", _no_job)
+    monkeypatch.setattr(magnet_download.qbt_local, "run_job", lambda *a, **k: {
+        "ok": False, "infra": True, "error": "无法连接本机 qBittorrent（x）：down",
+        "detail": {"phase": "qbt_unreachable"}})
+    monkeypatch.setattr(magnet_download.xunlei_local, "run_job", _boom("xunlei_local.run_job"))
+    r = magnet_download.run_job(13, "magnet:?xt=urn:btih:ghi", "Show.S01E03.mkv", "欧美剧")
+    assert r["ok"] is False and r.get("infra") is True
+    assert r["mode"] == "qbt_local"
+
+
+def test_xunlei_quota_failure_combines_errors_and_stays_non_infra(monkeypatch):
+    monkeypatch.setitem(config.ENV, "XUNLEI_LOCAL_ENABLED", "1")
+    rows = []
+    monkeypatch.setattr(magnet_download.db, "update_job",
+                        lambda jid, st, msg, det=None: rows.append((jid, st, msg, det)))
+    monkeypatch.setattr(magnet_download.qbt_local, "run_job", lambda *a, **k: dict(_DEAD_QBT))
+    monkeypatch.setattr(magnet_download.xunlei_local, "run_job", lambda *a, **k: {
+        "ok": False, "quota": True, "infra": False,
+        "error": "NAS 迅雷今日免费下载任务额度已用完",
+        "detail": {"phase": "xunlei_quota"}})
+    r = magnet_download.run_job(14, "magnet:?xt=urn:btih:jkl", "Show.S01E04.mkv", "欧美剧")
+    assert r["ok"] is False and r.get("dead") is True and r.get("quota") is True
+    assert r.get("infra") is False
+    assert r["mode"] == "xunlei_local" and r["via"] == "xunlei_fallback"
+    assert "NAS 迅雷兜底额度受限" in r["error"]
+    assert "qBittorrent 未在 120 秒内获取到磁力元数据" in r["error"]
+    assert rows[-1][1] == "fail"
+
+
+def test_xunlei_unreachable_fallback_does_not_mark_infra(monkeypatch):
+    monkeypatch.setitem(config.ENV, "XUNLEI_LOCAL_ENABLED", "1")
+    monkeypatch.setattr(magnet_download.db, "update_job", _no_job)
+    monkeypatch.setattr(magnet_download.qbt_local, "run_job", lambda *a, **k: dict(_DEAD_QBT))
+    monkeypatch.setattr(magnet_download.xunlei_local, "run_job", lambda *a, **k: {
+        "ok": False, "infra": True, "error": "无法连接 NAS 迅雷（x）：down",
+        "detail": {"phase": "xunlei_unreachable"}})
+    r = magnet_download.run_job(15, "magnet:?xt=urn:btih:mno", "Show.S01E05.mkv", "欧美剧")
+    assert r["ok"] is False and r.get("dead") is True
+    assert r.get("infra") is False
+    assert "NAS 迅雷兜底失败" in r["error"]
+
+
+def test_xunlei_stopped_passthrough(monkeypatch):
+    monkeypatch.setitem(config.ENV, "XUNLEI_LOCAL_ENABLED", "1")
+    rows = []
+    monkeypatch.setattr(magnet_download.db, "update_job",
+                        lambda jid, st, msg, det=None: rows.append((jid, st, msg, det)))
+    monkeypatch.setattr(magnet_download.qbt_local, "run_job", lambda *a, **k: dict(_DEAD_QBT))
+    monkeypatch.setattr(magnet_download.xunlei_local, "run_job", lambda *a, **k: {
+        "ok": False, "stopped": True, "msg": "已停止", "detail": {"phase": "xunlei_stopped"}})
+    r = magnet_download.run_job(16, "magnet:?xt=urn:btih:pqr", "Show.S01E06.mkv", "欧美剧")
+    assert r.get("stopped") is True and r["mode"] == "xunlei_local"
+    assert rows[-1][1] == "stopped"

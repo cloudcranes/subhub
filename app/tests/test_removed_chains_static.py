@@ -13,7 +13,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _REPO = os.path.dirname(_ROOT)
 _STATIC = os.path.join(_ROOT, "static")
 
-REMOVED_MODULES = ["xunlei_local", "xunlei_trash", "cd2_offline",
+REMOVED_MODULES = ["xunlei_trash", "cd2_offline",
                    "aria2_vps", "aria2_worker", "qbt_vps"]
 
 REMOVED_ROUTES = [("/api/xunlei/download", "POST"),
@@ -23,6 +23,13 @@ REMOVED_ROUTES = [("/api/xunlei/download", "POST"),
                   ("/api/xunlei/offline", "POST"),
                   ("/api/xunlei/trash", "GET"),
                   ("/api/xunlei/trash/clear", "POST")]
+
+# 死磁力兜底（v2.52.0）：只允许这一组本机迅雷配置键回归；旧链路键仍必须缺席。
+_XL_FALLBACK_KEYS = frozenset({
+    "XUNLEI_LOCAL_ENABLED", "XUNLEI_LOCAL_BASE", "XUNLEI_LOCAL_SPOOL",
+    "XUNLEI_LOCAL_TIMEOUT", "XUNLEI_LOCAL_STALL", "XUNLEI_LOCAL_META_TIMEOUT",
+    "XUNLEI_LOCAL_POLL",
+})
 
 
 class _H:
@@ -44,14 +51,11 @@ def _quiet_legacy_modules(monkeypatch):
     实现完成后这些模块已删除，导入失败直接返回。
     """
     try:
-        from services import xunlei_local as xl
         from services import xunlei_trash as xt
     except ImportError:
         # 模块已删除：`from services import x` 可能抛 ModuleNotFoundError，也可能因
         # sys.modules 里残留同名条目而抛 ImportError: cannot import name ... from 'services'
         return
-    monkeypatch.setattr(xl, "status", lambda: {"ok": True})
-    monkeypatch.setattr(xl, "tasks", lambda: {"ok": True, "tasks": []})
     monkeypatch.setattr(xt, "stats", lambda: {"ok": True})
 
 
@@ -68,11 +72,12 @@ def test_removed_modules_absent(name):
 # ---------------------------------------------------------------- A2
 def test_magnet_download_has_no_removed_backends():
     src = _read("services/magnet_download.py")
-    for token in ("aria2", "cd2_offline", "xunlei_local", "qbt_vps"):
+    for token in ("aria2", "cd2_offline", "qbt_vps"):
         assert token not in src, "magnet_download.py 仍引用 %s" % token
     from services import magnet_download
-    for attr in ("aria2_vps", "cd2_offline", "xunlei_local", "qbt_vps"):
+    for attr in ("aria2_vps", "cd2_offline", "qbt_vps"):
         assert not hasattr(magnet_download, attr), "magnet_download 仍有属性 %s" % attr
+    assert hasattr(magnet_download, "xunlei_local"), "死磁力兜底应引用 xunlei_local"
 
 
 # ---------------------------------------------------------------- A3 / C1–C7
@@ -134,8 +139,10 @@ def test_runtime_has_no_xunlei_prefix():
 def test_config_defaults_removed_and_added():
     from core import config
     bad = [k for k in config._DEFAULTS
-           if k.startswith(("XUNLEI_", "CD2_OFFLINE_", "ARIA2_", "QBT_VPS_"))]
+           if k.startswith(("XUNLEI_", "CD2_OFFLINE_", "ARIA2_", "QBT_VPS_"))
+           and k not in _XL_FALLBACK_KEYS]
     assert bad == [], "旧链路默认键仍存在：%s" % bad
+    assert config._DEFAULTS.get("XUNLEI_LOCAL_ENABLED") == "1"
     assert config._DEFAULTS.get("QBT_LOCAL_ENABLED") == "0"
     assert config._DEFAULTS.get("QBT_LOCAL_URL") == "http://192.168.1.170:8079"
 
@@ -153,13 +160,20 @@ def test_settings_schema_has_no_removed_keys():
     }
     for name, keys in tables.items():
         bad = [k for k in keys
-               if k.startswith(("XUNLEI_", "CD2_OFFLINE_", "ARIA2_", "QBT_VPS_"))]
+               if k.startswith(("XUNLEI_", "CD2_OFFLINE_", "ARIA2_", "QBT_VPS_"))
+               and k not in _XL_FALLBACK_KEYS]
         assert bad == [], "%s 仍含旧链路键：%s" % (name, bad)
     assert "QBT_LOCAL_ENABLED" in st._ENV_FLAGS
     assert "QBT_LOCAL_POLL" in st._ENV_RANGES
     assert "QBT_LOCAL_URL" in st._ENV_CHECKS
     assert "QBT_LOCAL_TRANSFER_DIR" in st._ENV_ABS_PATHS
     assert "QBT_LOCAL_URL" in st._LOCAL_ONLY_KEYS
+    assert "XUNLEI_LOCAL_ENABLED" in st._ENV_FLAGS
+    assert "XUNLEI_LOCAL_POLL" in st._ENV_RANGES
+    assert "XUNLEI_LOCAL_BASE" in st._ENV_CHECKS
+    assert "XUNLEI_LOCAL_SPOOL" in st._ENV_ABS_PATHS
+    assert "XUNLEI_LOCAL_BASE" in st._LOCAL_ONLY_KEYS
+    assert "XUNLEI_LOCAL_SPOOL" in st._LOCAL_ONLY_KEYS
 
 
 # ---------------------------------------------------------------- A9
@@ -195,7 +209,9 @@ def test_docs_and_env_example_synced():
     env = _read(".env.example")
     assert "QBT_LOCAL_ENABLED=0" in env
     assert "QBT_LOCAL_URL=http://192.168.1.170:8079" in env
-    for tok in ("ARIA2_", "QBT_VPS_", "XUNLEI_", "CD2_OFFLINE_"):
+    assert "XUNLEI_LOCAL_ENABLED=1" in env
+    for tok in ("ARIA2_", "QBT_VPS_", "CD2_OFFLINE_", "XUNLEI_SPOOL",
+                "XUNLEI_TIMEOUT", "XUNLEI_CD2_MOUNT", "XUNLEI_LOCAL_DOWNLOAD_ENABLED"):
         assert tok not in env, ".env.example 仍含 %s" % tok
     readme = open(os.path.join(_REPO, "README.md"), encoding="utf-8").read()
     assert "本机 qBittorrent" in readme
@@ -213,7 +229,9 @@ def test_env_example_qbt_local():
     assert "QBT_LOCAL_ENABLED=0" in env
     assert "QBT_LOCAL_URL=http://192.168.1.170:8079" in env
     assert "QBT_LOCAL_TRANSFER_DIR=" in env
-    for tok in ("XUNLEI_", "CD2_OFFLINE_", "ARIA2_", "QBT_VPS_"):
+    assert "XUNLEI_LOCAL_ENABLED=1" in env
+    for tok in ("CD2_OFFLINE_", "ARIA2_", "QBT_VPS_", "XUNLEI_SPOOL",
+                "XUNLEI_TIMEOUT", "XUNLEI_CD2_MOUNT", "XUNLEI_LOCAL_DOWNLOAD_ENABLED"):
         assert tok not in env, ".env.example 仍含 %s" % tok
 
 

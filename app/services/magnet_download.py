@@ -1,16 +1,20 @@
-"""磁力下载编排：本机 qBittorrent（services.qbt_local）是唯一磁力后端。
+"""磁力下载编排：本机 qBittorrent（services.qbt_local）为主后端，NAS 本机迅雷
+（services.xunlei_local）为死磁力兜底。
 
 - `QBT_LOCAL_ENABLED=0`：直接落失败并给出可读错误，不建任务、不回退任何链路。
 - 预演（dry_run）：只算命名/目录计划并落 done，不连接 qB。
 - 真实下载交给 `qbt_local.run_job`：下载到临时目录 → 停种 → 移入转移专用目录
   （由 CD2 监视并上传 123）。结果原样上抛；环境类失败带 infra=True，供订阅侧做短冷却。
+- 死磁力兜底：`qbt_local.run_job` 判定死链（dead=True，如 qbt_meta_timeout）且
+  `XUNLEI_LOCAL_ENABLED=1` 时，改由 `xunlei_local.run_job` 尝试下载；成功后同样移入
+  转移专用目录。只调用 NAS 本机迅雷容器，不经迅雷云盘。
 """
 import os
 import re
 import time
 
-from core import db
-from services import qbt_local
+from core import db, log
+from services import qbt_local, xunlei_local
 
 DISABLED_MSG = "磁力下载链路未启用（QBT_LOCAL_ENABLED=0）；请先在设置中启用本机 qBittorrent"
 
@@ -173,6 +177,43 @@ def run_job(job_id, url, name, category, dry_run=False, cancel=None,
     r = dict(qbt_local.run_job(jid, url, name, category, plan=plan, name_map=name_map,
                                pack=bool(pack), cancel=cancel) or {})
     r["mode"] = "qbt_local"
+    # 死磁力兜底：qB 判定死链（通常为 metaDL 超时）后，若迅雷兜底启用则改由 NAS 本机迅雷尝试。
+    if (not r.get("ok") and not r.get("stopped") and not r.get("skipped")
+            and r.get("dead") and not r.get("infra") and xunlei_local.enabled()):
+        qb_err = str(r.get("error") or "qBittorrent 未获取到磁力元数据")
+        qb_det = r.get("detail") if isinstance(r.get("detail"), dict) else {}
+        qb_phase = str(qb_det.get("phase") or "")
+        _update(jid, "running", "本机 qBittorrent 未获取到元数据，改用 NAS 迅雷兜底",
+                dict(detail, phase="xunlei_fallback", qbt_phase=qb_phase, qbt_error=qb_err))
+        try:
+            xr = dict(xunlei_local.run_job(
+                jid, url, name, category, plan=plan, name_map=name_map,
+                pack=bool(pack), cancel=cancel) or {})
+        except Exception as e:
+            log.err("magnet_download.xunlei_fallback", e, "job=%s" % jid)
+            xr = {"ok": False, "infra": False, "error": str(e),
+                  "detail": {"phase": "xunlei_failed"}}
+        xr["mode"] = "xunlei_local"
+        xr["via"] = "xunlei_fallback"
+        xdet = xr.get("detail") if isinstance(xr.get("detail"), dict) else {}
+        xdet = dict(xdet, qbt_phase=qb_phase, qbt_error=qb_err)
+        if xr.get("ok") or xr.get("stopped") or xr.get("skipped"):
+            xr["detail"] = xdet
+            r = xr
+        else:
+            xerr = str(xr.get("error") or "NAS 迅雷兜底失败")
+            if xr.get("quota"):
+                msg = "NAS 迅雷兜底额度受限：%s（qBittorrent：%s）" % (xerr, qb_err)
+            else:
+                msg = "%s；NAS 迅雷兜底失败：%s" % (qb_err, xerr)
+            xr["error"] = msg
+            xr["dead"] = True
+            # 兜底失败不按「环境故障」中断订阅本批后续候选：qB 仍是主后端，其它候选可能存活。
+            xr["infra"] = False
+            xdet["phase"] = str(xdet.get("phase") or "xunlei_failed")
+            xdet["dead"] = True
+            xr["detail"] = xdet
+            r = xr
     if r.get("ok"):
         status, msg = "done", (r.get("msg") or "完成")
     elif r.get("stopped"):
@@ -181,7 +222,8 @@ def run_job(job_id, url, name, category, dry_run=False, cancel=None,
         status, msg = "skipped", (r.get("error") or "已在下载队列，跳过")
     else:
         status, msg = "fail", (r.get("error") or "本机 qBittorrent 下载失败")
-        if not r.get("infra") and _infra_error(msg):
+        if (not r.get("infra") and r.get("via") != "xunlei_fallback"
+                and _infra_error(msg)):
             r["infra"] = True
     det = r.get("detail") or dict(detail, phase="qbt_done" if r.get("ok") else "qbt_failed")
     if r.get("infra") and isinstance(det, dict) and not det.get("infra"):

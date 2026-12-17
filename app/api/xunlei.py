@@ -1,4 +1,5 @@
-"""磁力下载 API：本机 qBittorrent（services.qbt_local）是唯一磁力后端。
+"""磁力下载 API：本机 qBittorrent（services.qbt_local）为主后端，
+NAS 本机迅雷（services.xunlei_local）为死磁力兜底（XUNLEI_LOCAL_ENABLED=1 时生效）。
 
 只保留三个入口：
 - `POST /api/xunlei/magnet`：提交 magnet（任务类型 `magnet`，mode=qbt_local）；

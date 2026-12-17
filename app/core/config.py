@@ -44,6 +44,16 @@ _DEFAULTS = {
     "QBT_LOCAL_POLL": "5",
     "QBT_LOCAL_META_TIMEOUT": "120",
     "QBT_LOCAL_TEMP_TTL_HOURS": "72",
+    # 死磁力兜底：qBittorrent 获取磁力元数据超时（判定死链）后，改由 NAS 本机迅雷容器
+    # （cnk3x/xunlei，本机 2345）尝试下载；完成后仍移入 QBT_LOCAL_TRANSFER_DIR 由 CD2 上传 123。
+    # 默认开启（XUNLEI_LOCAL_ENABLED=1），设 0 可关闭；只调用容器本机 API，不使用迅雷云盘。
+    "XUNLEI_LOCAL_ENABLED": "1",
+    "XUNLEI_LOCAL_BASE": "http://127.0.0.1:2345/webman/3rdparty/pan-xunlei-com/index.cgi",
+    "XUNLEI_LOCAL_SPOOL": "/vol2/@team/Downloads/action/xunlei",
+    "XUNLEI_LOCAL_TIMEOUT": "21600",
+    "XUNLEI_LOCAL_STALL": "1800",
+    "XUNLEI_LOCAL_META_TIMEOUT": "300",
+    "XUNLEI_LOCAL_POLL": "3",
     # R4：此前只存在于代码里的 config.g(...) fallback，POST /api/settings 因 k not in ENV 被
     # 静默忽略、UI 也调不了；这里补进 _DEFAULTS，让设置页可读可写。
     "SUBHUB_ENABLE_LEGACY_DOWNLOADER": "0",
