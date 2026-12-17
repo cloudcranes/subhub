@@ -185,6 +185,11 @@ _ENV_RANGES = {
     "QBT_LOCAL_POLL": (2, 300),
     "QBT_LOCAL_META_TIMEOUT": (10, 3600),
     "QBT_LOCAL_TEMP_TTL_HOURS": (1, 8760),
+    # NAS 本机迅雷死磁力兜底（默认关闭）
+    "XUNLEI_LOCAL_TIMEOUT": (60, 604800),
+    "XUNLEI_LOCAL_STALL": (60, 604800),
+    "XUNLEI_LOCAL_META_TIMEOUT": (10, 3600),
+    "XUNLEI_LOCAL_POLL": (2, 300),
     # R4：此前只存在于代码 config.g fallback、POST 会被静默忽略的运行参数
     "SUBHUB_BATCH_PLAN_WAIT": (3, 10),
     "SUBHUB_META_WARM_INTERVAL": (60, 86400),
@@ -223,7 +228,9 @@ _LOCAL_ONLY_KEYS = frozenset({"STRM_ROOT", "MIGRATE_PY", "PORT", "SUBHUB_BIND",
                               # 本机 qBittorrent：URL 决定出站目标，目录决定文件读写落点，
                               # 同样只允许回环直连修改。
                               "QBT_LOCAL_URL", "QBT_LOCAL_SAVE_DIR",
-                              "QBT_LOCAL_DOWNLOAD_DIR", "QBT_LOCAL_TRANSFER_DIR"})
+                              "QBT_LOCAL_DOWNLOAD_DIR", "QBT_LOCAL_TRANSFER_DIR",
+                              # NAS 本机迅雷死磁力兜底：本机 API 地址与 spool 目录同样仅回环可改。
+                              "XUNLEI_LOCAL_BASE", "XUNLEI_LOCAL_SPOOL"})
 # 路径形态校验走 _ENV_CHECKS（STRM_ROOT / MIGRATE_PY = _chk_abs_path_opt，见下方登记）；
 # 「谁能改」走 _LOCAL_ONLY_KEYS，两者是正交的两道门。
 
@@ -240,9 +247,11 @@ def _num_ok(v, lo, hi):
 
 # R3：保存期语义校验。命中即拒绝并给明确中文错误，绝不静默丢弃。
 _ENV_FLAGS = ("SUBHUB_ENABLE_LEGACY_DOWNLOADER", "SUBHUB_REQUIRE_AUTH",
-              "SUBHUB_TRUST_LAN_WRITES", "QBT_LOCAL_ENABLED", "JIAOFU_LOGIN_DISABLED")
+              "SUBHUB_TRUST_LAN_WRITES", "QBT_LOCAL_ENABLED", "JIAOFU_LOGIN_DISABLED",
+              "XUNLEI_LOCAL_ENABLED")
 # 本机 qBittorrent 的三个目录键必须是绝对路径（转移目录允许留空 = 未启用）。
-_ENV_ABS_PATHS = ("QBT_LOCAL_SAVE_DIR", "QBT_LOCAL_DOWNLOAD_DIR", "QBT_LOCAL_TRANSFER_DIR")
+_ENV_ABS_PATHS = ("QBT_LOCAL_SAVE_DIR", "QBT_LOCAL_DOWNLOAD_DIR", "QBT_LOCAL_TRANSFER_DIR",
+                  "XUNLEI_LOCAL_SPOOL")
 _ENV_REL_PATHS = ()
 
 
@@ -353,6 +362,7 @@ for _k in _ENV_REL_PATHS:
 # 转移目录默认留空（未启用）；非空时必须是绝对路径。
 _ENV_CHECKS["QBT_LOCAL_TRANSFER_DIR"] = _chk_abs_path_opt
 _ENV_CHECKS["QBT_LOCAL_URL"] = _chk_http_url
+_ENV_CHECKS["XUNLEI_LOCAL_BASE"] = _chk_http_url
 _ENV_CHECKS["SUBHUB_BIND"] = _chk_host
 # v2.25.2：TMDB API 地址必须是 http(s) URL（允许 http 以便临时绕开出站 HTTPS 抖动）
 _ENV_CHECKS["TMDB_API_BASE"] = _chk_http_url
