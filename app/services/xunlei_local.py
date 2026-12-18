@@ -31,6 +31,9 @@ DEFAULT_BASE = "http://127.0.0.1:2345/webman/3rdparty/pan-xunlei-com/index.cgi"
 DEFAULT_SPOOL = "/vol2/@team/Downloads/action/xunlei"
 _IGNORE_DIRS = frozenset(("_claims", "subhub_tmp", "云盘缓存文件", ".bt"))
 _SIDECAR_SUFFIXES = (".xlinfo", ".sync_info")
+# 任务 params.real_path 的根前缀（都映射到 spool 下的相对子路径）：
+# 旧容器版为 /downloads/...；fnOS 原生应用版为 /var/apps/xunlei/shares/downloads/...
+_REAL_PATH_PREFIXES = ("/downloads/", "/var/apps/xunlei/shares/downloads/")
 _QUOTA_RE = re.compile(
     r"(今日|每日|当天|免费).{0,12}(任务|下载|额度|次数)|"
     r"任务数.{0,8}(用完|上限|限制)|额度.{0,8}(用完|不足|上限|限制)|"
@@ -379,14 +382,16 @@ def _all_files(spool):
 
 
 def _task_real_path(spool, task):
-    """把任务 params.real_path（容器内 /downloads/...）映射到宿主机 spool 路径。"""
+    """把任务 params.real_path（/downloads/... 或 /var/apps/xunlei/shares/downloads/...）映射到宿主机 spool 路径。"""
     try:
         rp = str(((task or {}).get("params") or {}).get("real_path") or "").replace("\\", "/").strip()
     except Exception:
         rp = ""
-    if not rp or not rp.startswith("/downloads"):
-        return ""
-    rest = rp[len("/downloads"):].lstrip("/")
+    rest = ""
+    for prefix in _REAL_PATH_PREFIXES:
+        if rp.startswith(prefix):
+            rest = rp[len(prefix):].lstrip("/")
+            break
     if not rest:
         return ""
     p = os.path.join(spool, *[x for x in rest.split("/") if x])
