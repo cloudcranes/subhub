@@ -87,7 +87,7 @@ class FakeQbt(object):
 
     def __init__(self, progress=1.0, state="uploading", size=1000, dlspeed=0,
                  files=None, existing=None, add_result="Ok.", login_error=None,
-                 returns=None, on_poll=None):
+                 returns=None, on_poll=None, pieces_have=0):
         self.progress = progress
         self.state = state
         self.size = size
@@ -98,6 +98,7 @@ class FakeQbt(object):
         self.login_error = login_error
         self.returns = returns
         self.on_poll = on_poll
+        self.pieces_have_value = pieces_have
         self.added = []
         self.stopped = []
         self.started = []
@@ -116,6 +117,8 @@ class FakeQbt(object):
 
     def info(self, info_hash):
         if not self.added:
+            if self.existing and self.stopped:
+                return dict(self.existing, state=self.state, progress=self.progress)
             return self.existing
         self.polls += 1
         if self.on_poll:
@@ -139,6 +142,9 @@ class FakeQbt(object):
 
     def files(self, info_hash):
         return list(self.files_list)
+
+    def pieces_have(self, info_hash):
+        return self.pieces_have_value
 
     def stop(self, info_hash):
         self.stopped.append(info_hash)
@@ -366,6 +372,44 @@ def test_qbt_add_form_fields():
 
 
 # ---------------------------------------------------------------- E3
+def test_qbt_pieces_have_endpoint_and_parse():
+    """pieces_have 走 /api/v2/torrents/properties?hash=... 并解析整数。"""
+    opener = _Opener({"/api/v2/auth/login": _Resp("Ok."),
+                      "/api/v2/torrents/properties": _Resp(
+                          json.dumps({"pieces_have": 3, "pieces_num": 100}))})
+    c = qbt_local._QbtClient("http://qb:8080")
+    c.opener = opener
+    c.login()
+    assert c.pieces_have(HASH) == 3
+    req = opener.requests[-1]
+    assert req.full_url == "http://qb:8080/api/v2/torrents/properties?hash=" + HASH
+
+
+@pytest.mark.parametrize("body", ["{}", "[]", '{"pieces_have": "x"}', '"nope"'])
+def test_qbt_pieces_have_missing_or_invalid_returns_none(body):
+    opener = _Opener({"/api/v2/auth/login": _Resp("Ok."),
+                      "/api/v2/torrents/properties": _Resp(body)})
+    c = qbt_local._QbtClient("http://qb:8080")
+    c.opener = opener
+    c.login()
+    assert c.pieces_have(HASH) is None
+
+
+def test_qbt_pieces_have_http_error_raises():
+    opener = _Opener({"/api/v2/auth/login": _Resp("Ok."),
+                      "/api/v2/torrents/properties": _http_error(
+                          "http://qb:8080/api/v2/torrents/properties", 404)})
+    c = qbt_local._QbtClient("http://qb:8080")
+    c.opener = opener
+    c.login()
+    try:
+        c.pieces_have(HASH)
+    except qbt_local._QbtHttpError as e:
+        assert e.status == 404
+    else:
+        raise AssertionError("properties 404 must raise _QbtHttpError")
+
+
 def test_qbt_parse_info_hash_hex_and_base32():
     assert qbt_local._parse_info_hash("magnet:?xt=urn:btih:" + "A" * 40) == HASH
     b32 = "AEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIB"
@@ -1012,20 +1056,25 @@ def test_qbt_cleanup_temp_ttl(fresh_db, monkeypatch, tmp_path):
 class _AdoptFake(FakeQbt):
     """预检与锁内复核返回 existing（孤儿种子），接管后不再 add，按 returns 轮询。"""
 
-    def __init__(self, existing, returns, files=None, **kw):
+    def __init__(self, existing, returns, files=None, recheck=None, **kw):
         super(_AdoptFake, self).__init__(existing=existing, returns=returns,
                                          files=files, **kw)
         self._pre = 2
+        self._recheck = recheck
 
     def info(self, info_hash):
         if self._pre > 0:
             self._pre -= 1
+            if self._pre == 0 and self._recheck is not None:
+                return self._recheck
             return self.existing
         if self.stopped:
             return {"hash": info_hash, "progress": 1.0, "state": self.state,
                     "size": self.size, "dlspeed": 0,
                     "save_path": self.existing.get("save_path")}
         self.polls += 1
+        if self.on_poll:
+            self.on_poll(self)
         item = self.returns.pop(0) if len(self.returns) > 1 else self.returns[0]
         if item is None:
             return None
@@ -1095,15 +1144,12 @@ def test_qbt_no_adopt_when_old_job_not_orphaned(fresh_db, monkeypatch, tmp_path)
     assert fake.added == []
 
 
-@pytest.mark.parametrize("case", ["remote_mismatch", "no_dir", "other_root"])
+@pytest.mark.parametrize("case", ["remote_mismatch", "other_root"])
 def test_qbt_no_adopt_guard_cases(fresh_db, monkeypatch, tmp_path, case):
     dl, _tr = _env(monkeypatch, tmp_path)
     old = _job(fresh_db)
     if case == "remote_mismatch":
         _orphan_job(fresh_db, dl, old, rid="qbt:" + "b" * 40)
-        save_path = "/downloads/job_%d" % old
-    elif case == "no_dir":
-        _orphan_job(fresh_db, dl, old, place=False)
         save_path = "/downloads/job_%d" % old
     else:
         _orphan_job(fresh_db, dl, old)
@@ -1116,6 +1162,344 @@ def test_qbt_no_adopt_guard_cases(fresh_db, monkeypatch, tmp_path, case):
     r = qbt_local.run_job(jid, MAGNET, "Show.S02E05", "欧美剧", plan=dict(PLAN))
     assert r.get("skipped") is True, case
     assert fake.added == []
+
+
+def test_qbt_adopts_zero_piece_orphan_without_host_dir(fresh_db, monkeypatch, tmp_path):
+    """零分片孤儿：qB 未落盘建 job_<N> 目录时仍接管，首片写出后正常完成转移。"""
+    dl, tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old, place=False)
+    old_dir = dl / ("job_%d" % old)
+    assert not old_dir.exists()
+    jid = _job(fresh_db)
+    existing = {"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                "state": "stalledDL", "progress": 0.0, "downloaded": 0,
+                "size": 10, "dlspeed": 0}
+    fake = _AdoptFake(existing, [{"progress": 0.0, "state": "downloading", "size": 10,
+                                  "downloaded": 0, "dlspeed": 1},
+                                 {"progress": 1.0, "state": "uploading", "size": 10,
+                                  "downloaded": 10, "dlspeed": 0}],
+                      files=[{"name": "Show.S02E05.mkv", "size": 10, "progress": 1}])
+
+    def _on_poll(_f):
+        if _f.polls >= 2 and not old_dir.exists():
+            _place(dl, old, "Show.S02E05.mkv")
+
+    fake.on_poll = _on_poll
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05.1080p.mkv", "欧美剧", plan=dict(PLAN))
+    assert r.get("ok") is True, r
+    assert fake.added == [], "接管零分片孤儿不得重复 add"
+    assert (tr / "欧美剧" / "Show (2025)" / "Season 2" / "Show.S02E05.mkv").is_file()
+    assert (HASH, False) in fake.deleted
+    row, det = _row(jid)
+    assert row.get("status") == "done"
+    assert row.get("remote_id") == "qbt:" + HASH
+    assert det.get("adopted_from") == old
+    assert det.get("download_path") == str(old_dir)
+    assert det.get("save_path") == "/downloads/job_%d" % old
+
+
+def test_qbt_adopts_zero_piece_interrupted_empty_remote_without_host_dir(
+        fresh_db, monkeypatch, tmp_path):
+    """interrupted + 空 remote_id 的零分片孤儿（add 后未落 remote_id 即崩溃）同样可接管。"""
+    dl, tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old, status="interrupted", rid="", place=False)
+    old_dir = dl / ("job_%d" % old)
+    assert not old_dir.exists()
+    jid = _job(fresh_db)
+    existing = {"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                "state": "metaDL", "progress": 0.0, "downloaded": 0,
+                "size": 0, "dlspeed": 0}
+    fake = _AdoptFake(existing, [{"progress": 1.0, "state": "uploading", "size": 10,
+                                  "downloaded": 10, "dlspeed": 0}],
+                      files=[{"name": "Show.S02E05.mkv", "size": 10, "progress": 1}])
+
+    def _on_poll(_f):
+        if not old_dir.exists():
+            _place(dl, old, "Show.S02E05.mkv")
+
+    fake.on_poll = _on_poll
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05.1080p.mkv", "欧美剧", plan=dict(PLAN))
+    assert r.get("ok") is True, r
+    assert fake.added == []
+    row, det = _row(jid)
+    assert row.get("status") == "done"
+    assert det.get("adopted_from") == old
+    assert (tr / "欧美剧" / "Show (2025)" / "Season 2" / "Show.S02E05.mkv").is_file()
+
+
+@pytest.mark.parametrize("progress", [0.0, 0.2])
+def test_qbt_pruned_row_without_dir_still_skips(fresh_db, monkeypatch, tmp_path, progress):
+    """旧行已裁剪且旧目录不存在：无法确认是孤儿种子，仍按其他任务跳过。"""
+    dl, _tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old, place=False)
+    with fresh_db.connx() as c:
+        c.execute("DELETE FROM job WHERE id=?", (old,))
+    assert fresh_db.get_job(old) is None
+    jid = _job(fresh_db)
+    fake = FakeQbt(existing={"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                             "state": "downloading", "progress": progress,
+                             "size": 10, "dlspeed": 1})
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05", "欧美剧", plan=dict(PLAN))
+    assert r.get("skipped") is True
+    assert "其他任务中" in str(r.get("error"))
+    assert fake.added == []
+
+
+def test_qbt_adopts_orphan_with_existing_dir_and_pieces(fresh_db, monkeypatch, tmp_path):
+    """旧目录存在且已有分片（pieces_have>0）的普通孤儿照常接管续传。"""
+    dl, tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old)
+    jid = _job(fresh_db)
+    existing = {"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                "state": "downloading", "progress": 0.5, "downloaded": 5,
+                "size": 10, "dlspeed": 1}
+    fake = _AdoptFake(existing, [{"progress": 1.0, "state": "uploading", "size": 10,
+                                  "downloaded": 10, "dlspeed": 0}],
+                      files=[{"name": "Show.S02E05.mkv", "size": 10, "progress": 1}],
+                      pieces_have=5)
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05.1080p.mkv", "欧美剧", plan=dict(PLAN))
+    assert r.get("ok") is True, r
+    assert fake.added == []
+    row, det = _row(jid)
+    assert row.get("status") == "done"
+    assert det.get("adopted_from") == old
+    assert (tr / "欧美剧" / "Show (2025)" / "Season 2" / "Show.S02E05.mkv").is_file()
+
+
+@pytest.mark.parametrize("state", ["error", "missingFiles"])
+def test_qbt_no_adopt_error_state_orphan(fresh_db, monkeypatch, tmp_path, state):
+    """出错态（error/missingFiles）孤儿不接管，避免接管后 _cleanup_fail 删文件。"""
+    dl, _tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old)
+    jid = _job(fresh_db)
+    fake = FakeQbt(existing={"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                             "state": state, "progress": 0.5, "size": 10,
+                             "downloaded": 5, "dlspeed": 0}, pieces_have=5)
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05", "欧美剧", plan=dict(PLAN))
+    assert r.get("skipped") is True
+    assert "其他任务中" in str(r.get("error"))
+    assert fake.added == []
+    assert fake.deleted == []
+
+
+@pytest.mark.parametrize("state", ["pausedUP", "uploading"])
+def test_qbt_no_adopt_complete_orphan_missing_dir(fresh_db, monkeypatch, tmp_path, state):
+    """已完成（progress>=1、已有分片）却缺目录的孤儿种子不接管，避免反复 qbt_host_dir_missing。"""
+    dl, _tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old, place=False)
+    jid = _job(fresh_db)
+    fake = FakeQbt(existing={"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                             "state": state, "progress": 1.0, "size": 10,
+                             "downloaded": 10, "dlspeed": 0}, pieces_have=10)
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05", "欧美剧", plan=dict(PLAN))
+    assert r.get("skipped") is True
+    assert "其他任务中" in str(r.get("error"))
+    assert fake.added == []
+
+
+def test_qbt_no_adopt_partial_orphan_missing_dir(fresh_db, monkeypatch, tmp_path):
+    """已有分片（pieces_have>0）却缺目录的孤儿种子不接管，避免带缺失分片续传或误移。"""
+    dl, _tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old, place=False)
+    jid = _job(fresh_db)
+    fake = FakeQbt(existing={"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                             "state": "downloading", "progress": 0.2, "size": 10,
+                             "downloaded": 2, "dlspeed": 1}, pieces_have=2)
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05", "欧美剧", plan=dict(PLAN))
+    assert r.get("skipped") is True
+    assert "其他任务中" in str(r.get("error"))
+    assert fake.added == []
+
+
+def test_qbt_adopts_zero_piece_orphan_with_partial_bytes(
+        fresh_db, monkeypatch, tmp_path):
+    """零分片但有部分字节进度（未凑满一个分片）的孤儿仍接管（如真实 job 5271）。"""
+    dl, tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old, place=False)
+    old_dir = dl / ("job_%d" % old)
+    assert not old_dir.exists()
+    jid = _job(fresh_db)
+    existing = {"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                "state": "stalledDL", "progress": 0.000221, "downloaded": 2790524,
+                "size": 11338677534, "dlspeed": 0}
+    fake = _AdoptFake(existing, [{"progress": 1.0, "state": "uploading",
+                                  "size": 11338677534,
+                                  "downloaded": 11338677534, "dlspeed": 0}],
+                      files=[{"name": "Show.S02E05.mkv", "size": 10, "progress": 1}],
+                      pieces_have=0)
+
+    def _on_poll(_f):
+        if not old_dir.exists():
+            _place(dl, old, "Show.S02E05.mkv")
+
+    fake.on_poll = _on_poll
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05.1080p.mkv", "欧美剧", plan=dict(PLAN))
+    assert r.get("ok") is True, r
+    assert fake.added == []
+    row, det = _row(jid)
+    assert row.get("status") == "done"
+    assert det.get("adopted_from") == old
+    assert (tr / "欧美剧" / "Show (2025)" / "Season 2" / "Show.S02E05.mkv").is_file()
+
+
+@pytest.mark.parametrize("progress,expected", [(0.0, True), (0.2, False)])
+def test_qbt_missing_dir_pieces_have_unavailable_uses_progress(
+        fresh_db, monkeypatch, tmp_path, progress, expected):
+    """qB 未提供 pieces_have（老版本/端点失败）时：仅 progress<=0 允许缺目录接管。"""
+    dl, _tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old, place=False)
+    jid = _job(fresh_db)
+    existing = {"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                "state": "downloading", "progress": progress,
+                "downloaded": 0 if progress == 0 else 2, "size": 10, "dlspeed": 1}
+    if expected:
+        fake = _AdoptFake(existing, [{"progress": 1.0, "state": "uploading", "size": 10,
+                                      "downloaded": 10, "dlspeed": 0}],
+                          files=[{"name": "Show.S02E05.mkv", "size": 10, "progress": 1}],
+                          pieces_have=None)
+        old_dir = dl / ("job_%d" % old)
+
+        def _on_poll(_f):
+            if not old_dir.exists():
+                _place(dl, old, "Show.S02E05.mkv")
+
+        fake.on_poll = _on_poll
+    else:
+        fake = FakeQbt(existing=existing, pieces_have=None)
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05.1080p.mkv", "欧美剧", plan=dict(PLAN))
+    if expected:
+        assert r.get("ok") is True, r
+    else:
+        assert r.get("skipped") is True
+        assert "其他任务中" in str(r.get("error"))
+    assert fake.added == []
+
+
+def test_qbt_zero_piece_orphan_stall_cleans_up(fresh_db, monkeypatch, tmp_path):
+    """零分片孤儿接管后仍按停滞判定清理：删种、落 fail、无目录可删不报错。"""
+    dl, _tr = _env(monkeypatch, tmp_path, QBT_LOCAL_STALL="1", QBT_LOCAL_POLL="1")
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old, place=False)
+    jid = _job(fresh_db)
+    existing = {"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                "state": "stalledDL", "progress": 0.0, "downloaded": 0,
+                "size": 10, "dlspeed": 0}
+    fake = _AdoptFake(existing, [{"progress": 0.0, "state": "stalledDL", "size": 10,
+                                  "downloaded": 0, "dlspeed": 0}],
+                      files=[{"name": "Show.S02E05.mkv", "size": 10, "progress": 0}])
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05", "欧美剧", plan=dict(PLAN))
+    assert r.get("ok") is False
+    assert r.get("infra") is True
+    assert r.get("skipped") is not True
+    assert r.get("error") == "qBittorrent 下载停滞（超过 QBT_LOCAL_STALL=1 秒无进度）"
+    assert fake.added == []
+    assert (HASH, True) in fake.deleted
+    row, det = _row(jid)
+    assert row.get("status") == "fail"
+    assert det.get("adopted_from") == old
+
+
+def test_qbt_adopt_pieces_have_errors_return_none():
+    """pieces_have 查询抛 HTTP/网络/未知异常时按不可用处理（返回 None），不得外泄。"""
+    class _Err(object):
+        def __init__(self, exc):
+            self.exc = exc
+
+        def pieces_have(self, info_hash):
+            raise self.exc
+
+    for exc in (qbt_local._QbtHttpError(404), urllib.error.URLError("down"),
+                RuntimeError("boom")):
+        assert qbt_local._adopt_pieces_have(_Err(exc), HASH) is None
+
+
+def test_qbt_adopted_meta_dl_timeout_cleans_up(fresh_db, monkeypatch, tmp_path):
+    """接管 metaDL 孤儿后元数据超时：按 dead 清理（删种 deleteFiles=true、落 fail）。"""
+    dl, _tr = _env(monkeypatch, tmp_path, QBT_LOCAL_META_TIMEOUT="1", QBT_LOCAL_POLL="1")
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old, place=False)
+    jid = _job(fresh_db)
+    existing = {"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                "state": "metaDL", "progress": 0.0, "downloaded": 0,
+                "size": 0, "dlspeed": 0}
+    fake = _AdoptFake(existing, [{"progress": 0.0, "state": "metaDL", "size": 0,
+                                  "downloaded": 0, "dlspeed": 0}], pieces_have=0)
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show", "欧美剧", plan=dict(PLAN))
+    assert r.get("ok") is False
+    assert r.get("dead") is True
+    assert r.get("error") == "qBittorrent 未在 1 秒内获取到磁力元数据（磁力可能已失效）"
+    assert (HASH, True) in fake.deleted
+    row, det = _row(jid)
+    assert row.get("status") == "fail"
+    assert det.get("adopted_from") == old
+
+
+def test_qbt_cancel_before_adopt_leaves_orphan_untouched(fresh_db, monkeypatch, tmp_path):
+    """接管前取消：只落 stopped，不删孤儿种子、不动孤儿目录。"""
+    dl, _tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old)
+    old_dir = dl / ("job_%d" % old)
+    jid = _job(fresh_db)
+    existing = {"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                "state": "downloading", "progress": 0.2, "size": 10,
+                "downloaded": 2, "dlspeed": 1}
+    fake = _AdoptFake(existing, [{"progress": 1.0, "state": "uploading", "size": 10,
+                                  "downloaded": 10, "dlspeed": 0}], pieces_have=2)
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05", "欧美剧", plan=dict(PLAN),
+                          cancel=lambda: True)
+    assert r.get("stopped") is True
+    assert fake.stopped == []
+    assert fake.deleted == []
+    assert old_dir.is_dir()
+    row, _det = _row(jid)
+    assert row.get("status") == "stopped"
+
+
+def test_qbt_cancel_during_adopted_download_cleans_orphan(fresh_db, monkeypatch, tmp_path):
+    """接管后下载中取消：停删孤儿种子并清理孤儿目录，detail 保留 adopted_from。"""
+    dl, _tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old)
+    old_dir = dl / ("job_%d" % old)
+    jid = _job(fresh_db)
+    existing = {"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                "state": "downloading", "progress": 0.2, "size": 10,
+                "downloaded": 2, "dlspeed": 1}
+    fake = _AdoptFake(existing, [{"progress": 0.2, "state": "downloading", "size": 10,
+                                  "downloaded": 2, "dlspeed": 1}],
+                      files=[{"name": "Show.S02E05.mkv", "size": 10, "progress": 0.2}],
+                      pieces_have=2)
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05", "欧美剧", plan=dict(PLAN),
+                          cancel=lambda: fake.polls >= 1)
+    assert r.get("stopped") is True
+    assert (HASH, True) in fake.deleted
+    assert not old_dir.exists()
+    row, det = _row(jid)
+    assert row.get("status") == "stopped"
+    assert det.get("adopted_from") == old
 
 
 def test_qbt_no_double_adopt_when_active_adopter_exists(fresh_db, monkeypatch, tmp_path):
@@ -1232,7 +1616,8 @@ def test_qbt_adopt_recheck_torrent_gone_skips(fresh_db, monkeypatch, tmp_path):
     assert row.get("status") == "skipped"
 
 
-def test_qbt_adopt_recheck_dir_gone_skips(fresh_db, monkeypatch, tmp_path):
+def test_qbt_adopt_recheck_row_changed_skips(fresh_db, monkeypatch, tmp_path):
+    """预检后旧任务行状态被改写（不再是 orphaned/interrupted）→ 锁内复核拒绝接管。"""
     dl, _tr = _env(monkeypatch, tmp_path)
     old = _job(fresh_db)
     _orphan_job(fresh_db, dl, old)
@@ -1243,14 +1628,123 @@ def test_qbt_adopt_recheck_dir_gone_skips(fresh_db, monkeypatch, tmp_path):
                                   "size": 10, "dlspeed": 0}])
     _use_fake(monkeypatch, fake)
 
-    def _adopted_after_move():
-        shutil.rmtree(str(dl / ("job_%d" % old)), ignore_errors=True)
+    def _changed_after_precheck():
+        fresh_db.update_job(old, "running", "x")
         return set()
 
-    monkeypatch.setattr(qbt_local, "_active_adopted_ids", _adopted_after_move)
+    monkeypatch.setattr(qbt_local, "_active_adopted_ids", _changed_after_precheck)
     r = qbt_local.run_job(jid, MAGNET, "Show.S02E05", "欧美剧", plan=dict(PLAN))
     assert r.get("skipped") is True
     assert fake.added == []
+
+
+def test_qbt_adopt_recheck_dir_removed_still_adopts(fresh_db, monkeypatch, tmp_path):
+    """预检后旧目录被删（零分片或尚未落盘）：qB 种子仍正常时不因缺目录放弃接管。"""
+    dl, tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old)
+    old_dir = dl / ("job_%d" % old)
+    jid = _job(fresh_db)
+    existing = {"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                "state": "downloading", "progress": 0.1, "size": 10, "downloaded": 1,
+                "dlspeed": 1}
+    fake = _AdoptFake(existing, [{"progress": 1.0, "state": "uploading", "size": 10,
+                                  "downloaded": 10, "dlspeed": 0}],
+                      files=[{"name": "Show.S02E05.mkv", "size": 10, "progress": 1}])
+    _use_fake(monkeypatch, fake)
+
+    def _rm_dir_after_precheck():
+        shutil.rmtree(str(old_dir), ignore_errors=True)
+        return set()
+
+    def _on_poll(_f):
+        if _f.polls >= 1 and not old_dir.exists():
+            _place(dl, old, "Show.S02E05.mkv")
+
+    fake.on_poll = _on_poll
+    monkeypatch.setattr(qbt_local, "_active_adopted_ids", _rm_dir_after_precheck)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05.1080p.mkv", "欧美剧", plan=dict(PLAN))
+    assert r.get("ok") is True, r
+    assert fake.added == []
+    row, det = _row(jid)
+    assert row.get("status") == "done"
+    assert det.get("adopted_from") == old
+    assert (tr / "欧美剧" / "Show (2025)" / "Season 2" / "Show.S02E05.mkv").is_file()
+
+
+def test_qbt_adopt_recheck_pieces_appeared_skips(fresh_db, monkeypatch, tmp_path):
+    """预检时零分片缺目录，锁内复核时 qB 已有分片且仍缺目录 → 拒绝接管。"""
+    dl, _tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old, place=False)
+    jid = _job(fresh_db)
+    existing = {"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                "state": "downloading", "progress": 0.2, "size": 10, "downloaded": 2,
+                "dlspeed": 1}
+    fake = _AdoptFake(existing, [{"progress": 1.0, "state": "uploading", "size": 10,
+                                  "downloaded": 10, "dlspeed": 0}], pieces_have=0)
+    _use_fake(monkeypatch, fake)
+
+    def _pieces_appeared():
+        fake.pieces_have_value = 2
+        return set()
+
+    monkeypatch.setattr(qbt_local, "_active_adopted_ids", _pieces_appeared)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05", "欧美剧", plan=dict(PLAN))
+    assert r.get("skipped") is True
+    assert "其他任务中" in str(r.get("error"))
+    assert fake.added == []
+    row, _det = _row(jid)
+    assert row.get("status") == "skipped"
+
+
+def test_qbt_adopt_recheck_paused_resumes_with_fresh_state(fresh_db, monkeypatch, tmp_path):
+    """预检时下载中、锁内复核时已暂停：按复核状态补调 start 恢复下载。"""
+    dl, tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old)
+    jid = _job(fresh_db)
+    existing = {"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                "state": "downloading", "progress": 0.5, "size": 10,
+                "downloaded": 5, "dlspeed": 1}
+    recheck = dict(existing, state="pausedDL")
+    fake = _AdoptFake(existing, [{"progress": 1.0, "state": "uploading", "size": 10,
+                                  "downloaded": 10, "dlspeed": 0}],
+                      files=[{"name": "Show.S02E05.mkv", "size": 10, "progress": 1}],
+                      recheck=recheck, pieces_have=5)
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05.1080p.mkv", "欧美剧", plan=dict(PLAN))
+    assert r.get("ok") is True, r
+    assert HASH in fake.started
+    assert fake.added == []
+    row, det = _row(jid)
+    assert row.get("status") == "done"
+    assert det.get("adopted_from") == old
+    assert (tr / "欧美剧" / "Show (2025)" / "Season 2" / "Show.S02E05.mkv").is_file()
+
+
+@pytest.mark.parametrize("state", ["error", "missingFiles"])
+def test_qbt_adopt_recheck_error_state_skips(fresh_db, monkeypatch, tmp_path, state):
+    """预检后种子转入 error/missingFiles → 锁内复核拒绝接管，不删文件。"""
+    dl, _tr = _env(monkeypatch, tmp_path)
+    old = _job(fresh_db)
+    _orphan_job(fresh_db, dl, old)
+    old_dir = dl / ("job_%d" % old)
+    jid = _job(fresh_db)
+    existing = {"hash": HASH, "save_path": "/downloads/job_%d" % old,
+                "state": "downloading", "progress": 0.5, "size": 10,
+                "downloaded": 5, "dlspeed": 1}
+    recheck = dict(existing, state=state)
+    fake = _AdoptFake(existing, [{"progress": 1.0, "state": "uploading", "size": 10,
+                                  "downloaded": 10, "dlspeed": 0}],
+                      recheck=recheck, pieces_have=5)
+    _use_fake(monkeypatch, fake)
+    r = qbt_local.run_job(jid, MAGNET, "Show.S02E05", "欧美剧", plan=dict(PLAN))
+    assert r.get("skipped") is True
+    assert "其他任务中" in str(r.get("error"))
+    assert fake.added == []
+    assert fake.deleted == []
+    assert old_dir.is_dir()
 
 
 def test_qbt_cleanup_ttl_protects_orphan_with_live_torrent(fresh_db, monkeypatch, tmp_path):
