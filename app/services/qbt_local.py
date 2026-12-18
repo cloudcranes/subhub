@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -34,6 +35,11 @@ _REQUIRED_KEYS = ("QBT_LOCAL_URL", "QBT_LOCAL_SAVE_DIR", "QBT_LOCAL_DOWNLOAD_DIR
 _ACTIVE_STATUSES = frozenset(("queued", "pending", "running", "stopping"))
 # qB 报告的出错状态：出现即停止并清理。
 _ERROR_STATES = frozenset(("error", "missingFiles"))
+# 可被新任务接管续传的旧任务状态：进程重启/失联后 qB 里仍在跑的任务。
+_ADOPTABLE_STATUSES = frozenset(("orphaned", "interrupted"))
+# 已暂停/停止的种子状态前缀（qB 4.x paused*，5.x stopped*）。
+_RESUME_PREFIXES = ("paused", "stopped")
+_ADOPT_LOCK = threading.Lock()
 
 
 class _QbtError(Exception):
@@ -203,6 +209,11 @@ class _QbtClient(object):
                     return it
             return None
         return data if isinstance(data, dict) else None
+
+    def list_info(self):
+        """全部种子列表（用于清理前确认某目录是否仍被种子占用）。"""
+        data = self._get_json("/api/v2/torrents/info")
+        return [it for it in data if isinstance(it, dict)] if isinstance(data, list) else []
 
     def files(self, info_hash):
         """种子内文件列表 [{name, size, progress}]（name 相对 savepath）。"""
@@ -381,6 +392,118 @@ def _inside(root, path):
     except OSError:
         return False
     return p == r or p.startswith(r.rstrip(os.sep) + os.sep)
+
+
+def _job_id_from_save_path(save_path, save_root, dl_root, jid):
+    """只接受 <配置保存根>/job_<N> 或 <配置下载根>/job_<N>，返回 N；否则 0。"""
+    sp = str(save_path or "").strip().rstrip("/\\")
+    if not sp:
+        return 0
+    m = re.match(r"^job_(\d+)$", os.path.basename(sp))
+    if not m:
+        return 0
+    n = int(m.group(1))
+    if n <= 0 or n == int(jid):
+        return 0
+    nsp = _norm(sp)
+    for root in (save_root, dl_root):
+        raw = str(root or "").strip()
+        r = raw.rstrip("/\\") or raw
+        if r and nsp == _norm(os.path.join(r, "job_%d" % n)):
+            return n
+    return 0
+
+
+def _adopt_row_ok(n, info_hash):
+    """旧 job 行可被接管：orphaned/interrupted 且 remote_id 匹配。
+
+    行已被 prune_history 裁剪（查无此行）时仍按孤儿目录允许接管；查询异常则拒绝。
+    """
+    try:
+        row = db.get_job(n)
+    except Exception as e:
+        log.warn("qbt_local.adopt_lookup", e, "job=%s" % n)
+        return False
+    if row is None:
+        return True
+    status = str(row.get("status") or "").strip().lower()
+    if status not in _ADOPTABLE_STATUSES:
+        return False
+    rid = str(row.get("remote_id") or "").strip().lower()
+    want = "qbt:" + str(info_hash or "").lower()
+    if rid and rid != want:
+        return False
+    # orphaned 必有 remote_id（cleanup_orphan_runs 只在 remote_id 非空时标 orphaned）；
+    # 仅允许 interrupted + 空 remote_id，覆盖 add 成功但 set_job_remote 前崩溃的窗口。
+    if not rid and status != "interrupted":
+        return False
+    return True
+
+
+def _adopt_target(existing, info_hash, jid, dl_root, save_root):
+    """孤儿种子接管判定：返回 (旧 job id, 旧宿主机目录) 或 None。
+
+    仅当旧任务已失联（orphaned/interrupted，或旧行已被裁剪）且 remote_id 匹配、
+    宿主机目录仍在时接管；任一条件不满足都退回「其他任务中，跳过重复提交」。
+    """
+    n = _job_id_from_save_path((existing or {}).get("save_path"),
+                               save_root, dl_root, jid)
+    if not n:
+        return None
+    state = str((existing or {}).get("state") or "")
+    if state in _ERROR_STATES:
+        return None  # 避免接管后立刻走 qbt_error 的 _cleanup_fail 删文件
+    if not _adopt_row_ok(n, info_hash):
+        return None
+    old_dir = os.path.join(dl_root, "job_%d" % n)
+    if not os.path.isdir(old_dir):
+        return None
+    return n, old_dir
+
+
+def _adopt_recheck(n, old_dir, info_hash, client):
+    """接管锁内复核：旧任务仍可接管、目录仍在、qB 种子仍在且状态正常。
+
+    返回 (ok, exc)：ok=False 且 exc=None 表示目标已被前一接管者/清理收尾；
+    exc 非 None 表示 qB 连接异常，调用方按不可达处理。
+    """
+    if not _adopt_row_ok(n, info_hash):
+        return False, None
+    if not os.path.isdir(old_dir):
+        return False, None
+    try:
+        cur = client.info(info_hash)
+    except _NET_ERRORS as e:
+        return False, e
+    if not cur:
+        return False, None
+    if str(cur.get("state") or "") in _ERROR_STATES:
+        return False, None
+    return True, None
+
+
+def _active_adopted_ids():
+    """活跃任务 detail.adopted_from 的旧 job id 集合（避免重复接管与 TTL 误删）。"""
+    out = set()
+    try:
+        with db.connx() as c:
+            rows = c.execute(
+                "SELECT detail FROM job WHERE status IN (%s)"
+                % ",".join("?" * len(_ACTIVE_STATUSES)),
+                tuple(sorted(_ACTIVE_STATUSES))).fetchall()
+    except Exception as e:
+        log.warn("qbt_local.active_adopted", e)
+        return out
+    for r in rows:
+        try:
+            raw = r["detail"]
+            d = json.loads(raw) if isinstance(raw, str) else raw
+            n = int((d or {}).get("adopted_from") or 0) if isinstance(d, dict) else 0
+        except Exception:
+            n = 0
+        if n > 0:
+            out.add(n)
+    return out
 
 
 def _safe_component(s, default="未命名"):
@@ -680,73 +803,128 @@ def run_job(job_id, url, name, category, plan=None, name_map=None, pack=False, c
     except _NET_ERRORS as e:
         return _unreachable(jid, detail, base, e)
 
-    # 查重：同一 hash 已在本次任务的目录里（同一任务被重复执行）→ 跳过，不重复 add。
+    # 查重：同一 hash 已在本次任务的目录里（同一任务被重复执行）→ 跳过，不重复 add；
+    # 若在已失联（orphaned/interrupted）任务的 job_<N> 目录里 → 接管续传，不重下。
+    new_host_dir = host_dir
+    adopt_from = 0
     try:
         existing = client.info(info_hash)
     except _NET_ERRORS as e:
         return _unreachable(jid, detail, base, e)
     if existing:
         same = _norm(existing.get("save_path")) in (_norm(qb_save), _norm(host_dir))
-        if same:
-            msg = "该磁力已在 qBittorrent 队列，跳过重复提交"
-            d = dict(detail, phase="qbt_duplicate")
-        else:
-            msg = "该磁力已在 qBittorrent 队列的其他任务中，跳过重复提交"
-            d = dict(detail, phase="qbt_duplicate",
-                     existing_save_path=existing.get("save_path"))
-        _update(jid, "skipped", msg, d)
-        return {"ok": False, "skipped": True, "error": msg, "detail": d}
-
-    if cancel and cancel():
-        return _cancelled(jid, detail, None, info_hash, host_dir)
-
-    added = ""
-    add_status = "unknown"
-    try:
-        added = client.add(url, qb_save, qb_category)
-        add_status = _qbt_add_status(added, info_hash)
-    except _QbtHttpError as e:
-        if e.status != 409:
-            return _unreachable(jid, detail, base, e)
-        # 同一 hash 已在 qB 队列（另一任务抢先添加）时 qB 返回 409：按重复处理，不记环境故障。
-        add_status = "ok" if _qbt_add_status(e.text, info_hash) == "ok" else "duplicate"
-    except _NET_ERRORS as e:
-        return _unreachable(jid, detail, base, e)
-
-    if add_status == "fail":
-        after = _info_retry(client, info_hash)
-        if not (after and _norm(after.get("save_path")) in (_norm(qb_save), _norm(host_dir))):
-            return _fail(jid, detail, "qBittorrent 拒绝添加磁力：%s" % str(added or "")[:200],
-                         "qbt_add_rejected")
-    elif add_status == "duplicate":
-        after = _info_retry(client, info_hash)
-        if after and _norm(after.get("save_path")) in (_norm(qb_save), _norm(host_dir)):
-            pass
-        elif after:
-            msg = "该磁力已在 qBittorrent 队列的其他任务中，跳过重复提交"
-            d = dict(detail, phase="qbt_duplicate",
-                     existing_save_path=after.get("save_path"))
+        if not same:
+            target = _adopt_target(existing, info_hash, jid, dl_root, save_root)
+            if target is not None:
+                if cancel and cancel():
+                    # 接管前取消只落新任务状态，不动孤儿目录/旧种子。
+                    return _cancelled(jid, detail, None, info_hash, new_host_dir)
+                n, old_dir = target
+                with _ADOPT_LOCK:
+                    # 锁内复核：预检到加锁之间，前一接管者可能已完成并删种/移走文件，
+                    # 或另一任务已登记接管；两种情况下都不得再占用旧目录。
+                    _skip_dup = n in _active_adopted_ids()
+                    if not _skip_dup:
+                        _ok, _exc = _adopt_recheck(n, old_dir, info_hash, client)
+                        if _exc is not None:
+                            return _unreachable(jid, detail, base, _exc)
+                        _skip_dup = not _ok
+                    if _skip_dup:
+                        msg = "该磁力已在 qBittorrent 队列的其他任务中，跳过重复提交"
+                        d = dict(detail, phase="qbt_duplicate",
+                                 existing_save_path=existing.get("save_path"))
+                        _update(jid, "skipped", msg, d)
+                        return {"ok": False, "skipped": True, "error": msg, "detail": d}
+                    adopt_from = n
+                    host_dir = old_dir
+                    qb_save = str(existing.get("save_path") or "").strip().rstrip("/")
+                    detail.update({"save_path": qb_save, "download_path": host_dir,
+                                   "adopted_from": n, "phase": "qbt_adopted"})
+                    # 锁内尽快落库：否则 cleanup_temp_ttl 看到旧 job 已终态且新 job 未带
+                    # adopted_from 时可能回收旧目录。
+                    _update(jid, "running",
+                            "接管已中断任务 job_%d 的 qBittorrent 下载" % n, detail)
+        if not adopt_from:
+            if same:
+                msg = "该磁力已在 qBittorrent 队列，跳过重复提交"
+                d = dict(detail, phase="qbt_duplicate")
+            else:
+                msg = "该磁力已在 qBittorrent 队列的其他任务中，跳过重复提交"
+                d = dict(detail, phase="qbt_duplicate",
+                         existing_save_path=existing.get("save_path"))
             _update(jid, "skipped", msg, d)
             return {"ok": False, "skipped": True, "error": msg, "detail": d}
-        else:
-            return _fail(jid, detail, "qBittorrent 添加磁力冲突（HTTP 409）", "qbt_add_conflict")
-    elif add_status == "unknown":
-        after = _info_retry(client, info_hash)
-        if not (after and _norm(after.get("save_path")) in (_norm(qb_save), _norm(host_dir))):
-            return _fail(jid, detail, "qBittorrent 拒绝添加磁力：空响应", "qbt_add_rejected")
+
+    if not adopt_from and cancel and cancel():
+        return _cancelled(jid, detail, None, info_hash, host_dir)
+
+    if adopt_from:
+        # 孤儿种子可能处于暂停态（qB 4.x paused* / 5.x stopped*）：未完成则恢复下载；
+        # 已完成的（pausedUP/stoppedUP，progress>=1）交给轮询循环立即进入收尾。
+        state = str(existing.get("state") or "")
+        try:
+            p0 = float(existing.get("progress") or 0)
+        except Exception:
+            p0 = 0.0
+        if state.startswith(_RESUME_PREFIXES) and p0 < 1:
+            try:
+                client.start(info_hash)
+            except _NET_ERRORS as e:
+                return _unreachable(jid, detail, base, e)
+    else:
+        added = ""
+        add_status = "unknown"
+        try:
+            added = client.add(url, qb_save, qb_category)
+            add_status = _qbt_add_status(added, info_hash)
+        except _QbtHttpError as e:
+            if e.status != 409:
+                return _unreachable(jid, detail, base, e)
+            # 同一 hash 已在 qB 队列（另一任务抢先添加）时 qB 返回 409：按重复处理，不记环境故障。
+            add_status = "ok" if _qbt_add_status(e.text, info_hash) == "ok" else "duplicate"
+        except _NET_ERRORS as e:
+            return _unreachable(jid, detail, base, e)
+
+        if add_status == "fail":
+            after = _info_retry(client, info_hash)
+            if not (after and _norm(after.get("save_path")) in (_norm(qb_save), _norm(host_dir))):
+                return _fail(jid, detail, "qBittorrent 拒绝添加磁力：%s" % str(added or "")[:200],
+                             "qbt_add_rejected")
+        elif add_status == "duplicate":
+            after = _info_retry(client, info_hash)
+            if after and _norm(after.get("save_path")) in (_norm(qb_save), _norm(host_dir)):
+                pass
+            elif after:
+                msg = "该磁力已在 qBittorrent 队列的其他任务中，跳过重复提交"
+                d = dict(detail, phase="qbt_duplicate",
+                         existing_save_path=after.get("save_path"))
+                _update(jid, "skipped", msg, d)
+                return {"ok": False, "skipped": True, "error": msg, "detail": d}
+            else:
+                return _fail(jid, detail, "qBittorrent 添加磁力冲突（HTTP 409）", "qbt_add_conflict")
+        elif add_status == "unknown":
+            after = _info_retry(client, info_hash)
+            if not (after and _norm(after.get("save_path")) in (_norm(qb_save), _norm(host_dir))):
+                return _fail(jid, detail, "qBittorrent 拒绝添加磁力：空响应", "qbt_add_rejected")
 
     try:
         db.set_job_remote(jid, remote_id="qbt:" + info_hash)
     except Exception as e:
         log.warn("qbt_local.remote_id", e, "job=%s" % jid)
-    detail.update({"phase": "qbt_added"})
-    _update(jid, "running", "提交磁力到本机 qBittorrent，等待元数据", detail)
+    if adopt_from:
+        detail.update({"phase": "qbt_adopted"})
+        _update(jid, "running",
+                "接管已中断任务 job_%d 的 qBittorrent 下载，等待完成" % adopt_from, detail)
+    else:
+        detail.update({"phase": "qbt_added"})
+        _update(jid, "running", "提交磁力到本机 qBittorrent，等待元数据", detail)
 
     poll = max(1, _num("QBT_LOCAL_POLL", 5))
     timeout = _num("QBT_LOCAL_TIMEOUT", 21600)
     stall = _num("QBT_LOCAL_STALL", 1800)
     meta_timeout = _num("QBT_LOCAL_META_TIMEOUT", 120)
     t_added = time.time()
+    last_done = None
     stall_since = None
     file_count = None
     while True:
@@ -779,18 +957,32 @@ def run_job(job_id, url, name, category, plan=None, name_map=None, pack=False, c
             return _cleanup_fail(jid, detail, client, info_hash, host_dir,
                                  "qBittorrent 下载超时（QBT_LOCAL_TIMEOUT=%d 秒）" % timeout,
                                  "qbt_timeout")
-        speed = int(item.get("dlspeed") or 0)
-        if speed <= 0:
-            if stall_since is None:
-                stall_since = now
-            if now - stall_since >= stall:
-                return _cleanup_fail(jid, detail, client, info_hash, host_dir,
-                                     "qBittorrent 下载停滞（速度持续为 0 超过 QBT_LOCAL_STALL=%d 秒）" % stall,
-                                     "qbt_stall")
-        else:
-            stall_since = None
         size = int(item.get("size") or 0)
         downloaded = int(item.get("downloaded") or 0)
+        if size > 0:
+            try:
+                by_prog = int(round(min(1.0, max(0.0, progress)) * size))
+            except Exception:
+                by_prog = 0
+            if by_prog > downloaded:
+                downloaded = by_prog  # 无 downloaded 字段（或滞后）时按进度兜底
+        speed = int(item.get("dlspeed") or 0)
+        # 停滞按「已完成字节数不再增长」判定：间歇微小速度会重置旧的 dlspeed<=0 计时，
+        # 让停滞任务长时间挂着不释放 qB 槽位；校验/分配/排队等瞬态不计停滞。
+        if stall > 0:
+            if state.startswith(("checking", "allocating", "moving")) or state == "queuedDL":
+                last_done = downloaded
+                stall_since = now
+            elif last_done is None:
+                last_done = downloaded
+                stall_since = now
+            elif downloaded != last_done:
+                last_done = downloaded
+                stall_since = now
+            elif now - stall_since >= stall:
+                return _cleanup_fail(jid, detail, client, info_hash, host_dir,
+                                     "qBittorrent 下载停滞（超过 QBT_LOCAL_STALL=%d 秒无进度）" % stall,
+                                     "qbt_stall")
         pct = int(round(min(1.0, max(0.0, progress)) * 100))
         if file_count is None:
             try:
@@ -894,11 +1086,42 @@ def _job_active(jid):
     return str(row.get("status") or "") in _ACTIVE_STATUSES
 
 
+def _job_row_for_cleanup(jid):
+    """返回 (job 行或 None, ok)；ok=False 表示查询异常（保守跳过清理）。"""
+    try:
+        return db.get_job(jid), True
+    except Exception as e:
+        log.warn("qbt_local.cleanup_temp_ttl.job", e, "job=%s" % jid)
+        return None, False
+
+
+def _qbt_dir_alive(jid_dir, dl_root, save_root, client):
+    """qB 中是否仍有非错误态种子指向 `<root>/job_<N>`。True/False；查询失败 None。"""
+    saves = {_norm(os.path.join(dl_root, "job_%d" % jid_dir))}
+    if save_root:
+        saves.add(_norm(os.path.join(save_root, "job_%d" % jid_dir)))
+    try:
+        items = client.list_info()
+    except Exception:
+        return None
+    for it in items or ():
+        if not isinstance(it, dict):
+            continue
+        if str(it.get("state") or "") in _ERROR_STATES:
+            continue
+        sp = str(it.get("save_path") or "").strip()
+        if sp and _norm(sp) in saves:
+            return True
+    return False
+
+
 def cleanup_temp_ttl(max_age_hours=None):
     """清理孤儿临时下载目录 `<QBT_LOCAL_DOWNLOAD_DIR>/job_*`，返回清理数量。
 
-    仍在排队/运行的 job 目录跳过；无对应 job 或已终态且目录超过 TTL 的删除。
-    目录不存在时返回 0，不报错。
+    仍在排队/运行的 job 目录、被活跃任务接管的旧 job 目录跳过；可被接管的旧任务
+    （orphaned/interrupted）或旧行已被裁剪的目录，先问 qB 是否仍有种子写入该目录，
+    仍在或无法确认时保留（等待重跑接管续传）。其余无对应 job 或已终态且目录超过
+    TTL 的删除。目录不存在时返回 0，不报错。
     """
     root = str(config.g("QBT_LOCAL_DOWNLOAD_DIR", "") or "").strip()
     if not root or not os.path.isdir(root):
@@ -912,24 +1135,51 @@ def cleanup_temp_ttl(max_age_hours=None):
         names = os.listdir(root)
     except OSError:
         return 0
+    save_root = str(config.g("QBT_LOCAL_SAVE_DIR", "") or "").strip().rstrip("/")
     now = time.time()
     n = 0
+    qclient = None  # None=未建；False=建/登录失败
     for nm in names:
         m = re.match(r"^job_(\d+)$", nm)
         if not m:
             continue
+        jid_dir = int(m.group(1))
         path = os.path.join(root, nm)
-        if not os.path.isdir(path) or _job_active(int(m.group(1))):
+        if not os.path.isdir(path):
             continue
-        try:
-            age = now - os.path.getmtime(path)
-        except OSError:
-            continue
-        if age < ttl * 3600:
-            continue
-        try:
-            shutil.rmtree(path)
-            n += 1
-        except OSError as e:
-            log.warn("qbt_local.cleanup_temp_ttl", e, str(path))
+        # 判定与删除都在 _ADOPT_LOCK 内：与 run_job 的接管登记互斥，
+        # 避免刚登记的接管者所用旧目录被并发清理。
+        with _ADOPT_LOCK:
+            if _job_active(jid_dir) or jid_dir in _active_adopted_ids():
+                continue
+            try:
+                age = now - os.path.getmtime(path)
+            except OSError:
+                continue
+            if age < ttl * 3600:
+                continue
+            if enabled():
+                row, ok = _job_row_for_cleanup(jid_dir)
+                if not ok:
+                    continue
+                status = str((row or {}).get("status") or "").strip().lower()
+                # 可被接管的旧任务（orphaned/interrupted）或旧行已被裁剪的目录：
+                # 先问 qB 是否仍有种子写入该目录；仍在或无法确认（含登录失败）时保留。
+                if row is None or status in _ADOPTABLE_STATUSES:
+                    if qclient is None:
+                        try:
+                            qclient = _QbtClient()
+                            qclient.login()
+                        except Exception as e:
+                            log.warn("qbt_local.cleanup_temp_ttl.qbt", e, "job=%s" % jid_dir)
+                            qclient = False
+                    if not qclient:
+                        continue
+                    if _qbt_dir_alive(jid_dir, root, save_root, qclient) is not False:
+                        continue
+            try:
+                shutil.rmtree(path)
+                n += 1
+            except OSError as e:
+                log.warn("qbt_local.cleanup_temp_ttl", e, str(path))
     return n

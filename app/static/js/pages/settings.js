@@ -25,7 +25,7 @@ const SET_META = {
   QBT_LOCAL_DOWNLOAD_DIR: {label:'宿主机下载目录（临时）', desc:'SubHub 读取已下载文件的宿主机路径，每个任务用 job_<id> 子目录；仅本机回环可改', ph:'/vol2/1000/data/subhub_downloads/qb2'},
   QBT_LOCAL_TRANSFER_DIR: {label:'转移专用目录', desc:'下载完成后文件移入此目录，由 CD2 监视并上传 123；启用磁力时必填；仅本机回环可改', ph:'/vol2/1000/data/transfer'},
   QBT_LOCAL_TIMEOUT: {label:'下载总超时（秒）', desc:'单个磁力任务的最长下载时间（60–604800）', ph:'21600'},
-  QBT_LOCAL_STALL: {label:'停滞超时（秒）', desc:'速度持续为 0 超过此时长判定停滞失败（60–604800）', ph:'1800'},
+  QBT_LOCAL_STALL: {label:'停滞超时（秒）', desc:'超过此时长无进度判定停滞失败（60–604800）', ph:'1800'},
   QBT_LOCAL_POLL: {label:'轮询间隔（秒）', desc:'查询 qBittorrent 下载进度的间隔（2–300）', ph:'5'},
   SUBHUB_ENABLE_LEGACY_DOWNLOADER: {label:'旧直链下载器', desc:'旧直链下载器，默认关闭；关闭时 /api/downloads 等旧接口返回 403', type:'select', options:[['0','关闭（推荐）'],['1','开启']]},
   SUBHUB_BATCH_PLAN_WAIT: {label:'批量预演同步等待（秒）', desc:'批量预演同步兜底最多等待多久，超时项返回 preparing（3–10）', ph:'8'},

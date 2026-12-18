@@ -765,6 +765,18 @@ def source_error_result(base):
     return out
 
 
+# 候选自身失效的原因（123 直连给出）：文本来自 pan123.preview_share 的业务错误。
+# 不含泛化的「HTTP 500」「分享列表失败」——那可能是上游真的故障。
+_DEAD_CAND_MARKS = ("无 list", "分享为空", "分享已过期", "分享不存在", "提取码错误")
+
+
+def _has_dead_candidate(reasons):
+    try:
+        return any(any(k in str(x or "") for k in _DEAD_CAND_MARKS) for x in (reasons or ()))
+    except Exception:
+        return False
+
+
 def _candidates(sub):
     """优先 CloudSaver 聚合搜索(cs_search_links)，失败回退 PanSou 直连。"""
     kw = _sub_keyword(sub)
@@ -1049,7 +1061,7 @@ def _plan_compute(sub, apply=False):
             return _qp_fb
         reasons = sorted({(r.get("err") or "") for r in scored})
         msg = "123 无可用源"
-        if any("无 list" in x for x in reasons):
+        if _has_dead_candidate(reasons):
             msg += "（候选多为空分享或已失效）"
         if adv:
             msg += "；来源统计：" + adv
@@ -3298,7 +3310,7 @@ def _apply_best(sub, season=None, job_id=None):
             reasons = sorted({(r.get("err") or "") for r in scored})
             adv, _st = _source_advice(_sub_keyword(sub))
             msg = "123 无可用源"
-            if any("无 list" in x for x in reasons):
+            if _has_dead_candidate(reasons):
                 msg += "（候选多为空分享或已失效）"
             if adv:
                 msg += "；来源统计：" + adv
