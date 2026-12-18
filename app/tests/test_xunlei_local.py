@@ -92,6 +92,24 @@ def test_task_real_path_and_files(tmp_path):
     assert spool.is_dir()
 
 
+def test_task_real_path_supports_fnos_downloads_prefix(tmp_path):
+    spool = tmp_path / "spool"
+    d = spool / "Show.S01"
+    d.mkdir(parents=True)
+    (d / "Show.S01E01.mkv").write_bytes(b"video")
+    task = {"params": {"real_path": "/var/apps/xunlei/shares/downloads/Show.S01"}}
+    p = xunlei_local._task_real_path(str(spool), task)
+    assert os.path.realpath(p) == os.path.realpath(str(d))
+    files = xunlei_local._task_files(str(spool), task, set(), 0)
+    assert [os.path.basename(x) for x in files] == ["Show.S01E01.mkv"]
+    # 根路径本身/越界一律拒绝
+    assert xunlei_local._task_real_path(str(spool), {"params": {"real_path": "/var/apps/xunlei/shares/downloads/"}}) == ""
+    assert xunlei_local._task_real_path(str(spool), {"params": {"real_path": "/var/apps/xunlei/shares/downloads"}}) == ""
+    assert xunlei_local._task_real_path(str(spool), {"params": {"real_path": "/var/apps/xunlei/shares/downloads/../x"}}) == ""
+    # 前缀须整段匹配（/downloadsXYZ 不算 /downloads/）
+    assert xunlei_local._task_real_path(str(spool), {"params": {"real_path": "/downloadsXYZ/a"}}) == ""
+
+
 def test_phase_and_progress_parsing():
     assert xunlei_local._phase({"phase": "PHASE_TYPE_COMPLETE"}) == "done"
     assert xunlei_local._phase({"phase": "PHASE_TYPE_ERROR"}) == "fail"
@@ -141,6 +159,39 @@ def test_run_job_success_moves_to_transfer_and_cleans_spool(fresh_db, monkeypatc
     assert d.get("phase") == "xunlei_done"
     assert d.get("qbt_error") is None
     assert seen["url"] == MAGNET
+
+
+def test_run_job_success_with_fnos_real_path(fresh_db, monkeypatch, tmp_path):
+    spool, tr = _env(monkeypatch, tmp_path)
+    task_dir = spool / "Show.S01.1080p"
+    rp = "/var/apps/xunlei/shares/downloads/Show.S01.1080p"
+    deleted = []
+
+    def _add(url, name=""):
+        task_dir.mkdir(parents=True, exist_ok=True)
+        (task_dir / "Show.S01E01.1080p.mkv").write_bytes(b"video-bytes")
+        return {"HttpStatus": 0, "task": {"id": "T3", "params": {"real_path": rp}}}
+
+    def _progress(tid):
+        return {"id": tid, "phase": "PHASE_TYPE_COMPLETE", "progress": 100,
+                "file_size": "11", "message": "完成",
+                "params": {"real_path": rp}}
+
+    monkeypatch.setattr(xunlei_local, "add_url_task", _add)
+    monkeypatch.setattr(xunlei_local, "task_progress", _progress)
+    monkeypatch.setattr(xunlei_local, "delete_task", lambda tid: deleted.append(tid) or True)
+
+    jid = fresh_db.add_job("magnet", "Show.S01E01.1080p.mkv", "queued", "任务已提交")
+    r = xunlei_local.run_job(jid, MAGNET, "Show.S01E01.1080p.mkv", "欧美剧", plan=PLAN)
+    assert r["ok"] is True and r["mode"] == "xunlei_local"
+    assert r["labels"] == ["S01E01"]
+    dest_dir = qbt_local._dest_dir(str(tr), "欧美剧", PLAN)
+    dest = os.path.join(dest_dir, "Show.S01E01.mkv")
+    assert os.path.isfile(dest) and open(dest, "rb").read() == b"video-bytes"
+    assert deleted == ["T3"]
+    assert not task_dir.exists()
+    j, d = _row(jid)
+    assert j.get("status") == "done" and d.get("phase") == "xunlei_done"
 
 
 def test_run_job_quota_error_is_readable_and_not_infra(fresh_db, monkeypatch, tmp_path):
