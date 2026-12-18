@@ -244,7 +244,9 @@ def info_errors():
 # 属于真正的 no_source，必须继续走 12 小时退避，不能被当成源故障反复重试。
 _UPSTREAM_RE = re.compile(
     r"(?i)http\s*error|timed?\s*out|timeout|connection|refused|reset|unreachable|"
-    r"temporarily|too\s+many\s+requests|\b(?:429|500|502|503|504)\b|"
+    r"temporarily|too\s+many\s+requests|\b(?:403|429|500|502|503|504)\b|"
+    r"未登录|登录失败|鉴权失败|unauthorized|forbidden|"
+    r"频繁|稍后再试|稍后重试|"
     r"请求失败|超时|服务不可用|连接失败|网络")
 
 
@@ -265,18 +267,32 @@ def clear_info_errors():
 
 
 def _pan123_lst(sc, rc):
-    """123 直连预览 → 转成 CloudSaver list 形状（支持单文件分享）。"""
+    """123 直连预览 → 转成 CloudSaver list 形状（支持单文件分享）。
+
+    返回 (lst, err, biz)：拿不到 list 时 err 为 123 直连给出的原因（可能为空）；
+    biz=True 表示原因来自 123 分享接口的结构化业务失败（非异常），biz=False 表示
+    调用抛异常或静默空树。不在此处记上游异常，由 rank_candidates 结合直连结果统一判定，
+    避免 CloudSaver 500 包装失效分享时被提前记成源故障或重复计数。
+    """
+    err = ""
+    biz = False
     try:
         from integrations import pan123
         pv = pan123.preview_share(sc, rc or "")
-        tl = pv.get("tree") or []
+        if isinstance(pv, dict):
+            tl = pv.get("tree") or []
+            if not tl:
+                err = str(pv.get("error") or "")
+                biz = bool(err)
+        else:
+            tl = []
     except Exception as e:
-        _info_fail(e)
+        err = str(e)
         tl = []
     if not tl:
-        return None
+        return None, err, biz
     return [{"fileName": n.get("name") or "", "fileSize": n.get("size") or 0,
-             "isFolder": bool(n.get("isDir"))} for n in tl]
+             "isFolder": bool(n.get("isDir"))} for n in tl], "", False
 
 
 def rank_candidates(cands, topk=8, pref="quality", prefer_quality="", query=""):
@@ -331,22 +347,33 @@ def rank_candidates(cands, topk=8, pref="quality", prefer_quality="", query=""):
                 item.update({"valid": False, "err": "标题不匹配：%s" % item["title"][:60]})
                 scored.append(item)
                 continue
+        cs_err = ""
         try:
             info = pan.cs_share_info(sc, c.get("receiveCode", ""))
             data = info.get("data") if isinstance(info, dict) else None
             lst = data.get("list") if isinstance(data, dict) else None
-            err = ""
         except Exception as e:
             lst = None
-            err = str(e)[:80]
-            _info_fail(e)
+            cs_err = str(e)
         if not lst:
             # 123 单文件分享：CloudSaver 只解析文件夹分享 / 也可能直接 500 → 改走 123 直连预览
-            lst = _pan123_lst(sc, c.get("receiveCode", ""))
+            lst, direct_err, direct_biz = _pan123_lst(sc, c.get("receiveCode", ""))
             if lst:
                 item["via"] = "123"
             else:
-                _why = err or "无 list"
+                # 123 直连是候选是否失效的权威判断：CloudSaver 对失效分享也会抛 500，
+                # 不能拿它的异常直接当上游故障。直连给出结构化业务失败且不属于上游/
+                # 限流/鉴权类文案时，视为候选失效（不记源故障）；其余情况（直连抛异常、
+                # 上游/限流文案、静默空树）按上游异常记一次，优先采用直连原因。
+                _why = (direct_err or cs_err or "无 list")[:80]
+                _authoritative_dead = bool(direct_err and direct_biz
+                                           and not _UPSTREAM_RE.search(direct_err))
+                if not _authoritative_dead:
+                    _before = len(_info_list())
+                    if direct_err:
+                        _info_fail(RuntimeError(direct_err))
+                    if cs_err and len(_info_list()) == _before:
+                        _info_fail(RuntimeError(cs_err))
                 item.update({"valid": False, "err": _why})
                 try:
                     source_pick.record_share(sc, c.get("channel") or "未知", False,

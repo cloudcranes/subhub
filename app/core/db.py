@@ -1321,6 +1321,13 @@ def item_stats():
 # 台账只记录「提交过什么、结果如何」，跳过判定仍以库内 existing 为准。
 MAGNET_OK_TTL_H = 720  # 已确认入库记录的有效期（小时）：库内文件被删后仍可重补
 MAGNET_MOVED_TTL_H = 12  # 已移入转移目录、等待 CD2 上传的冷却（小时）
+# 磁力子任务落到这些“非成功终态”说明本次 submitted 不会再产生文件；
+# magnet_seen 读到 submitted 且关联 job 处于这些状态时应立即放行。
+# 不含 done（成功）与 queued/running/pending（仍在执行）。
+_MAGNET_DEAD_JOB_STATUSES = frozenset((
+    "fail", "error", "skip", "skipped", "cancelled", "stopped",
+    "timeout", "interrupted", "orphaned",
+))
 def magnet_mark(sid, info_hash, title="", status="submitted", season=0, episode=0, job_id=0):
     """写入/刷新一条磁力提交记录（唯一键 sid+info_hash）。返回 True 表示首次。"""
     sid = int(sid or 0)
@@ -1375,6 +1382,12 @@ def magnet_seen(sid, info_hash, ttl_hours=24, ok_ttl_hours=MAGNET_OK_TTL_H,
       超时仍未在库内出现则允许重新下载，不能按 ok 的 720h 冷却，否则 CD2 上传失败
       后 30 天内都不会重试；
     - status='submitted'/'fail'：ttl_hours 内跳过，过期允许重试；
+      其中 submitted 若 job_id>0 且 job 表中对应行已存在并处于非成功终态
+      （skipped/stopped/fail/interrupted/orphaned/timeout/cancelled/error 等），
+      说明本次提交不会再落库，立即放行；但 orphaned/interrupted 的远端若带非 qbt:
+      的 remote_id（如 xunlei:<tid>），远端可能仍在下载，不放行，保持原 ttl 行为；
+      job_id=0 或 job 行不存在（已被 prune_history 裁剪）时保持原 ttl 行为；
+    - status='cancelled'/'stopped'：用户停止/取消，本次提交未落库，立即放行；
     - status='infra'：环境故障（磁盘满/权限/网络），infra_ttl_hours 后即可重试，
       不能按 24h 冷却，否则磁盘清理完仍要等一天。
     ttl_hours<=0 表示不看时间（仅 submitted/fail 场景下等同于不跳过）。
@@ -1401,8 +1414,43 @@ def magnet_seen(sid, info_hash, ttl_hours=24, ok_ttl_hours=MAGNET_OK_TTL_H,
         moved_ttl = MAGNET_MOVED_TTL_H
     try:
         with connx() as c:
-            r = c.execute("SELECT ts, status FROM magnet_ledger WHERE sid=? AND info_hash=?",
-                          (sid, info_hash)).fetchone()
+            try:
+                r = c.execute("SELECT ts, status, job_id FROM magnet_ledger "
+                              "WHERE sid=? AND info_hash=?",
+                              (sid, info_hash)).fetchone()
+                _has_jid = True
+            except sqlite3.OperationalError:
+                # 极旧库的 magnet_ledger 无 job_id 列：退化为不关联 job 的旧判定。
+                r = c.execute("SELECT ts, status FROM magnet_ledger "
+                              "WHERE sid=? AND info_hash=?",
+                              (sid, info_hash)).fetchone()
+                _has_jid = False
+            _dead_job = False
+            if r is not None and _has_jid and str(r["status"] or "") == "submitted":
+                try:
+                    _jid = int(r["job_id"] or 0)
+                except Exception:
+                    _jid = 0
+                if _jid > 0:
+                    try:
+                        _jr = c.execute("SELECT status, remote_id FROM job WHERE id=?",
+                                        (_jid,)).fetchone()
+                    except sqlite3.OperationalError:
+                        _jr = None
+                    if _jr is not None:
+                        _js = str(_jr["status"] or "")
+                        if _js in _MAGNET_DEAD_JOB_STATUSES:
+                            if _js in ("orphaned", "interrupted"):
+                                # 失联任务的远端可能仍在运行：仅本机 qB 种子（qbt:<hash>
+                                # 或空 remote_id，可由 qbt_local 接管）才立即放行；
+                                # xunlei:<tid> 等远端任务保持冷却，避免重复下载。
+                                try:
+                                    _rid = str(_jr["remote_id"] or "").strip().lower()
+                                except Exception:
+                                    _rid = ""
+                                _dead_job = (not _rid) or _rid.startswith("qbt:")
+                            else:
+                                _dead_job = True
     except sqlite3.OperationalError:
         # 旧库未迁移：当作"没记录过"，退化为升级前的行为（每轮都会重投），
         # 但绝不能因此抛异常打断订阅运行。
@@ -1410,6 +1458,8 @@ def magnet_seen(sid, info_hash, ttl_hours=24, ok_ttl_hours=MAGNET_OK_TTL_H,
     if not r:
         return False, ""
     st = str(r["status"] or "")
+    if st in ("cancelled", "stopped") or _dead_job:
+        return False, st
     if st == "ok":
         win = ok_ttl
     elif st == "moved":

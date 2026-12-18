@@ -754,6 +754,14 @@ def apply_for_sub(sub, job_id=None, cancel=None):
                     db.update_job(child, "skipped", "已取消")
                 except Exception:
                     pass
+                if _h:
+                    try:
+                        # 用户停止时 qbt_local/xunlei_local 已删除种子与临时文件，
+                        # 本次提交不会落库；台账显式记 cancelled，让 magnet_seen
+                        # 立即放行，避免 submitted 的 24h 冷却把订阅卡住。
+                        db.magnet_mark(sid, _h, title, "cancelled", _se, _ep, job_id=child)
+                    except Exception:
+                        pass
                 stopped = True
                 break
             if r and r.get("ok"):
