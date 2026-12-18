@@ -222,6 +222,16 @@ class _QbtClient(object):
             return [f for f in data if isinstance(f, dict)]
         return []
 
+    def pieces_have(self, info_hash):
+        """已完成分片数（properties.pieces_have）；响应缺少该字段时返回 None。"""
+        data = self._get_json("/api/v2/torrents/properties", {"hash": info_hash})
+        if isinstance(data, dict) and data.get("pieces_have") is not None:
+            try:
+                return int(data.get("pieces_have"))
+            except (TypeError, ValueError):
+                return None
+        return None
+
     def _toggle(self, info_hash, primary, fallback):
         try:
             return self._post("/api/v2/torrents/" + primary, {"hashes": info_hash})
@@ -414,37 +424,80 @@ def _job_id_from_save_path(save_path, save_root, dl_root, jid):
     return 0
 
 
-def _adopt_row_ok(n, info_hash):
-    """旧 job 行可被接管：orphaned/interrupted 且 remote_id 匹配。
+def _adopt_row_state(n, info_hash):
+    """旧 job 行可接管性：返回 (ok, exists)。
 
-    行已被 prune_history 裁剪（查无此行）时仍按孤儿目录允许接管；查询异常则拒绝。
+    orphaned/interrupted 且 remote_id 匹配时 ok=True；行已被 prune_history 裁剪
+    （查无此行）时 ok=True、exists=False，仍可按孤儿目录允许接管；查询异常则拒绝。
     """
     try:
         row = db.get_job(n)
     except Exception as e:
         log.warn("qbt_local.adopt_lookup", e, "job=%s" % n)
-        return False
+        return False, False
     if row is None:
-        return True
+        return True, False
     status = str(row.get("status") or "").strip().lower()
     if status not in _ADOPTABLE_STATUSES:
-        return False
+        return False, True
     rid = str(row.get("remote_id") or "").strip().lower()
     want = "qbt:" + str(info_hash or "").lower()
     if rid and rid != want:
-        return False
+        return False, True
     # orphaned 必有 remote_id（cleanup_orphan_runs 只在 remote_id 非空时标 orphaned）；
     # 仅允许 interrupted + 空 remote_id，覆盖 add 成功但 set_job_remote 前崩溃的窗口。
     if not rid and status != "interrupted":
+        return False, True
+    return True, True
+
+
+def _adopt_pieces_have(client, info_hash):
+    """qB 种子已完成分片数；端点不可用或查询失败返回 None。"""
+    try:
+        return client.pieces_have(info_hash)
+    except _NET_ERRORS:
+        return None
+    except Exception as e:
+        log.warn("qbt_local.adopt_pieces", e, "hash=%s" % info_hash)
+        return None
+
+
+def _adopt_dir_ready(exists, old_dir, item, info_hash, client):
+    """宿主机目录可接管：目录已存在，或旧行存在且种子仍是零分片（pieces_have==0）。
+
+    零分片孤儿（qB 尚未落盘任何完整分片，`<dl_root>/job_<N>` 目录可能尚未创建）
+    接管后由 qB 写出分片时自然建出目录；已有分片的种子却缺目录说明旧数据已不在，
+    接管后可能缺文件续传/误移或反复 qbt_host_dir_missing，保守拒绝。
+    旧行已被裁剪（exists=False）时仍要求目录存在。无法查询 pieces_have 时退回
+    按 progress<=0 判定。
+    """
+    if os.path.isdir(old_dir):
+        return True
+    if not exists:
         return False
-    return True
+    have = _adopt_pieces_have(client, info_hash) if client is not None else None
+    if have is not None:
+        if have != 0:
+            return False
+        try:
+            return float((item or {}).get("progress") or 0) < 1.0
+        except Exception:
+            return False
+    try:
+        return float((item or {}).get("progress") or 0) <= 0
+    except Exception:
+        return False
 
 
-def _adopt_target(existing, info_hash, jid, dl_root, save_root):
+def _adopt_target(existing, info_hash, jid, dl_root, save_root, client):
     """孤儿种子接管判定：返回 (旧 job id, 旧宿主机目录) 或 None。
 
-    仅当旧任务已失联（orphaned/interrupted，或旧行已被裁剪）且 remote_id 匹配、
-    宿主机目录仍在时接管；任一条件不满足都退回「其他任务中，跳过重复提交」。
+    旧任务已失联（orphaned/interrupted，或旧行已被裁剪）且 remote_id 匹配时接管；
+    零分片孤儿（qB 尚未写出完整分片）不会创建 `<dl_root>/job_<N>` 目录，此时只要
+    旧 job 行明确存在（orphaned/interrupted）且 qB 报告 pieces_have==0 仍接管，接管后
+    由 qB 落盘首个分片时自然建出目录；已有分片却缺目录或旧行已被裁剪时仍要求目录
+    存在，避免误接管无关的 job_<N> 目录或带缺失分片续传。任一条件不满足都退回
+    「其他任务中，跳过重复提交」。
     """
     n = _job_id_from_save_path((existing or {}).get("save_path"),
                                save_root, dl_root, jid)
@@ -453,33 +506,37 @@ def _adopt_target(existing, info_hash, jid, dl_root, save_root):
     state = str((existing or {}).get("state") or "")
     if state in _ERROR_STATES:
         return None  # 避免接管后立刻走 qbt_error 的 _cleanup_fail 删文件
-    if not _adopt_row_ok(n, info_hash):
+    ok, exists = _adopt_row_state(n, info_hash)
+    if not ok:
         return None
     old_dir = os.path.join(dl_root, "job_%d" % n)
-    if not os.path.isdir(old_dir):
+    if not _adopt_dir_ready(exists, old_dir, existing, info_hash, client):
         return None
     return n, old_dir
 
 
 def _adopt_recheck(n, old_dir, info_hash, client):
-    """接管锁内复核：旧任务仍可接管、目录仍在、qB 种子仍在且状态正常。
+    """接管锁内复核：旧任务仍可接管、qB 种子仍在且状态正常。
 
-    返回 (ok, exc)：ok=False 且 exc=None 表示目标已被前一接管者/清理收尾；
-    exc 非 None 表示 qB 连接异常，调用方按不可达处理。
+    旧行存在（orphaned/interrupted）且种子仍是零分片时允许旧宿主机目录尚未创建
+    （零分片孤儿）；旧行已被裁剪或种子已有分片时仍要求目录存在。
+    返回 (ok, exc, cur)：ok=False 且 exc=None 表示目标已被前一接管者/清理收尾；
+    exc 非 None 表示 qB 连接异常，调用方按不可达处理；cur 为锁内取到的最新种子信息。
     """
-    if not _adopt_row_ok(n, info_hash):
-        return False, None
-    if not os.path.isdir(old_dir):
-        return False, None
+    ok, exists = _adopt_row_state(n, info_hash)
+    if not ok:
+        return False, None, None
     try:
         cur = client.info(info_hash)
     except _NET_ERRORS as e:
-        return False, e
+        return False, e, None
     if not cur:
-        return False, None
+        return False, None, None
     if str(cur.get("state") or "") in _ERROR_STATES:
-        return False, None
-    return True, None
+        return False, None, cur
+    if not _adopt_dir_ready(exists, old_dir, cur, info_hash, client):
+        return False, None, cur
+    return True, None, cur
 
 
 def _active_adopted_ids():
@@ -804,9 +861,11 @@ def run_job(job_id, url, name, category, plan=None, name_map=None, pack=False, c
         return _unreachable(jid, detail, base, e)
 
     # 查重：同一 hash 已在本次任务的目录里（同一任务被重复执行）→ 跳过，不重复 add；
-    # 若在已失联（orphaned/interrupted）任务的 job_<N> 目录里 → 接管续传，不重下。
+    # 若在已失联（orphaned/interrupted）任务的 job_<N> 目录里 → 接管续传，不重下
+    # （零分片孤儿的 job_<N> 宿主机目录可能尚未创建，同样接管）。
     new_host_dir = host_dir
     adopt_from = 0
+    adopt_item = None
     try:
         existing = client.info(info_hash)
     except _NET_ERRORS as e:
@@ -814,7 +873,7 @@ def run_job(job_id, url, name, category, plan=None, name_map=None, pack=False, c
     if existing:
         same = _norm(existing.get("save_path")) in (_norm(qb_save), _norm(host_dir))
         if not same:
-            target = _adopt_target(existing, info_hash, jid, dl_root, save_root)
+            target = _adopt_target(existing, info_hash, jid, dl_root, save_root, client)
             if target is not None:
                 if cancel and cancel():
                     # 接管前取消只落新任务状态，不动孤儿目录/旧种子。
@@ -825,10 +884,12 @@ def run_job(job_id, url, name, category, plan=None, name_map=None, pack=False, c
                     # 或另一任务已登记接管；两种情况下都不得再占用旧目录。
                     _skip_dup = n in _active_adopted_ids()
                     if not _skip_dup:
-                        _ok, _exc = _adopt_recheck(n, old_dir, info_hash, client)
+                        _ok, _exc, _cur = _adopt_recheck(n, old_dir, info_hash, client)
                         if _exc is not None:
                             return _unreachable(jid, detail, base, _exc)
                         _skip_dup = not _ok
+                        if _ok and isinstance(_cur, dict):
+                            adopt_item = _cur
                     if _skip_dup:
                         msg = "该磁力已在 qBittorrent 队列的其他任务中，跳过重复提交"
                         d = dict(detail, phase="qbt_duplicate",
@@ -837,7 +898,8 @@ def run_job(job_id, url, name, category, plan=None, name_map=None, pack=False, c
                         return {"ok": False, "skipped": True, "error": msg, "detail": d}
                     adopt_from = n
                     host_dir = old_dir
-                    qb_save = str(existing.get("save_path") or "").strip().rstrip("/")
+                    qb_save = str((adopt_item or existing).get("save_path")
+                                  or "").strip().rstrip("/")
                     detail.update({"save_path": qb_save, "download_path": host_dir,
                                    "adopted_from": n, "phase": "qbt_adopted"})
                     # 锁内尽快落库：否则 cleanup_temp_ttl 看到旧 job 已终态且新 job 未带
@@ -861,9 +923,11 @@ def run_job(job_id, url, name, category, plan=None, name_map=None, pack=False, c
     if adopt_from:
         # 孤儿种子可能处于暂停态（qB 4.x paused* / 5.x stopped*）：未完成则恢复下载；
         # 已完成的（pausedUP/stoppedUP，progress>=1）交给轮询循环立即进入收尾。
-        state = str(existing.get("state") or "")
+        # 以锁内复核取得的最新状态为准，避免预检后种子被暂停却漏调 start。
+        cur_item = adopt_item if isinstance(adopt_item, dict) else existing
+        state = str(cur_item.get("state") or "")
         try:
-            p0 = float(existing.get("progress") or 0)
+            p0 = float(cur_item.get("progress") or 0)
         except Exception:
             p0 = 0.0
         if state.startswith(_RESUME_PREFIXES) and p0 < 1:
