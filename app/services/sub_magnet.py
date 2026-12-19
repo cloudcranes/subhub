@@ -233,11 +233,12 @@ def _show_dir(sub):
     """定位 123 上该剧已有目录名（含年份），用于把磁力文件落进同一剧目录。
 
     优先用已有目录（避免按磁力标题推导出「大理寺日志3 (2026)」这种新目录），
-    找不到时回退到订阅名。
+    找不到时回退到规范订阅名 `剧名 (年份)`（无 tmdb_id/年份时即原名）。
     """
-    name = str(sub.get("name") or "").strip()
+    _sub = sub if isinstance(sub, dict) else {}
+    name = normalize.subscription_show_name(_sub, _sub.get("name")) or str(_sub.get("name") or "").strip()
     try:
-        _fid, actual = episodes.resolve_show_dir(sub.get("category"), name)
+        _fid, actual = episodes.resolve_show_dir(_sub.get("category"), name)
     except Exception:
         actual = ""
     if actual:
@@ -303,7 +304,7 @@ def _target_name(sub, show_dir, season, episode, src_name):
     if not quality:
         q = str(sub.get("quality") or "").strip()
         quality = "" if q in ("", "auto") else q
-    show = str(sub.get("name") or "").strip()
+    show = normalize.subscription_show_name(sub, sub.get("name")) or str(sub.get("name") or "").strip()
     try:
         return normalize._std_name(show, season, episode, "", quality, ext,
                                    year=_year_of_show_dir(show_dir))
@@ -358,7 +359,8 @@ def _pending_plan(sub, apply, led_skipped, moved_wait=0):
         msg = "磁力已下载并移入转移目录（%d 条），等待 CD2 上传 123 入库" % moved_wait
     else:
         msg = "磁力已提交过（%d 条在冷却窗口内），等待下载落库" % led_skipped
-    return {"ok": True, "dry": not apply, "target_name": sub.get("name"),
+    return {"ok": True, "dry": not apply,
+            "target_name": normalize.subscription_show_name(sub, sub.get("name")) or sub.get("name"),
             "show_dir": _show_dir(sub), "missing": [], "covered": [],
             "missing_count": 0, "still_missing": [], "existing": [],
             "existing_count": 0, "magnet": [], "shares": [], "shares_count": 0,
@@ -629,7 +631,7 @@ def plan_for_sub(sub, apply=False, exclude_hashes=None, exclude_labels=None):
     return {
         "ok": True,
         "dry": not apply,
-        "target_name": sub.get("name"),
+        "target_name": normalize.subscription_show_name(sub, sub.get("name")) or sub.get("name"),
         "show_dir": show_dir,
         "missing": covered,
         "covered": covered,
@@ -663,7 +665,8 @@ def apply_for_sub(sub, job_id=None, cancel=None):
     if plan.get("pending_ledger"):
         # 上一轮已提交、正在下载/等待落库：本轮不重复投递，交给上层置 pending 短退避。
         return {"ok": False, "pending_magnet": True, "dry": False,
-                "target_name": sub.get("name"), "show_dir": plan.get("show_dir") or "",
+                "target_name": normalize.subscription_show_name(sub, sub.get("name")) or sub.get("name"),
+                "show_dir": plan.get("show_dir") or "",
                 "moved": [], "moved_count": 0,
                 "skipped_count": int(plan.get("ledger_skipped") or 0),
                 "missing_count": 0, "still_missing": [], "existing_count": 0,
@@ -673,7 +676,7 @@ def apply_for_sub(sub, job_id=None, cancel=None):
         limit = max(0, int(sub.get("max_episodes_per_run") or 0))
     except Exception:
         limit = 0
-    show_dir = plan.get("show_dir") or str(sub.get("name") or "")
+    show_dir = plan.get("show_dir") or normalize.subscription_show_name(sub, sub.get("name")) or str(sub.get("name") or "")
     moved = []
     moved_labels = []
     errors = []
@@ -926,7 +929,7 @@ def apply_for_sub(sub, job_id=None, cancel=None):
         "infra_msg": infra_msg,
         "partial": bool(moved_labels) and bool(final_errors),
         "dry": False,
-        "target_name": sub.get("name"),
+        "target_name": normalize.subscription_show_name(sub, sub.get("name")) or sub.get("name"),
         "show_dir": show_dir,
         "moved": moved,
         "moved_count": len(moved_labels),

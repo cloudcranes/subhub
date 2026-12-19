@@ -133,14 +133,39 @@ def resolve_show_dir_multi(category, names):
             cleaned.append(tn)
     cands = []
     seen = set()
+    _year_tail = re.compile(r"\s*[（(]\s*((?:19|20)\d{2})\s*[)）]\s*$")
     for tn in cleaned:
         if tn in dirs and dirs[tn] not in seen:
             seen.add(dirs[tn])
             cands.append((dirs[tn], tn))
-        base = re.sub(r"\s*[（(]\s*\d{4}\s*[)）]\s*$", "", tn).strip()
+        _ym = _year_tail.search(tn)
+        _ty = _ym.group(1) if _ym else ""
+        base = tn[:_ym.start()].strip() if _ym else tn
         base_key = _norm_key(base)
         for nm, fid in dirs.items():
             if fid in seen:
+                continue
+            if _ty:
+                # 目标带明确年份：只接受精确无年份原名、同剧名同年份（兼容全/半角），
+                # 或同年的别名前缀；绝不跨年份匹配（同名翻拍/续作不合并）。
+                if nm == base:
+                    seen.add(fid)
+                    cands.append((fid, nm))
+                    continue
+                _nm = _year_tail.search(nm)
+                _ny = _nm.group(1) if _nm else ""
+                _nb = nm[:_nm.start()].strip() if _nm else nm
+                if _ny == _ty and _nb == base:
+                    seen.add(fid)
+                    cands.append((fid, nm))
+                    continue
+                if base_key and _ny == _ty and _norm_key(nm).startswith(base_key):
+                    seen.add(fid)
+                    cands.append((fid, nm))
+                    continue
+                if base_key and not _ny and _norm_key(nm) == base_key:
+                    seen.add(fid)
+                    cands.append((fid, nm))
                 continue
             if base and (nm == base or nm.startswith(base + " ") or nm.startswith(base + "(")
                          or nm.startswith(base + "（")):

@@ -286,7 +286,7 @@ def _copy_xl_group(t, picks, category, target_name):
                 "moved": [], "skipped": [], "done": False, "retry": True}
     tn = re.sub(r'[\\/:*?"<>|]', "_", (target_name or "未命名").strip() or "未命名")
     picked_name, tgt = tn, None
-    base_tn = re.sub(r"\s*\(\d{4}\)\s*$", "", tn).strip()
+    base_tn = re.sub(r"\s*[（(]\s*\d{4}\s*[)）]\s*$", "", tn).strip()
     for d in dirs:
         nm = d.get("name") or ""
         if nm == tn:
@@ -304,10 +304,14 @@ def _copy_xl_group(t, picks, category, target_name):
                 if (d.get("name") or "") == _nm:
                     picked_name, tgt = _nm, d.get("path"); break
     if not tgt:
+        from services import normalize as _nz
+        _has_year = bool(_nz._YEAR_TAIL_RE.search(tn))
         for d in dirs:
             nm = d.get("name") or ""
-            if base_tn and (nm == base_tn or nm.startswith(base_tn + " ") or nm.startswith(base_tn + "(") or nm.startswith(base_tn + "（")
-                            or nm.startswith(base_tn + "-") or nm.startswith(base_tn + "－") or nm.startswith(base_tn + "—")):
+            if _nz.dir_match_rank(nm, tn) is not None:
+                picked_name, tgt = nm, d.get("path"); break
+            if (not _has_year) and base_tn and (
+                    nm.startswith(base_tn + "-") or nm.startswith(base_tn + "－") or nm.startswith(base_tn + "—")):
                 picked_name, tgt = nm, d.get("path"); break
     if not tgt:
         _T.cd2.create_folder(catpath, picked_name)
@@ -538,16 +542,13 @@ def _ali_find_target(cat, target_name):
     if _clerr:
         # D2-P2-4：枚举失败不得当成空目录去新建重复剧目录；抛出让 _copy_ali_group 上层判失败。
         raise RuntimeError("目标目录枚举失败，已中止以免新建重复目录：%s" % _clerr)
+    from services import normalize as _nz
     tn = re.sub(r'[\\/:*?"<>|]', "_", (target_name or "未命名").strip() or "未命名")
-    base_tn = re.sub(r"\s*\(\d{4}\)\s*$", "", tn).strip()
-    for d in dirs:
-        if (d.get("name") or "") == tn:
-            return d.get("name"), d.get("path")
-    if base_tn:
+    _pick = _nz.pick_existing_dir([d.get("name") or "" for d in dirs], tn)
+    if _pick:
         for d in dirs:
-            nm = d.get("name") or ""
-            if nm == base_tn or nm.startswith(base_tn + " ") or nm.startswith(base_tn + "(") or nm.startswith(base_tn + "（"):
-                return nm, d.get("path")
+            if (d.get("name") or "") == _pick:
+                return d.get("name"), d.get("path")
     _T.cd2.create_folder(catpath, tn)
     return tn, catpath + "/" + tn
 
@@ -858,9 +859,16 @@ def _quark_stage_trees(sub, target_name, needed=None):
 def _quark_find_target(cat, target_name):
     import services.transfer as _T
     """返回 123 目标剧目录的 (展示名, folder_id)。"""
+    from services import normalize as _nz
     emby = _T.config.g("EMBY_CID", "6543013")
     cat_id = _T.pan123.ensure_folder_path(emby, _T.categories.rel(cat))
     tn = re.sub(r'[\\/:*?"<>|]', "_", (target_name or "未命名").strip() or "未命名")
+    dirs = [i for i in (_T.pan123._list_dir(cat_id) or []) if int(i.get("Type") or 0) == 1]
+    _pick = _nz.pick_existing_dir([i.get("FileName") or "" for i in dirs], tn)
+    if _pick:
+        for i in dirs:
+            if (i.get("FileName") or "") == _pick:
+                return _pick, str(i["FileId"])
     fid = _T.pan123.ensure_folder(cat_id, tn)
     return tn, str(fid)
 
