@@ -359,6 +359,101 @@ _STD_TMPL_KEYS = ("show", "year", "season", "episode", "title", "quality", "ext"
 _YEAR_TAIL_RE = re.compile(r"\s*[（(]\s*((?:19|20)\d{2})\s*[)）]\s*$")
 
 
+def subscription_year(sub):
+    """订阅年份：名称尾部已有年份优先，否则按 tmdb_id 直查 TMDB。
+
+    只认 `tmdb_id` 直查结果，不按标题搜索猜年份（避免同名翻拍误配）；任何异常/缺 key
+    一律返回空串，由调用方降级原名，不阻塞转存。
+    """
+    if not isinstance(sub, dict):
+        return ""
+    nm = str(sub.get("name") or "").strip()
+    m = _YEAR_TAIL_RE.search(nm)
+    if m:
+        return m.group(1)
+    try:
+        tid = int(sub.get("tmdb_id") or 0)
+    except Exception:
+        tid = 0
+    if tid <= 0:
+        return ""
+    title = str(sub.get("keyword") or nm or "").strip()
+    mt = "movie" if str(sub.get("media_type") or "").strip().lower() == "movie" else "tv"
+    try:
+        from services import tmdb
+        d = tmdb.details(title, mt, tid) or {}
+    except Exception:
+        return ""
+    y = str(d.get("year") or "").strip()
+    return y if re.fullmatch(r"(?:19|20)\d{2}", y) else ""
+
+
+def subscription_show_name(sub, name=None):
+    """订阅新建目录/目标名：`剧名 (年份)`（半角括号 + 单空格）。
+
+    名称尾部已有括号年份（半角/全角）时原样保留；无年份且能由 tmdb_id 取到年份时补
+    ` (YYYY)`；取不到年份返回原名，绝不臆测。
+    """
+    raw = name if name is not None else (
+        (sub or {}).get("name") if isinstance(sub, dict) else "")
+    raw = str(raw or "").strip()
+    if not raw:
+        return raw
+    if _YEAR_TAIL_RE.search(raw):
+        return raw
+    year = subscription_year(sub)
+    if not year:
+        return raw
+    return "%s (%s)" % (raw, year)
+
+
+def dir_match_rank(nm, target):
+    """已有目录名 nm 与目标名 target 的匹配度。
+
+    返回 2=完全同名，1=同剧名同年份（兼容半/全角括号与空格）/无年份目标命中带年份同名，
+    0=无年份目标的前缀别名，None=不匹配。target 带括号年份时绝不把不同年份的同名目录
+    （翻拍/续作）合并进来；无年份 target 保持旧的前缀兜底行为。
+    """
+    nm = str(nm or "").strip()
+    target = str(target or "").strip()
+    if not nm or not target:
+        return None
+    if nm == target:
+        return 2
+    tm = _YEAR_TAIL_RE.search(target)
+    if tm:
+        ty = tm.group(1)
+        tb = target[:tm.start()].strip()
+        nm_m = _YEAR_TAIL_RE.search(nm)
+        if nm_m:
+            if nm[:nm_m.start()].strip() == tb and nm_m.group(1) == ty:
+                return 1
+            return None
+        if nm == tb:
+            return 0
+        return None
+    nm_m = _YEAR_TAIL_RE.search(nm)
+    if nm_m and nm[:nm_m.start()].strip() == target:
+        return 1
+    if nm.startswith(target + " ") or nm.startswith(target + "(") or nm.startswith(target + "（"):
+        return 0
+    return None
+
+
+def pick_existing_dir(names, target):
+    """从已有目录名列表挑匹配 target 的最佳目录名；精确 > 同年份 > 无年份原名/前缀别名。"""
+    best = None
+    for nm in names or []:
+        r = dir_match_rank(nm, target)
+        if r is None:
+            continue
+        if best is None or r > best[0]:
+            best = (r, nm)
+            if r == 2:
+                break
+    return best[1] if best else None
+
+
 def _clean_name_part(s):
     """文件名片段清洗：去掉 / 与 NUL（会破坏 123 路径），压缩空白。"""
     s = str(s or "").replace("\x00", " ").replace("/", " ")
@@ -508,20 +603,20 @@ def _pan_items_strict(parent_id):
 
 
 def _pan_find_dir(parent_id, name):
-    base = re.sub(r"\s*[（(]\s*\d{4}\s*[)）]\s*$", "", (name or "")).strip()
-    for it in _pan_items(parent_id):
+    items = _pan_items(parent_id)
+    best = None
+    for it in items:
         if int(it.get("Type") or 0) != 1:
             continue
         nm = it.get("FileName") or ""
-        if nm == name:
-            return it
-    for it in _pan_items(parent_id):
-        if int(it.get("Type") or 0) != 1:
+        r = dir_match_rank(nm, name)
+        if r is None:
             continue
-        nm = it.get("FileName") or ""
-        if base and (nm == base or nm.startswith(base + "（") or nm.startswith(base + "(") or nm.startswith(base + " ")):
-            return it
-    return None
+        if best is None or r > best[0]:
+            best = (r, it)
+            if r == 2:
+                break
+    return best[1] if best else None
 
 
 def _pan_collect(dir_id, dir_name, depth=0):

@@ -961,6 +961,19 @@ from services.transfer_plan import (  # noqa: E402
 
 
 
+def _sub_target_name(sub, fallback="未命名"):
+    """订阅目标目录名：`剧名 (年份)`（已有尾部年份保留，缺失时按 tmdb_id 补全）。"""
+    sub = sub if isinstance(sub, dict) else {}
+    nm = str(sub.get("name") or "").strip()
+    if not nm:
+        return str(fallback or "").strip()
+    try:
+        from services import normalize
+        return normalize.subscription_show_name(sub, nm) or nm
+    except Exception:
+        return nm
+
+
 def _plan_compute(sub, apply=False):
     """拼图式预演：聚合多个候选分享的每集文件，按(季,集)比对库中已有，算可补/仍缺。"""
     from services import ranking, episodes
@@ -970,7 +983,7 @@ def _plan_compute(sub, apply=False):
         pass
     _qp_fb = None
     if _quark_primary():
-        _tn0 = (sub.get("name") or "未命名").strip()
+        _tn0 = _sub_target_name(sub)
         _qp0 = _clouds.get("quark").plan_payload(sub, _tn0, apply, [])
         if _qp0 and _qp0.get("ok") and int(_qp0.get("missing_count") or 0) > 0:
             return _qp0
@@ -979,7 +992,7 @@ def _plan_compute(sub, apply=False):
             _qp_fb = _qp0
     cands = _clouds.dest().candidates(sub)
     if not cands:
-        _tn = (sub.get("name") or "未命名").strip()
+        _tn = _sub_target_name(sub)
         _qp = _clouds.get("quark").plan_payload(sub, _tn, apply, [])
         if _qp and _qp.get("ok") and int(_qp.get("missing_count") or 0) > 0:
             return _qp
@@ -1027,7 +1040,7 @@ def _plan_compute(sub, apply=False):
     _flush_info_errors("shareinfo")
     ranking_pub = [{k: v for k, v in r.items() if k != "lst"} for r in scored]
     if not valid:
-        _tn = (sub.get("name") or "未命名").strip()
+        _tn = _sub_target_name(sub)
         _qp = _clouds.get("quark").plan_payload(sub, _tn, apply, ranking_pub)
         if _qp and _qp.get("ok") and int(_qp.get("missing_count") or 0) > 0:
             return _qp
@@ -1069,7 +1082,7 @@ def _plan_compute(sub, apply=False):
         if adv:
             msg += "；来源统计：" + adv
         return source_error_result({"msg": msg, "stats": _st, "channels": _chn, "ranking": ranking_pub})
-    target_name = (sub.get("name") or (valid[0].get("title") if valid else "") or "未命名").strip()
+    target_name = _sub_target_name(sub, (valid[0].get("title") if valid else "") or "未命名")
     n_scan = int(config.g("PAN_SCAN_N", "5") or 5)
     if valid and all((not v.get("is_pack")) and int(v.get("episodes") or 1) <= 1 for v in valid[:n_scan]):
         n_scan = max(n_scan, int(config.g("PAN_SCAN_SINGLE", "24") or 24))
@@ -2477,13 +2490,10 @@ def _move_picks_from_tmp(tmp_path, category, target_name, picks, apply, needed_b
                 "msg": "CD2 目录列举失败：%s（请检查 CD2 token / CD2_BASE）" % _derr}
     dirs = {d["name"]: d.get("path") for d in _dirs}
     tgt_path = None; picked_name = tgt_name
-    if tgt_name in dirs:
-        tgt_path = dirs[tgt_name] or (catpath + "/" + tgt_name)
-    else:
-        base = re.sub(r"\s*\(\d{4}\)\s*$", "", tgt_name).strip()
-        for nm, pth in dirs.items():
-            if base and (nm == base or nm.startswith(base + " ") or nm.startswith(base + "(") or nm.startswith(base + "（")):
-                tgt_path = pth or (catpath + "/" + nm); picked_name = nm; break
+    _pick = normalize.pick_existing_dir(list(dirs.keys()), tgt_name)
+    if _pick:
+        tgt_path = dirs.get(_pick) or (catpath + "/" + _pick)
+        picked_name = _pick
     if not tgt_path:
         cd2.create_folder(catpath, picked_name)
         tgt_path = catpath + "/" + picked_name
@@ -2808,6 +2818,11 @@ def _apply_movie(sub, trees, target_name, ranking_pub, job_id=None):
     dest = _clouds.dest()
     last = None
     tgt = target_name or (sub.get("name") or "").strip()
+    try:
+        from services import normalize as _nz
+        tgt = _nz.subscription_show_name(sub, tgt) or tgt
+    except Exception:
+        pass
     cat = sub.get("category") or ""
     for t in trees or []:
         if is_cancelled(sub.get("id")):
@@ -2933,15 +2948,12 @@ def _save_pan123_group(t, picks, category, target_name):
         tn = re.sub(r'[\\/:*?"<>|]', "_", (target_name or "未命名").strip() or "未命名")
         picked_name = tn
         tgt_id = None
-        for i in dirs:
-            if i.get("FileName") == tn:
-                tgt_id = str(i["FileId"]); break
-        if not tgt_id:
-            base = re.sub(r"\s*\(\d{4}\)\s*$", "", tn).strip()
+        _pick = normalize.pick_existing_dir([i.get("FileName") or "" for i in dirs], tn)
+        if _pick:
+            picked_name = _pick
             for i in dirs:
-                nm = i.get("FileName") or ""
-                if base and (nm == base or nm.startswith(base + " ") or nm.startswith(base + "(") or nm.startswith(base + "（")):
-                    tgt_id = str(i["FileId"]); picked_name = nm; break
+                if (i.get("FileName") or "") == _pick:
+                    tgt_id = str(i["FileId"]); break
         if not tgt_id:
             tgt_id = pan123.create_folder(cat_id, picked_name)
     except Exception as e:
@@ -3250,7 +3262,7 @@ def _apply_best(sub, season=None, job_id=None):
             pass
         _qr_fb = None
         if _quark_primary():
-            _tn0 = (sub.get("name") or "未命名").strip()
+            _tn0 = _sub_target_name(sub)
             _qr0 = _clouds.get("quark").apply(sub, _tn0, None)
             if _qr0.get("no_reuse_flag") or _qr0.get("no_reuse"):
                 _qr0 = dict(_qr0); _qr0.setdefault("moved_count", 0); _qr0.setdefault("skipped_count", 0)
@@ -3277,7 +3289,7 @@ def _apply_best(sub, season=None, job_id=None):
             return res
 
         if not cands:
-            _tn = (sub.get("name") or "未命名").strip()
+            _tn = _sub_target_name(sub)
             _r, _qf = _try_cloud_fallbacks(sub, _tn, [], _qr_fb)
             if _r:
                 return _r
@@ -3301,7 +3313,7 @@ def _apply_best(sub, season=None, job_id=None):
         _flush_info_errors("shareinfo")
         ranking_pub = [{k: v for k, v in r.items() if k != "lst"} for r in scored]
         if not valid:
-            _tn = (sub.get("name") or "未命名").strip()
+            _tn = _sub_target_name(sub)
             _r, _qf = _try_cloud_fallbacks(sub, _tn, ranking_pub, _qr_fb)
             if _r:
                 return _r
@@ -3319,7 +3331,7 @@ def _apply_best(sub, season=None, job_id=None):
             if adv:
                 msg += "；来源统计：" + adv
             return _deco(source_error_result({"msg": msg, "stats": _st, "ranking": ranking_pub}))
-        target_name = (sub.get("name") or (valid[0].get("title") if valid else "") or "未命名").strip()
+        target_name = _sub_target_name(sub, (valid[0].get("title") if valid else "") or "未命名")
         n_scan = int(config.g("PAN_SCAN_N", "5") or 5)
         if valid and all((not v.get("is_pack")) and int(v.get("episodes") or 1) <= 1 for v in valid[:n_scan]):
             n_scan = max(n_scan, int(config.g("PAN_SCAN_SINGLE", "24") or 24))

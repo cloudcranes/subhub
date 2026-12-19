@@ -709,9 +709,11 @@ async function autoPickCat(name, mediaType, tmdbId) {
 }
 function autoPickCatFromForm() {
   clearTimeout(ADD_CAT_T);
-  const name = ((($('#pn') || {}).value || '').trim()) || ((($('#pk') || {}).value || '').trim());
+  const raw = ((($('#pn') || {}).value || '').trim()) || ((($('#pk') || {}).value || '').trim());
+  const name = raw.replace(/\s*[（(]\s*(?:19|20)\d{2}\s*[)）]\s*$/, '').trim() || raw;
   const mt = ($('#pmt') || {}).value || 'tv';
-  if (name) autoPickCat(name, mt, 0);
+  const tid = int(($('#ptmdb') || {}).value) || 0;
+  if (name) autoPickCat(name, mt, tid);
 }
 // 输入停顿即识别，不必等输入框失焦；用户手选过分类时不打扰。
 function scheduleAutoPickCat() {
@@ -785,10 +787,10 @@ function openAddSub() {
     <div class="subsheet">
       <div class="subsheet-main">
         <div class="subsheet-sec">
-          <div class="subsheet-sec-head"><b>基本信息</b><span>名称与关键词用于搜索资源，分类决定入库目录</span></div>
+          <div class="subsheet-sec-head"><b>基本信息</b><span>名称建议带年份（如：末路兼职 (2025)）；关键词用于搜索资源，分类决定入库目录</span></div>
           <div class="form-grid subgrid-2">
-            <label class="field"><span>名称</span><input id="pn" required aria-required="true" aria-describedby="pnErr" placeholder="例如：末路兼职" oninput="_subFieldError('pn','');scheduleAutoPickCat();syncSubPreview()" onblur="autoPickCatFromForm()"><span class="field-err" id="pnErr" role="alert" hidden></span></label>
-            <label class="field"><span>搜索关键词</span><input id="pk" required aria-required="true" aria-describedby="pkErr" placeholder="剧名 / 关键词" oninput="_subFieldError('pk','');scheduleAutoPickCat();syncSubPreview()" onblur="autoPickCatFromForm()"><span class="field-err" id="pkErr" role="alert" hidden></span></label>
+            <label class="field"><span>名称</span><input id="pn" required aria-required="true" aria-describedby="pnErr" placeholder="例如：末路兼职 (2025)" oninput="_subFieldError('pn','');scheduleAutoPickCat();syncSubPreview()" onblur="autoPickCatFromForm()"><span class="field-err" id="pnErr" role="alert" hidden></span></label>
+            <label class="field"><span>搜索关键词</span><input id="pk" required aria-required="true" aria-describedby="pkErr" placeholder="剧名 / 关键词（建议不带年份）" oninput="_subFieldError('pk','');scheduleAutoPickCat();syncSubPreview()" onblur="autoPickCatFromForm()"><span class="field-err" id="pkErr" role="alert" hidden></span></label>
             <div class="field">
               <span>类型</span>
               <div class="seg" id="subMtSeg" role="group" aria-label="订阅类型">
