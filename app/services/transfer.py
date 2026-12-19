@@ -1008,15 +1008,15 @@ def _plan_compute(sub, apply=False):
         if _ap:
             _ap.setdefault("channels", _chn)
             return _ap
+        _mp = _magnet_plan(sub)
+        if _mp:
+            return _mp
         if _qp_fb:
             _qp_fb.setdefault("channels", _chn)
             return _qp_fb
         msg = "123 无可用候选"
         if adv:
             msg += "；来源统计：" + adv
-        _mp = _magnet_plan(sub)
-        if _mp:
-            return _mp
         return source_error_result({"msg": msg, "stats": _st, "channels": _chn, "ranking": []})
     topk = int(config.g("PAN_TOP_K", "8") or 8)
     pref = config.g("PAN_PREF", "quality") or "quality"
@@ -1029,7 +1029,7 @@ def _plan_compute(sub, apply=False):
     if not valid:
         _tn = (sub.get("name") or "未命名").strip()
         _qp = _clouds.get("quark").plan_payload(sub, _tn, apply, ranking_pub)
-        if _qp and _qp.get("ok"):
+        if _qp and _qp.get("ok") and int(_qp.get("missing_count") or 0) > 0:
             return _qp
         if _qp:
             _qp_fb = _qp
@@ -1056,6 +1056,9 @@ def _plan_compute(sub, apply=False):
         if _ap:
             _ap.setdefault("channels", _chn)
             return _ap
+        _mp = _magnet_plan(sub)
+        if _mp:
+            return _mp
         if _qp_fb:
             _qp_fb.setdefault("channels", _chn)
             return _qp_fb
@@ -1065,9 +1068,6 @@ def _plan_compute(sub, apply=False):
             msg += "（候选多为空分享或已失效）"
         if adv:
             msg += "；来源统计：" + adv
-        _mp = _magnet_plan(sub)
-        if _mp:
-            return _mp
         return source_error_result({"msg": msg, "stats": _st, "channels": _chn, "ranking": ranking_pub})
     target_name = (sub.get("name") or (valid[0].get("title") if valid else "") or "未命名").strip()
     n_scan = int(config.g("PAN_SCAN_N", "5") or 5)
@@ -1111,16 +1111,17 @@ def _plan_compute(sub, apply=False):
         if _ap:
             _ap.setdefault("channels", _chn)
             return _ap
-        if _qp_fb:
-            _qp_fb.setdefault("channels", _chn)
-            return _qp_fb
-        _flush_info_errors("preview")
-        msg = "预览失败：候选分享均不可用"
-        if adv:
-            msg += "；来源统计：" + adv
+        if not _qp_fb:
+            _flush_info_errors("preview")
         _mp = _magnet_plan(sub)
         if _mp:
             return _mp
+        if _qp_fb:
+            _qp_fb.setdefault("channels", _chn)
+            return _qp_fb
+        msg = "预览失败：候选分享均不可用"
+        if adv:
+            msg += "；来源统计：" + adv
         return source_error_result({"msg": msg, "stats": _st, "channels": _chn, "ranking": ranking_pub})
     if _is_movie_sub(sub):
         _mpv = _movie_plan_payload(sub, trees, target_name, ranking_pub, apply)
@@ -3281,15 +3282,15 @@ def _apply_best(sub, season=None, job_id=None):
             if _r:
                 return _r
             _qr_fb = _qf
+            _ma = _magnet_apply(sub, job_id)
+            if _ma:
+                return _deco(_ma)
             if _qr_fb:
                 return _deco(_qr_fb)
             adv, _st = _source_advice(_sub_keyword(sub))
             msg = "123 无可用候选"
             if adv:
                 msg += "；来源统计：" + adv
-            _ma = _magnet_apply(sub, job_id)
-            if _ma:
-                return _deco(_ma)
             return _deco(source_error_result({"msg": msg, "stats": _st, "ranking": []}))
         topk = int(config.g("PAN_TOP_K", "8") or 8)
         pref = config.g("PAN_PREF", "quality") or "quality"
@@ -3305,6 +3306,9 @@ def _apply_best(sub, season=None, job_id=None):
             if _r:
                 return _r
             _qr_fb = _qf
+            _ma = _magnet_apply(sub, job_id)
+            if _ma:
+                return _deco(_ma)
             if _qr_fb:
                 return _deco(_qr_fb)
             reasons = sorted({(r.get("err") or "") for r in scored})
@@ -3314,9 +3318,6 @@ def _apply_best(sub, season=None, job_id=None):
                 msg += "（候选多为空分享或已失效）"
             if adv:
                 msg += "；来源统计：" + adv
-            _ma = _magnet_apply(sub, job_id)
-            if _ma:
-                return _deco(_ma)
             return _deco(source_error_result({"msg": msg, "stats": _st, "ranking": ranking_pub}))
         target_name = (sub.get("name") or (valid[0].get("title") if valid else "") or "未命名").strip()
         n_scan = int(config.g("PAN_SCAN_N", "5") or 5)
@@ -3347,15 +3348,15 @@ def _apply_best(sub, season=None, job_id=None):
                 if _r:
                     return _r
                 _qr_fb = _qf
+                _ma = _magnet_apply(sub, job_id)
+                if _ma:
+                    return _deco(_ma)
                 if _qr_fb:
-                    return _qr_fb
+                    return _deco(_qr_fb)
                 adv, _st = _source_advice(_sub_keyword(sub))
                 msg = "预览失败：候选分享均不可用"
                 if adv:
                     msg += "；来源统计：" + adv
-                _ma = _magnet_apply(sub, job_id)
-                if _ma:
-                    return _deco(_ma)
                 return _deco(source_error_result({"msg": msg, "stats": _st, "ranking": ranking_pub}))
             if _is_movie_sub(sub):
                 return _deco(_apply_movie(sub, trees, target_name, ranking_pub, job_id))
