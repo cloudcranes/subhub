@@ -618,6 +618,14 @@ def plan_for_sub(sub, apply=False, exclude_hashes=None, exclude_labels=None):
     covered = sorted({lb for g in magnets for lb in g["episodes"]},
                      key=_label_sort_key)
     existing_labels = sorted(episodes._label(p) for p in ex_pairs)
+    _src_names = []
+    for _g in magnets:
+        _s = str(_g.get("source") or "").strip()
+        if _s == "jiaofu":
+            _s = "教父"
+        if _s and _s not in _src_names:
+            _src_names.append(_s)
+    _src_txt = "/".join(_src_names) or "教父"
     return {
         "ok": True,
         "dry": not apply,
@@ -637,7 +645,7 @@ def plan_for_sub(sub, apply=False, exclude_hashes=None, exclude_labels=None):
         "ledger_skipped": led_skipped,
         "remapped": sorted(remapped, key=lambda x: (
             _label_sort_key(x.get("to")), _label_sort_key(x.get("from")))),
-        "msg": "磁力源 · 教父 · 可补 %d 集" % len(covered),
+        "msg": "磁力源 · %s · 可补 %d 集" % (_src_txt, len(covered)),
     }
 
 

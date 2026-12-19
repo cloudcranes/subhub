@@ -74,6 +74,17 @@ def test_plan_filters_and_labels(monkeypatch):
     assert "磁力源 · 教父 · 可补 1 集" == p["msg"]
 
 
+def test_plan_msg_reports_actual_magnet_source(monkeypatch):
+    _on(monkeypatch)
+    it = _item("葬送的芙莉莲 S01E01 1080p.mkv", _magnet(1), "a" * 40)
+    it["source"] = "nyaa"
+    monkeypatch.setattr(sub_magnet.magnet_search, "search",
+                        lambda q, limit=50, season=0: {"ok": True, "items": [it], "errors": []})
+    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes", lambda c, n: set())
+    p = sub_magnet.plan_for_sub(_sub(), apply=False)
+    assert p and p["msg"] == "磁力源 · nyaa · 可补 1 集"
+
+
 def test_plan_matches_requested_season(monkeypatch):
     _on(monkeypatch)
     items = [
