@@ -351,7 +351,7 @@ class Resolver:
             out_s = in_season if in_season is not None else (target or 1)
             if new_ep <= 0:
                 try:
-                    log.warn("sub_magnet.episode_offset",
+                    log.warn("episode_numbering.episode_offset",
                              "S%02dE%d offset=%d invalid" % (out_s, raw, self.offset))
                 except Exception:
                     pass
@@ -391,7 +391,7 @@ class Resolver:
                         return self._res(out_s, te, remapped_from=remap,
                                          method="learned")
                     try:
-                        log.warn("sub_magnet.episode_gate",
+                        log.warn("episode_numbering.episode_gate",
                                  "E%d out of range (total=%d) %s" % (
                                      raw, sum(int(c or 0) for c in self.counts.values()),
                                      self.sub.get("name") or ""))
@@ -462,7 +462,7 @@ class Resolver:
                 return self._res(work, rel, remapped_from=(label_season, raw),
                                  method=("merged_fallback" if merged else "absolute"))
         try:
-            log.warn("sub_magnet.episode_gate",
+            log.warn("episode_numbering.episode_gate",
                      "S%02dE%d out of range (tmdb=%d prior=%d) %s" % (
                          work, raw, cur, prior, self.sub.get("name") or ""))
         except Exception:

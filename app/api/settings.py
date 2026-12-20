@@ -177,8 +177,6 @@ _ENV_RANGES = {
     "SUBHUB_RUN_QUEUE": (0, 4096),
     "SUB_CYCLE_HOURS": (1, 168),
     "MAGNET_SEARCH_TIMEOUT": (1, 60),
-    # 磁力移入转移目录后等待 CD2 上传的冷却（小时）
-    "MAGNET_MOVED_TTL_H": (1, 720),
     # 本机 qBittorrent 磁力链路（唯一磁力后端）
     "QBT_LOCAL_TIMEOUT": (60, 604800),
     "QBT_LOCAL_STALL": (60, 604800),

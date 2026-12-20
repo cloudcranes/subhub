@@ -1117,15 +1117,13 @@ function renderPlan(id, p) {
   const cov = Array.isArray(p.missing) ? p.missing : (p.covered || []);
   let html = '';
   if (p.tmdb && p.tmdb.id) html += planTmdbInfo(p);
-  else if (p.via !== 'magnet') html += '<div class="notice warn">未匹配到 TMDB 信息，无法按标准季集判断</div>';
+  else html += '<div class="notice warn">未匹配到 TMDB 信息，无法按标准季集判断</div>';
   if (p.seasons && p.seasons.length) html += planSeasons(p);
   else if (ok || p.noreuse || p.no_reuse || ((p.noreuse == null && p.no_reuse == null) && p.still_missing)) {
     const miss = p.still_missing || [], ex = p.existing || [];
     html += `<div class="plan-summary"><div class="plan-box">已有集数<b>${ex.length}</b></div><div class="plan-box">本次可补<b>${cov.length}</b></div><div class="plan-box miss">仍缺<b>${miss.length}</b></div></div>`;
     html += `<div class="small">已有：</div>${epChips(ex)}<div class="small">可补：</div>${epChips(cov)}<div class="small">仍缺：</div>${epChips(miss, 'miss')}`;
   }
-  if (p.via === 'magnet') html += `<div class="notice" style="margin-top:10px">来源：教父磁力（本机 qBittorrent → 转移目录 → CD2 → 123）</div>`;
-  if (Array.isArray(p.magnet) && p.magnet.length) html += `<div class="small" style="margin-top:6px">磁力候选 ${p.magnet.length} 条</div>`;
   html += planRanking(p);
   if (Array.isArray(p.remapped) && p.remapped.length) html += `<div class="small" style="margin-top:6px">集号换算：${p.remapped.map(x => esc((x.from || '') + ' → ' + (x.to || ''))).join('、')}</div>`;
   if (!ok && p.msg) html += `<div class="notice warn" style="margin-top:10px">${esc(p.msg)}</div>`;

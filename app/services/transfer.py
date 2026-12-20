@@ -1021,9 +1021,6 @@ def _plan_compute(sub, apply=False):
         if _ap:
             _ap.setdefault("channels", _chn)
             return _ap
-        _mp = _magnet_plan(sub)
-        if _mp:
-            return _mp
         if _qp_fb:
             _qp_fb.setdefault("channels", _chn)
             return _qp_fb
@@ -1069,9 +1066,6 @@ def _plan_compute(sub, apply=False):
         if _ap:
             _ap.setdefault("channels", _chn)
             return _ap
-        _mp = _magnet_plan(sub)
-        if _mp:
-            return _mp
         if _qp_fb:
             _qp_fb.setdefault("channels", _chn)
             return _qp_fb
@@ -1126,9 +1120,6 @@ def _plan_compute(sub, apply=False):
             return _ap
         if not _qp_fb:
             _flush_info_errors("preview")
-        _mp = _magnet_plan(sub)
-        if _mp:
-            return _mp
         if _qp_fb:
             _qp_fb.setdefault("channels", _chn)
             return _qp_fb
@@ -1209,11 +1200,6 @@ def _plan_compute(sub, apply=False):
         except Exception as e:
             from core import errtext as _et
             ali_note = "；阿里云盘补缺异常(%s)" % _et.safe_err(e, 80)
-    if not cov:
-        # task-92：有分享链接但本次一集都补不了（认不出 SxxExx / 全都已存在）→ 磁力兜底
-        _mp = _magnet_plan(sub)
-        if _mp:
-            return _mp
     rng = ", ".join(cov[:12]) + (" …" if len(cov) > 12 else "")
     mrng = ", ".join(miss[:12]) + (" …" if len(miss) > 12 else "")
     parts = ["已有 %d 集" % len(ex)]
@@ -1425,7 +1411,7 @@ _ORPHAN_THREAD = {}
 
 
 def run_max_seconds():
-    """（M-03）单次运行墙钟上限（秒），默认 21600（6 小时，覆盖大磁力整季包下载+上传），可由 RUN_MAX_SECONDS 覆盖。"""
+    """（M-03）单次运行墙钟上限（秒），默认 21600（6 小时），可由 RUN_MAX_SECONDS 覆盖。"""
     try:
         return max(60, int(config.g("RUN_MAX_SECONDS", "21600") or 21600))
     except Exception:
@@ -1463,43 +1449,6 @@ def _tflog(msg):
         print(msg, flush=True)
     except Exception:
         pass
-
-
-def _magnet_plan(sub):
-    """教父磁力补集规划（最后兜底）：仅在网盘链路全部无源时调用，失败返回 None。"""
-    try:
-        from services import sub_magnet
-        for _i in range(2):
-            _r = sub_magnet.plan_for_sub(sub, apply=False)
-            if _r:
-                return _r
-            _tflog("magnet plan: empty attempt %d" % (_i + 1))
-            time.sleep(1.2)
-        return None
-    except Exception as _e:
-        _tflog("magnet plan: %s" % _e)
-        return None
-
-
-def _magnet_apply(sub, job_id=None):
-    """教父磁力补集执行（最后兜底）：逐集建子任务并下载，失败返回 None。"""
-    try:
-        from services import sub_magnet
-        # 停止请求可能落在转存循环中途（循环 break 后 moved==0 仍会走到这里）；
-        # 已在取消态时不得再新起一次最长数小时的磁力下载。
-        if is_cancelled(sub.get("id")):
-            return None
-        for _i in range(2):
-            _r = sub_magnet.apply_for_sub(
-                sub, job_id=job_id, cancel=lambda: is_cancelled(sub.get("id")))
-            if _r:
-                return _r
-            _tflog("magnet apply: empty attempt %d" % (_i + 1))
-            time.sleep(1.5)
-        return None
-    except Exception as _e:
-        _tflog("magnet apply: %s" % _e)
-        return None
 
 
 def _tferr(stage, exc):
@@ -1891,10 +1840,8 @@ def _run_pan(sid, apply, job_id=None):
             moved = res.get("moved")
             nmoved = len(moved) if isinstance(moved, list) else int(res.get("moved_count") or 0)
             skip_kind = res.get("no_source") or res.get("no_reuse") or res.get("no_episode")
-            pending = bool(res.get("pending_magnet"))
-            infra = bool(res.get("infra_error"))
             partial = ok and apply and (res.get("still_missing") or res.get("coverage_missing") or res.get("strm_failed"))
-            _jst = "done" if (ok and not partial) else ("skip" if (not ok and (skip_kind or pending or infra)) else ("partial" if partial else "fail"))
+            _jst = "done" if (ok and not partial) else ("skip" if (not ok and skip_kind) else ("partial" if partial else "fail"))
             try:
                 _final_job_status(jid, _jst, res.get("msg", ""), res)
             except Exception as _e:
@@ -1915,15 +1862,9 @@ def _run_pan(sid, apply, job_id=None):
                     set_progress(sid, running=False, phase="done", moved=nmoved,
                                  missing=_miss, msg=res.get("msg", ""))
                     if nmoved > 0:
-                        # 磁力只是「已下载并移入转移目录」，还要等 CD2 上传 123 才算入库，
-                        # 通知标题不能报「转存完成 / 已新增」，否则上传失败也会显示成功。
                         _errs = res.get("errors") if isinstance(res.get("errors"), list) else None
-                        if res.get("via") == "magnet":
-                            _st = "magnet"
-                            _sfx = "（%d 集等待 CD2 上传）" % nmoved
-                        else:
-                            _st = "partial" if (partial or _errs) else "ok"
-                            _sfx = "（新增 %d 集）" % nmoved
+                        _st = "partial" if (partial or _errs) else "ok"
+                        _sfx = "（新增 %d 集）" % nmoved
                         _stats = [("新增", "%d 集" % nmoved)]
                         try:
                             _miss_n = int(_miss or 0)
@@ -1949,34 +1890,6 @@ def _run_pan(sid, apply, job_id=None):
                     except Exception as _e:
                         log.warn("transfer.state_write", _e)
                     set_progress(sid, running=False, phase="done", moved=0, msg=res.get("msg", ""))
-            elif pending:
-                # 磁力已提交过（台账命中）：在冷却窗口内等待下载落库，不算失败。
-                # 用短退避而不是 nosource 的 12h，落库后下一轮即可被 existing 识别。
-                try:
-                    _ph = int(config.g("MAGNET_PENDING_RETRY_MIN", "60") or 60)
-                except Exception:
-                    _ph = 60
-                nr = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + _ph * 60))
-                db.set_pan_sched(sid, last_run=db.now(), last_status="pending", fail_count=0, next_retry=nr)
-                set_progress(sid, running=False, phase="pending", moved=0, msg=res.get("msg", ""))
-            elif infra:
-                # 环境类失败（本机 qB 不可达/磁盘满/权限/网络）：不是内容失败，不计 fail_count。
-                # 用 MAGNET_INFRA_RETRY_MIN（默认 30 分钟）短退避，环境恢复后即可重试。
-                try:
-                    _ih = int(config.g("MAGNET_INFRA_RETRY_MIN", "30") or 30)
-                except Exception:
-                    _ih = 30
-                nr = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + _ih * 60))
-                _prev = str(sub.get("last_status") or "")
-                db.set_pan_sched(sid, last_run=db.now(), last_status="infra",
-                                 fail_count=0, next_retry=nr)
-                set_progress(sid, running=False, phase="infra", moved=0, msg=res.get("msg", ""))
-                if _prev != "infra":
-                    notify.send_task(
-                        "infra", sub.get("name"),
-                        res.get("infra_msg") or res.get("msg", ""),
-                        title_suffix="（磁盘/权限/网络，%d 分钟后重试）" % _ih,
-                        retry=nr, poster=_sub_poster(sub))
             elif skip_kind:
                 hrs = int(config.g("NOSOURCE_RETRY_H", "12") or 12)
                 # v2.47.0：开播窗口内的 no_source 不退避 12h，改为窗口内加密重试；
@@ -2841,9 +2754,6 @@ def _apply_movie(sub, trees, target_name, ranking_pub, job_id=None):
             return _movie_shape(last, tgt, ranking_pub)
     if last is not None:
         return _movie_shape(last, tgt, ranking_pub)
-    ma = _magnet_apply(sub, job_id)
-    if ma:
-        return ma
     return {"ok": False, "no_episode": True, "msg": "电影资源未找到可转存的视频文件",
             "moved": [], "moved_count": 0, "skipped_count": 0, "missing_count": 1,
             "still_missing": [tgt], "ranking": ranking_pub}
@@ -3294,9 +3204,6 @@ def _apply_best(sub, season=None, job_id=None):
             if _r:
                 return _r
             _qr_fb = _qf
-            _ma = _magnet_apply(sub, job_id)
-            if _ma:
-                return _deco(_ma)
             if _qr_fb:
                 return _deco(_qr_fb)
             adv, _st = _source_advice(_sub_keyword(sub))
@@ -3318,9 +3225,6 @@ def _apply_best(sub, season=None, job_id=None):
             if _r:
                 return _r
             _qr_fb = _qf
-            _ma = _magnet_apply(sub, job_id)
-            if _ma:
-                return _deco(_ma)
             if _qr_fb:
                 return _deco(_qr_fb)
             reasons = sorted({(r.get("err") or "") for r in scored})
@@ -3360,9 +3264,6 @@ def _apply_best(sub, season=None, job_id=None):
                 if _r:
                     return _r
                 _qr_fb = _qf
-                _ma = _magnet_apply(sub, job_id)
-                if _ma:
-                    return _deco(_ma)
                 if _qr_fb:
                     return _deco(_qr_fb)
                 adv, _st = _source_advice(_sub_keyword(sub))
@@ -3482,9 +3383,6 @@ def _apply_best(sub, season=None, job_id=None):
                 existing_total = len(ex) + moved
                 coverage_missing = list(miss)
             if moved == 0 and no_reuse_count > 0:
-                _ma = _magnet_apply(sub, job_id)
-                if _ma:
-                    return _deco(_ma)
                 msg = "未转存：%d 项无 123 哈希" % no_reuse_count
                 return {"ok": False, "no_reuse": True, "no_reuse_count": no_reuse_count,
                         "no_reuse_labels": sorted(set(no_reuse_labels)), "moved": [],
@@ -3494,16 +3392,7 @@ def _apply_best(sub, season=None, job_id=None):
                 msg = "已是最新（本次待补 %d 集均已存在）· 已有 %d 集" % (len(cov), len(ex))
                 return {"ok": True, "up_to_date": True, "msg": msg, "moved": [], "moved_count": 0,
                         "skipped_count": skipped, "missing_count": 0, "existing_count": len(ex), "ranking": ranking_pub}
-            # 有分享但本次一集都没补成（转存全失败 / 全被 no_reuse / 无识别集号）：
-            # 统一再尝试一次教父磁力兜底（up_to_date 分支已在上方返回，不受影响；moved>0 不走这里）。
-            if moved == 0:
-                _ma = _magnet_apply(sub, job_id)
-                if _ma:
-                    return _deco(_ma)
             if moved == 0 and not pz.get("picks_by_share") and not ex:
-                _ma = _magnet_apply(sub, job_id)
-                if _ma:
-                    return _deco(_ma)
                 return {"ok": False, "no_episode": True, "msg": "未识别到任何 SxxExx 集号",
                         "moved": [], "moved_count": 0, "skipped_count": skipped, "ranking": ranking_pub}
             mrng = ", ".join(miss[:12]) + (" …" if len(miss) > 12 else "")

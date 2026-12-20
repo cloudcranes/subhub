@@ -660,7 +660,7 @@ def score_magnet(it, sub, settings=None, now=None):
 
 
 def magnet_allowed(it, scored, settings=None):
-    """返回 (allowed, reason)；用于 sub_magnet 过滤。"""
+    """返回 (allowed, reason)；用于筛选磁力候选。"""
     settings = settings or get_settings()
     s = scored if isinstance(scored, dict) else {}
     if settings.get("skip_failed") and s.get("blocked"):

@@ -147,7 +147,7 @@ def run_job(job_id, url, name, category, dry_run=False, cancel=None,
             show_dir=None, season=None, episode=None, name_map=None, pack=False):
     """后台任务入口。返回 {ok,msg/error,detail,...}，并把任务终态写入 job 行。
 
-    show_dir/season/episode/name_map/pack 仅由订阅磁力兜底（services.sub_magnet）传入：
+    show_dir/season/episode/name_map/pack 为可选覆盖参数（手动下载不传）：
     - show_dir：123 上已存在的剧目录名（含年份），覆盖按磁力标题推导的剧名；
     - name_map：整季包内「种子文件名 → 规范化目标名」映射，逐个重命名后移入转移目录；
     - pack：整季包模式（一个 magnet 含多集）。

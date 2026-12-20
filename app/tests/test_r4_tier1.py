@@ -5,7 +5,6 @@
 - update_job 不再把 detail 清成 NULL，且 review=1 时保留 raw_name/category/path（R4-C-01）
 - _find_review_item 以 raw_name 为主、job_id 只做组合与兜底（R4-C-02：原 job_id 优先会命中
   该 job 最后落账的行，修正写到错误台账行）
-- sub_magnet 整季包兜底季号 0 归一到订阅季号（R4-F P1-1/P1-2：原实现被 season_no>0 过滤丢弃）
 - match._title_match 包含方向（R4-F P1-11：原实现判反）
 - episodes.local_strm_existing 走 categories.rel（R4-F P0-1：与 substat/strm 口径不一致）
 """
@@ -115,28 +114,6 @@ def test_find_review_item_falls_back_to_job_id(fresh_db):
     with db.connx() as c:
         it = db._find_review_item(c, 0, "", "", job_id=int(jid))
     assert it is not None and it["name"] == "A.mkv", it
-
-
-# ── 4. sub_magnet 整季包兜底季号 ──────────────────────────────────────
-def test_sub_magnet_pack_fallback_season_normalized(fresh_db, monkeypatch):
-    """内层文件名无 SxxExx（兜底 season=0）时，必须归一到订阅季号而不是被过滤丢弃。"""
-    from services import sub_magnet
-    item = {"title": "剧A 第2季 1080p", "magnet": "magnet:?xt=urn:btih:abc",
-            "size_bytes": 100,
-            "files": [{"name": "第01集.mkv", "size_bytes": 100},
-                      {"name": "第02集.mkv", "size_bytes": 200}]}
-    monkeypatch.setattr(sub_magnet, "_enabled", lambda: True)
-    monkeypatch.setattr(sub_magnet, "_search_items", lambda kw, sn: [item])
-    monkeypatch.setattr(sub_magnet, "_show_dir", lambda sub: "剧A")
-    monkeypatch.setattr(sub_magnet, "_max_pack_bytes", lambda: 0)
-    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes", lambda c, n: set())
-    sub = {"id": 1, "name": "剧A", "category": "日番", "season": 2, "quality": "1080p"}
-    plan = sub_magnet.plan_for_sub(sub)
-    assert plan and plan.get("ok"), plan
-    assert plan["covered"] == ["S02E01", "S02E02"], plan["covered"]
-    g = plan["magnet"][0]
-    assert g["pack"] is True, g
-    assert [f["season"] for f in g["files"]] == [2, 2], g["files"]
 
 
 # ── 5. match._title_match 包含方向 ────────────────────────────────────
