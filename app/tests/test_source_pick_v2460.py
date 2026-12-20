@@ -1,4 +1,5 @@
 """v2.46.0 片源智能优选回归测试（不触网）。"""
+import json
 import time
 
 import pytest
@@ -75,23 +76,23 @@ def test_score_share_prefers_hevc_hdr_cnsub_and_penalizes_sample():
 def test_health_failure_blocks_candidate_then_recovers_after_cooldown():
     now = 10_000
     source_pick.record_share("s1", "pansou", False, "分享已失效", source="transfer", now=now)
-    h = source_pick.candidate_health("s1", kind="share", now=now + 10, settings=source_pick.get_settings())
+    h = source_pick.candidate_health("s1", now=now + 10, settings=source_pick.get_settings())
     assert h["blocked"] is True
     assert h["fail"] == 1
     adj, reasons, _ = source_pick.health_adjust(
-        "s1", "pansou", kind="share", settings=source_pick.get_settings(), now=now + 10)
+        "s1", "pansou", settings=source_pick.get_settings(), now=now + 10)
     assert adj < -100
     assert any("近期失败" in r for r in reasons)
 
     # 冷却期过后不再标记 blocked
     h2 = source_pick.candidate_health(
-        "s1", kind="share", now=now + 25 * 3600, settings=source_pick.get_settings())
+        "s1", now=now + 25 * 3600, settings=source_pick.get_settings())
     assert h2["blocked"] is False
 
     # 成功后恢复
     source_pick.record_share("s1", "pansou", True, now=now + 26 * 3600)
     h3 = source_pick.candidate_health(
-        "s1", kind="share", now=now + 26 * 3600 + 1, settings=source_pick.get_settings())
+        "s1", now=now + 26 * 3600 + 1, settings=source_pick.get_settings())
     assert h3["ok"] == 1 and h3["blocked"] is False
 
 
@@ -112,11 +113,13 @@ def test_channel_health_and_reset():
 
 
 def test_settings_validation_and_persistence():
-    st, err = source_pick.save_settings({"prefer_codec": "av1", "min_seeders": 5,
+    st, err = source_pick.save_settings({"prefer_codec": "av1",
                                          "fail_cooldown_hours": 12, "skip_failed": True})
     assert err == ""
-    assert st["prefer_codec"] == "av1" and st["min_seeders"] == 5
+    assert st["prefer_codec"] == "av1"
     assert st["skip_failed"] is True
+    assert "min_seeders" not in st
+    assert "min_seeders" not in source_pick.DEFAULT_SETTINGS
 
     _, err = source_pick.save_settings({"prefer_codec": "vp9"})
     assert err and "prefer_codec" in err
@@ -124,32 +127,44 @@ def test_settings_validation_and_persistence():
     assert err and "fail_cooldown_hours" in err
 
 
-def test_score_magnet_prefers_quality_and_filters_seeders():
-    sub = {"name": "剧", "quality": "2160p"}
-    st = dict(source_pick.DEFAULT_SETTINGS)
-    good = source_pick.score_magnet(
-        {"title": "剧 S01E01 2160p HEVC HDR 中字", "source": "nyaa",
-         "seeders": 30, "info_hash": "h1", "size_bytes": 2 * 1024 ** 3},
-        sub, settings=st, now=1000)
-    low = source_pick.score_magnet(
-        {"title": "剧 S01E01 1080p x264", "source": "nyaa",
-         "seeders": 0, "info_hash": "h2", "size_bytes": 1 * 1024 ** 3},
-        sub, settings=st, now=1000)
-    assert good["score"] > low["score"]
-    assert good["parts"]["quality"] > 0
-    assert low["parts"]["quality"] < 0
-    assert low["parts"]["seeders"] < 0
+def test_magnet_scoring_path_retired():
+    """v2.56.1：磁力候选打分与做种数阈值随手动磁力链路退役，不再暴露。"""
+    for attr in ("score_magnet", "record_magnet", "magnet_allowed",
+                 "_seeder_bonus", "_SEEDERS_KNOWN_SOURCES", "_PIX_RANK"):
+        assert not hasattr(source_pick, attr), attr
 
-    st2 = dict(st, min_seeders=5)
-    allowed, why = source_pick.magnet_allowed(
-        {"seeders": 0}, low, settings=st2)
-    assert allowed is False and "低于阈值" in why
-    # jiaofu 不提供做种数，不应被 min_seeders 误杀
-    jf = source_pick.score_magnet(
-        {"title": "剧 S01E01 2160p", "source": "jiaofu", "seeders": 0,
-         "info_hash": "h3"}, sub, settings=st2, now=1000)
-    allowed2, _ = source_pick.magnet_allowed({"seeders": 0}, jf, settings=st2)
-    assert allowed2 is True
+
+def test_legacy_health_file_drops_magnets_and_min_seeders():
+    """v2.56.1：旧 source_health.json 的 magnets 桶与 min_seeders 不再暴露，保存时落盘清理。"""
+    now = int(time.time())
+    old = {
+        "version": 1, "updated": now,
+        "settings": {"prefer_codec": "av1", "min_seeders": 5},
+        "channels": {"pansou": {"ok": 1, "fail": 3, "last_ok": 1,
+                                "last_fail": 2, "last_error": "x"}},
+        "shares": {"s1": {"ok": 1, "fail": 1, "last_ok": 1, "last_fail": 2,
+                          "channel": "pansou", "last_error": "share-dead", "ts": 2}},
+        "magnets": {"hash1": {"ok": 0, "fail": 2, "last_ok": 0,
+                              "last_fail": now, "channel": "pansou",
+                              "last_error": "magnet-dead", "ts": now}},
+    }
+    with open(source_pick.HEALTH_FILE, "w", encoding="utf-8") as f:
+        json.dump(old, f, ensure_ascii=False)
+    assert "min_seeders" not in source_pick.get_settings()
+    assert source_pick.get_settings()["prefer_codec"] == "av1"
+    state = source_pick.public_state()
+    assert "min_seeders" not in state["settings"]
+    assert "magnets" not in state
+    rows = source_pick.list_failures(limit=20, now=now)
+    assert [r["key"] for r in rows] == ["s1"]
+    assert all(r["kind"] == "share" for r in rows)
+
+    source_pick.save_settings({"prefer_codec": "hevc"})
+    with open(source_pick.HEALTH_FILE, encoding="utf-8") as f:
+        saved = json.load(f)
+    assert "magnets" not in saved
+    assert "min_seeders" not in saved.get("settings", {})
+    assert saved["settings"]["prefer_codec"] == "hevc"
 
 
 def test_rank_candidates_includes_profile_and_records_failure(monkeypatch):
@@ -199,7 +214,7 @@ def test_api_routes_get_settings_and_reset():
 
     r = _call("/api/source_pick/settings", "POST", {"prefer_cnsub": False, "min_seeders": 2})
     assert r.code == 200 and r.obj["settings"]["prefer_cnsub"] is False
-    assert r.obj["settings"]["min_seeders"] == 2
+    assert "min_seeders" not in r.obj["settings"]
 
     r = _call("/api/source_pick/settings", "POST", {"prefer_codec": "nope"})
     assert r.code == 400 and "prefer_codec" in r.obj["error"]

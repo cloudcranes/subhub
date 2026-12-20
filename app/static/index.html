@@ -10,7 +10,7 @@
   var p = location.pathname.indexOf('/app/')===0 ? location.pathname.replace(/\/$/,'') : '';
   window.__P = p;
   try { var _tm = localStorage.getItem('subhub.theme'); var _lt = _tm === 'light' || (_tm === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches); if (_lt) { document.documentElement.classList.add('light'); } } catch (e) {}
-  var V='2.56.0'; window.V=V;
+  var V='2.56.1'; window.V=V;
   /* 令牌层必须先于 app.css：app.css 不再声明任何自定义属性，所有 token 与材质开关都来自 tokens.css */
   var tk=document.createElement('link'); tk.rel='stylesheet'; tk.href=p+'/static/css/tokens.css?v='+V; document.head.appendChild(tk);
   var l=document.createElement('link'); l.rel='stylesheet'; l.href=p+'/static/css/app.css?v='+V; document.head.appendChild(l);
@@ -322,7 +322,7 @@
       </section>
 
       <section id="sources">
-        <div class="section-head"><div><p class="small">按编码、HDR、中字、片源与做种数优选候选；记录渠道与候选成败，失败候选在冷却期内降权</p></div>
+        <div class="section-head"><div><p class="small">按编码、HDR、中字、片源与体积优选 123 分享候选；记录渠道与候选成败，失败候选在冷却期内降权</p></div>
           <div class="sub-head-side"><span class="small" id="spupdated"></span>
             <button class="ghost" onclick="loadSourcePick()">刷新</button></div></div>
         <div class="card"><div class="card-head"><h2>优选偏好</h2><span class="small">保存后立即作用于下一次预演</span></div>

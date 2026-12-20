@@ -33,8 +33,9 @@ REMOVED_ROUTES = [("/api/xunlei/download", "POST"),
                   ("/api/xunlei/cancel", "POST"),
                   ("/api/magnet/search", "GET")]
 
-_REMOVED_KEY_PREFIXES = ("XUNLEI_", "QBT_LOCAL_", "MAGNET_SEARCH",
-                         "CD2_OFFLINE_", "ARIA2_", "QBT_VPS_")
+_REMOVED_KEY_PREFIXES = ("XUNLEI_", "QBT_LOCAL_", "QBT_VPS_", "MAGNET_",
+                         "CD2_OFFLINE_", "ARIA2_", "PAN123_OFFLINE_",
+                         "SUBHUB_MAGNET_", "SUBHUB_XUNLEI_", "SUBHUB_FASTLOCAL_")
 
 
 class _H:
@@ -174,7 +175,9 @@ _FORBIDDEN_FRONTEND = ("xunlei_dl", "xunlei_import", "xunlei_offline",
                        "MAGNET_SEARCH", "QBT_LOCAL", "XUNLEI_LOCAL",
                        "set-magnet", "magnetres", "qBittorrent",
                        "aria2", "ARIA2_", "QBT_VPS", "CD2_OFFLINE",
-                       "XUNLEI_", "迅雷云盘")
+                       "XUNLEI_", "迅雷云盘",
+                       "min_seeders", "spseeders", "做种",
+                       "seeders", "seeders_known", "info_hash")
 
 
 def _static_texts():
@@ -210,3 +213,79 @@ def test_docs_and_env_example_synced():
         assert "qBittorrent" not in low, "%s 仍提及 qBittorrent" % name
         assert "磁力" not in text, "%s 仍提及磁力" % name
         assert "aria2" not in low, "%s 仍提及 aria2" % name
+        assert "做种" not in text, "%s 仍提及做种" % name
+
+
+def test_upgrade_and_deploy_purge_removed_modules_and_sync_env_example(tmp_path):
+    """原地升级与 --manual 部署都要清理已删模块并同步新的 .env.example。"""
+    import shutil
+    import subprocess
+
+    targets = {
+        "cmd/self_update": open(os.path.join(_REPO, "cmd", "self_update"),
+                                encoding="utf-8").read(),
+        "deploy_subhub.sh": open(os.path.join(_REPO, "deploy_subhub.sh"),
+                                 encoding="utf-8").read(),
+    }
+    rels = ["api/xunlei.py", "services/qbt_local.py", "services/xunlei_local.py",
+            "services/magnet_search.py", "services/magnet_download.py",
+            "services/sub_magnet.py"]
+    bash = shutil.which("bash")
+    for name, txt in targets.items():
+        assert "REMOVED_PATHS=(" in txt, "%s 缺少 REMOVED_PATHS" % name
+        assert "if ! _purge_removed; then" in txt, "%s 未调用 _purge_removed" % name
+        for rel in rels:
+            assert rel in txt, "%s 未列出待清理旧模块 %s" % (name, rel)
+        inc = txt.find("--include=.env.example")
+        if inc < 0:
+            inc = txt.find("--include='.env.example'")
+        assert inc >= 0, "%s 未放行 .env.example 同步" % name
+        exc = txt.find("--exclude=.env.*")
+        if exc < 0:
+            exc = txt.find("--exclude='.env.*'")
+        assert exc > inc, "%s 的 .env.example include 必须在 .env.* exclude 之前" % name
+        assert ("--exclude=.env " in txt) or ("--exclude='.env'" in txt), \
+            "%s 仍必须排除真实 .env" % name
+        if name == "deploy_subhub.sh":
+            assert "PREV_VER=" in txt and 'verify_health "$PREV_VER"' in txt, \
+                "回滚后的健康校验必须按旧版本断言，避免把健康回滚误报为失败"
+
+    if not bash:
+        pytest.skip("bash 不可用，跳过脚本语法与清理函数实测")
+    for name, txt in targets.items():
+        script_path = os.path.join(_REPO, *name.split("/"))
+        assert subprocess.run([bash, "-n", script_path]).returncode == 0, name
+        m_paths = re.search(r"REMOVED_PATHS=\((.*?)\)", txt, re.S)
+        m_fn = re.search(r"_purge_removed\s*\(\)\s*\{(.*?)\n\}", txt, re.S)
+        assert m_paths and m_fn, name
+        dest = tmp_path / name.replace("/", "_").replace(".", "_")
+        for rel in rels:
+            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+            (dest / rel).write_text("old", encoding="utf-8")
+            pyc = dest / os.path.dirname(rel) / "__pycache__" / (
+                os.path.basename(rel)[:-3] + ".cpython-311.pyc")
+            pyc.parent.mkdir(parents=True, exist_ok=True)
+            pyc.write_bytes(b"old")
+        keep_pyc = dest / "services" / "__pycache__" / "keep.cpython-311.pyc"
+        keep_pyc.write_bytes(b"keep")
+        cloud_pyc = (dest / "services" / "clouds" / "__pycache__" /
+                     "xunlei.cpython-311.pyc")
+        cloud_pyc.parent.mkdir(parents=True, exist_ok=True)
+        cloud_pyc.write_bytes(b"keep")
+        keep_env = dest / ".env"
+        keep_env.write_text("KEEP=1\n", encoding="utf-8")
+        snippet = ('APPDEST="$TEST_APPDEST"\nREMOVED_PATHS=(%s)\n'
+                   '_purge_removed() {%s\n}\n_purge_removed\n'
+                   % (m_paths.group(1), m_fn.group(1)))
+        env = dict(os.environ, TEST_APPDEST=dest.as_posix())
+        r = subprocess.run([bash, "-c", snippet], env=env)
+        assert r.returncode == 0, name
+        for rel in rels:
+            assert not (dest / rel).exists(), "%s 未清理 %s" % (name, rel)
+            pyc_dir = dest / os.path.dirname(rel) / "__pycache__"
+            base = os.path.basename(rel)[:-3]
+            if pyc_dir.exists():
+                assert not list(pyc_dir.glob(base + ".*.pyc"))
+        assert keep_pyc.exists(), name
+        assert cloud_pyc.exists(), name
+        assert keep_env.exists(), name

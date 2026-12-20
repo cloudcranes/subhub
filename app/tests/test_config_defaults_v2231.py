@@ -45,6 +45,59 @@ def test_r2_manual_magnet_config_defaults_removed():
         assert not k.startswith(("QBT_LOCAL_", "XUNLEI_LOCAL_", "MAGNET_SEARCH_")), k
 
 
+def test_r2_removed_env_keys_ignored_on_load(tmp_path, monkeypatch):
+    removed = ("QBT_LOCAL_URL", "XUNLEI_LOCAL_ENABLED", "MAGNET_SEARCH_TIMEOUT",
+               "CD2_OFFLINE_ENABLED", "ARIA2_VPS_ENABLED", "QBT_VPS_ENABLED",
+               "MAGNET_MAX_PACK_GB", "MAGNET_MOVED_TTL_H", "XUNLEI_SPOOL",
+               "MAGNET_MIN_SIZE_MB", "MAGNET_DEAD_RETRY_ROUNDS", "MAGNET_RETRY_H",
+               "MAGNET_PENDING_RETRY_MIN", "MAGNET_INFRA_RETRY_MIN",
+               "SUBHUB_MAGNET_WORKERS", "SUBHUB_XUNLEI_WORKERS",
+               "SUBHUB_FASTLOCAL_ROOTS", "PAN123_OFFLINE_ENABLED")
+    p = tmp_path / ".env"
+    p.write_text("KEEP_TEST_KEY=ok\n" + "\n".join("%s=1" % k for k in removed) + "\n",
+                 encoding="utf-8")
+    monkeypatch.setenv("SUBHUB_ENV", str(p))
+    d = config._build_env(config._DEFAULTS)
+    for k in removed:
+        assert k not in d, k
+    assert d.get("KEEP_TEST_KEY") == "ok"
+
+
+def test_r2_g_ignores_removed_process_env(monkeypatch):
+    for k in ("QBT_LOCAL_URL", "MAGNET_RETRY_H", "SUBHUB_MAGNET_WORKERS",
+              "PAN123_OFFLINE_ENABLED", "XUNLEI_TRASH_AUTO"):
+        monkeypatch.setenv(k, "1")
+        assert config.g(k, "default") == "default", k
+
+
+def test_r2_settings_write_drops_removed_env_keys(tmp_path):
+    from api import settings as st
+    p = tmp_path / ".env"
+    p.write_text("QBT_LOCAL_URL=http://127.0.0.1:8080\nXUNLEI_LOCAL_ENABLED=1\n"
+                 "PAN123_OFFLINE_TIMEOUT=5\nKEEP=old\n", encoding="utf-8")
+    st._write_env_kv(str(p), {"KEEP": "new", "MAGNET_RETRY_H": "99",
+                              "SUBHUB_MAGNET_WORKERS": "4"})
+    txt = p.read_text(encoding="utf-8")
+    for k in ("QBT_LOCAL_URL", "XUNLEI_LOCAL_ENABLED", "PAN123_OFFLINE_TIMEOUT",
+              "MAGNET_RETRY_H", "SUBHUB_MAGNET_WORKERS"):
+        assert k not in txt, k
+    assert "KEEP=new" in txt
+
+
+def test_r2_reload_hides_removed_keys_from_env_and_settings_api(tmp_path, monkeypatch):
+    from api import settings as st
+    p = tmp_path / ".env"
+    p.write_text("QBT_LOCAL_URL=http://127.0.0.1:8080\nKEEP_TEST_KEY=ok\n", encoding="utf-8")
+    monkeypatch.setenv("SUBHUB_ENV", str(p))
+    monkeypatch.setattr(config, "_ENV_PATH", str(tmp_path / "missing.env"))
+    config.reload()
+    assert "QBT_LOCAL_URL" not in config.ENV
+    assert config.ENV.get("KEEP_TEST_KEY") == "ok"
+    h = _H()
+    st.handle(h, "/api/settings", "GET", {}, {})
+    assert h.code == 200 and "QBT_LOCAL_URL" not in h.obj
+
+
 # ────────────────────────── R3 ──────────────────────────
 def _post(monkeypatch, tmp_path, key, value):
     """P1：把 .env 写入重定向到 tmp_path，测试绝不触碰源/生产 .env。"""

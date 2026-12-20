@@ -11,7 +11,7 @@ def _h_settings(h, path, method, q, body):
     body = body if isinstance(body, dict) else {}
     patch = {}
     for k in ("prefer_codec", "prefer_hdr", "prefer_cnsub", "prefer_bluray",
-              "prefer_atmos", "min_seeders", "fail_cooldown_hours", "skip_failed"):
+              "prefer_atmos", "fail_cooldown_hours", "skip_failed"):
         if k in body:
             patch[k] = body.get(k)
     settings, err = source_pick.save_settings(patch)

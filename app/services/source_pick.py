@@ -2,14 +2,14 @@
 
 候选打分与片源健康记忆：
 - 从候选标题/文件名提取画质、编码、HDR、片源、音轨、中字与体积等画像；
-- 按订阅目标清晰度与用户偏好（编码/HDR/中字/BluRay/Atmos/做种数）加减分；
-- 记录 123 分享与磁力候选的成功/失败，冷却期内降权并参与渠道健康度排序；
+- 按订阅目标清晰度与用户偏好（编码/HDR/中字/BluRay/Atmos）加减分；
+- 记录 123 分享候选的成功/失败，冷却期内降权并参与渠道健康度排序；
+  （磁力候选打分/做种数阈值已随 v2.56.0 手动磁力入口删除一并退役）
 - 持久化到 DATA_DIR/source_health.json（原子写入，线程安全）。
 
 纯函数部分不触网；健康记录只读写本地 JSON，失败不阻断主流程。
 """
 import json
-import math
 import os
 import re
 import tempfile
@@ -24,22 +24,18 @@ HEALTH_FILE = os.path.join(DATA_DIR, "source_health.json")
 _LOCK = threading.RLock()
 _MEM = {"path": None, "data": None}
 
-_PIX_RANK = {"480p": 1, "720p": 2, "1080p": 3, "2160p": 4}
-
 DEFAULT_SETTINGS = {
     "prefer_codec": "hevc",     # auto | hevc | av1 | h264
     "prefer_hdr": True,
     "prefer_cnsub": True,
     "prefer_bluray": True,
     "prefer_atmos": False,
-    "min_seeders": 0,           # 0 = 不限制（仅对提供做种数的来源生效）
     "fail_cooldown_hours": 24,  # 失败候选降权冷却
     "skip_failed": False,       # True = 直接跳过冷却期内的失败候选
 }
 
 _CODEC_ORDER = ("hevc", "av1", "h264")
 _SRC_ORDER = ("remux", "bluray", "webdl", "webrip", "hdtv", "dvd")
-_SEEDERS_KNOWN_SOURCES = frozenset({"solidtorrents", "nyaa", "bt4g"})
 _MAX_CANDIDATES = 800
 _STALE_SECONDS = 30 * 86400
 
@@ -147,21 +143,6 @@ def parse_candidate(cand, files=None):
     return parse_attrs(text, files)
 
 
-def _norm_res(v):
-    s = str(v or "").lower()
-    if not s:
-        return ""
-    if "2160" in s or "4k" in s or "uhd" in s:
-        return "2160p"
-    if "1080" in s or "fhd" in s:
-        return "1080p"
-    if "720" in s:
-        return "720p"
-    if "480" in s:
-        return "480p"
-    return s
-
-
 def attrs_public(attrs):
     """返回给前端展示的画像字段（过滤空值，cnsub 保留三态）。"""
     a = attrs if isinstance(attrs, dict) else {}
@@ -198,7 +179,7 @@ def _flag(v, default=False):
 
 
 def _empty_data():
-    return {"version": 1, "updated": 0, "channels": {}, "shares": {}, "magnets": {},
+    return {"version": 1, "updated": 0, "channels": {}, "shares": {},
             "settings": {}}
 
 
@@ -211,9 +192,12 @@ def _load_locked():
         with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
         if isinstance(raw, dict):
-            for k in ("channels", "shares", "magnets", "settings"):
+            # 旧文件里的 magnets 桶与 min_seeders 已随磁力链路退役，读取时忽略/丢弃。
+            for k in ("channels", "shares", "settings"):
                 if isinstance(raw.get(k), dict):
                     data[k] = raw[k]
+            if isinstance(data.get("settings"), dict):
+                data["settings"].pop("min_seeders", None)
             data["version"] = _int(raw.get("version"), 1)
             data["updated"] = _int(raw.get("updated"), 0)
     except Exception:
@@ -249,27 +233,26 @@ def _save_locked(data):
 def _prune_locked(data, now=None):
     """裁剪过期候选，避免健康文件无限增长。"""
     now = now or time.time()
-    for bucket in ("shares", "magnets"):
-        d = data.get(bucket) or {}
-        if not isinstance(d, dict):
+    d = data.get("shares") or {}
+    if not isinstance(d, dict):
+        return
+    stale = []
+    for k, ent in d.items():
+        if not isinstance(ent, dict):
+            stale.append(k)
             continue
-        stale = []
-        for k, ent in d.items():
-            if not isinstance(ent, dict):
-                stale.append(k)
-                continue
-            last = max(_int(ent.get("last_ok"), 0), _int(ent.get("last_fail"), 0),
-                       _int(ent.get("ts"), 0))
-            if last and now - last > _STALE_SECONDS:
-                stale.append(k)
-        for k in stale:
+        last = max(_int(ent.get("last_ok"), 0), _int(ent.get("last_fail"), 0),
+                   _int(ent.get("ts"), 0))
+        if last and now - last > _STALE_SECONDS:
+            stale.append(k)
+    for k in stale:
+        d.pop(k, None)
+    if len(d) > _MAX_CANDIDATES:
+        items = sorted(d.items(),
+                       key=lambda kv: _int((kv[1] or {}).get("last_fail"), 0)
+                       or _int((kv[1] or {}).get("last_ok"), 0))
+        for k, _ in items[:len(d) - _MAX_CANDIDATES]:
             d.pop(k, None)
-        if len(d) > _MAX_CANDIDATES:
-            items = sorted(d.items(),
-                           key=lambda kv: _int((kv[1] or {}).get("last_fail"), 0)
-                           or _int((kv[1] or {}).get("last_ok"), 0))
-            for k, _ in items[:len(d) - _MAX_CANDIDATES]:
-                d.pop(k, None)
 
 
 def get_settings():
@@ -282,7 +265,6 @@ def get_settings():
         for k in ("prefer_hdr", "prefer_cnsub", "prefer_bluray", "prefer_atmos", "skip_failed"):
             if k in raw:
                 out[k] = _flag(raw.get(k), out[k])
-        out["min_seeders"] = max(0, min(10000, _int(raw.get("min_seeders"), out["min_seeders"])))
         out["fail_cooldown_hours"] = max(
             1, min(720, _int(raw.get("fail_cooldown_hours"), out["fail_cooldown_hours"])))
         return out
@@ -301,14 +283,6 @@ def save_settings(patch):
     for k in ("prefer_hdr", "prefer_cnsub", "prefer_bluray", "prefer_atmos", "skip_failed"):
         if k in patch:
             clean[k] = _flag(patch.get(k), DEFAULT_SETTINGS[k])
-    if "min_seeders" in patch:
-        try:
-            v = int(patch.get("min_seeders"))
-        except Exception:
-            return get_settings(), "min_seeders 必须是整数"
-        if v < 0 or v > 10000:
-            return get_settings(), "min_seeders 需在 0-10000 之间"
-        clean["min_seeders"] = v
     if "fail_cooldown_hours" in patch:
         try:
             v = int(patch.get("fail_cooldown_hours"))
@@ -320,6 +294,7 @@ def save_settings(patch):
     with _LOCK:
         data = _load_locked()
         cur = dict(data.get("settings") or {})
+        cur.pop("min_seeders", None)
         cur.update(clean)
         data["settings"] = cur
         _save_locked(data)
@@ -336,7 +311,7 @@ def _channel_entry(data, channel):
     return ch, ent
 
 
-def _record_bucket(key, channel, ok, error="", kind="share", now=None, source=""):
+def _record_bucket(key, channel, ok, error="", now=None, source=""):
     key = str(key or "").strip()
     if not key:
         return
@@ -345,8 +320,7 @@ def _record_bucket(key, channel, ok, error="", kind="share", now=None, source=""
     with _LOCK:
         data = _load_locked()
         ch, cent = _channel_entry(data, channel)
-        bucket = "shares" if kind == "share" else "magnets"
-        d = data.setdefault(bucket, {})
+        d = data.setdefault("shares", {})
         ent = d.get(key)
         if not isinstance(ent, dict):
             ent = {"ok": 0, "fail": 0, "last_ok": 0, "last_fail": 0,
@@ -386,18 +360,12 @@ def _record_bucket(key, channel, ok, error="", kind="share", now=None, source=""
 
 def record_share(share_code, channel, ok, error="", source="transfer", now=None):
     """记录一次 123 分享结果；source=probe 时成功按小时去重。"""
-    _record_bucket(share_code, channel, ok, error=error, kind="share",
+    _record_bucket(share_code, channel, ok, error=error,
                    now=now, source=source)
 
 
-def record_magnet(info_hash, channel, ok, error="", now=None):
-    _record_bucket(info_hash, channel, ok, error=error, kind="magnet",
-                   now=now, source="transfer")
-
-
-def _health_entry(data, key, kind="share"):
-    bucket = "shares" if kind == "share" else "magnets"
-    d = data.get(bucket) if isinstance(data.get(bucket), dict) else {}
+def _health_entry(data, key):
+    d = data.get("shares") if isinstance(data.get("shares"), dict) else {}
     ent = d.get(str(key or "").strip())
     return ent if isinstance(ent, dict) else {}
 
@@ -416,14 +384,14 @@ def _is_blocked(ent, cooldown_h, now):
     return fail > ok or (fail >= 2 and fail >= ok)
 
 
-def candidate_health(key, kind="share", now=None, settings=None):
+def candidate_health(key, now=None, settings=None):
     """返回候选健康信息（含是否处于失败冷却期）。"""
     now = int(now or time.time())
     settings = settings or get_settings()
     cooldown = _int(settings.get("fail_cooldown_hours"), 24)
     with _LOCK:
         data = _load_locked()
-        ent = _health_entry(data, key, kind)
+        ent = _health_entry(data, key)
         blocked = _is_blocked(ent, cooldown, now)
         return {
             "ok": _int(ent.get("ok"), 0),
@@ -459,11 +427,11 @@ def channel_health(channel, now=None):
         return {"adjust": round(adj, 2), "ok": ok, "fail": fail, "rate": round(rate, 3)}
 
 
-def health_adjust(key, channel, kind="share", settings=None, now=None):
+def health_adjust(key, channel, settings=None, now=None):
     """候选失败记忆 + 渠道健康度的总分调整与说明。"""
     now = int(now or time.time())
     settings = settings or get_settings()
-    info = candidate_health(key, kind=kind, now=now, settings=settings)
+    info = candidate_health(key, now=now, settings=settings)
     ch = channel_health(channel or info.get("channel"), now=now)
     adj = 0.0
     reasons = []
@@ -562,24 +530,6 @@ def _size_bonus(total_size, episodes, reasons):
     return 0.0
 
 
-def _seeder_bonus(seeders, source, settings, reasons):
-    src = str(source or "").lower()
-    n = _int(seeders, 0)
-    known = n > 0 or src in _SEEDERS_KNOWN_SOURCES
-    if not known:
-        return 0.0, False
-    if n <= 0:
-        reasons.append("做种数为 0")
-        return -40.0, True
-    if n < 3:
-        reasons.append("做种偏少（%d）" % n)
-        return 2.0, True
-    bonus = min(30.0, 6.0 * math.log(1 + n, 2))
-    if n >= 20:
-        reasons.append("做种充足（%d）" % n)
-    return round(bonus, 2), True
-
-
 def score_share(cand, f, settings=None, now=None):
     """给 123 分享候选追加调整分（基础分仍由 ranking.score 计算）。"""
     settings = settings or get_settings()
@@ -594,7 +544,7 @@ def score_share(cand, f, settings=None, now=None):
     channel = str((cand or {}).get("channel") or "")
     share_code = str((cand or {}).get("shareCode") or "")
     health_adj, h_reasons, h_info = health_adjust(
-        share_code, channel, kind="share", settings=settings, now=now)
+        share_code, channel, settings=settings, now=now)
     parts["health"] = health_adj
     reasons.extend(h_reasons)
     total = attr + size + health_adj
@@ -606,74 +556,6 @@ def score_share(cand, f, settings=None, now=None):
         "health": h_info,
         "blocked": bool(h_info.get("blocked")),
     }
-
-
-def score_magnet(it, sub, settings=None, now=None):
-    """给磁力候选完整打分（含清晰度匹配）。"""
-    settings = settings or get_settings()
-    it = it if isinstance(it, dict) else {}
-    sub = sub if isinstance(sub, dict) else {}
-    attrs = parse_candidate(it, it.get("files"))
-    reasons = []
-    parts = {}
-    target = _norm_res(sub.get("quality") or "")
-    cand_res = attrs.get("res") or ""
-    if target and target in _PIX_RANK:
-        if cand_res in _PIX_RANK:
-            if cand_res == target:
-                q = 400.0
-                reasons.append("清晰度匹配 %s" % target)
-            elif _PIX_RANK.get(cand_res, 0) > _PIX_RANK.get(target, 0):
-                q = 250.0
-                reasons.append("清晰度高于目标 %s" % cand_res)
-            else:
-                q = -200.0 * (_PIX_RANK.get(target, 0) - _PIX_RANK.get(cand_res, 0))
-                reasons.append("清晰度低于目标（%s）" % cand_res)
-        else:
-            q = 0.0
-    else:
-        q = 0.0
-    parts["quality"] = round(q, 2)
-    attr = _attr_bonus(attrs, settings, reasons)
-    parts["attrs"] = round(attr, 2)
-    eps = len(it.get("files") or []) or 1
-    size = _size_bonus(it.get("size_bytes"), eps, reasons)
-    parts["size"] = round(size, 2)
-    seed, seed_known = _seeder_bonus(it.get("seeders"), it.get("source"), settings, reasons)
-    parts["seeders"] = round(seed, 2)
-    channel = str(it.get("source") or "未知")
-    info_hash = str(it.get("info_hash") or "")
-    health_adj, h_reasons, h_info = health_adjust(
-        info_hash, channel, kind="magnet", settings=settings, now=now)
-    parts["health"] = health_adj
-    reasons.extend(h_reasons)
-    total = q + attr + size + seed + health_adj
-    return {
-        "score": round(total, 2),
-        "parts": parts,
-        "reasons": reasons,
-        "attrs": attrs_public(attrs),
-        "health": h_info,
-        "blocked": bool(h_info.get("blocked")),
-        "seeders_known": bool(seed_known),
-    }
-
-
-def magnet_allowed(it, scored, settings=None):
-    """返回 (allowed, reason)；用于筛选磁力候选。"""
-    settings = settings or get_settings()
-    s = scored if isinstance(scored, dict) else {}
-    if settings.get("skip_failed") and s.get("blocked"):
-        return False, "近期失败候选（冷却期内）"
-    try:
-        min_s = int(settings.get("min_seeders") or 0)
-    except Exception:
-        min_s = 0
-    if min_s > 0 and s.get("seeders_known"):
-        n = _int((it or {}).get("seeders"), 0)
-        if n < min_s:
-            return False, "做种数 %d 低于阈值 %d" % (n, min_s)
-    return True, ""
 
 
 # ── 查询与维护 ──────────────────────────────────────────────────────────────
@@ -722,30 +604,29 @@ def list_failures(limit=60, now=None):
     rows = []
     with _LOCK:
         data = _load_locked()
-        for kind, bucket in (("share", "shares"), ("magnet", "magnets")):
-            d = data.get(bucket) if isinstance(data.get(bucket), dict) else {}
-            for key, ent in d.items():
-                if not isinstance(ent, dict):
-                    continue
-                fail = _int(ent.get("fail"), 0)
-                if fail <= 0:
-                    continue
-                last_fail = _int(ent.get("last_fail"), 0)
-                last_ok = _int(ent.get("last_ok"), 0)
-                blocked = bool(last_fail and last_ok < last_fail and (now - last_fail) <= cooldown
-                               and (fail > _int(ent.get("ok"), 0)
-                                    or (fail >= 2 and fail >= _int(ent.get("ok"), 0))))
-                rows.append({
-                    "key": key,
-                    "kind": kind,
-                    "channel": str(ent.get("channel") or "未知"),
-                    "ok": _int(ent.get("ok"), 0),
-                    "fail": fail,
-                    "last_fail": last_fail,
-                    "last_fail_text": _fmt_ts(last_fail),
-                    "last_error": str(ent.get("last_error") or ""),
-                    "blocked": blocked,
-                })
+        d = data.get("shares") if isinstance(data.get("shares"), dict) else {}
+        for key, ent in d.items():
+            if not isinstance(ent, dict):
+                continue
+            fail = _int(ent.get("fail"), 0)
+            if fail <= 0:
+                continue
+            last_fail = _int(ent.get("last_fail"), 0)
+            last_ok = _int(ent.get("last_ok"), 0)
+            blocked = bool(last_fail and last_ok < last_fail and (now - last_fail) <= cooldown
+                           and (fail > _int(ent.get("ok"), 0)
+                                or (fail >= 2 and fail >= _int(ent.get("ok"), 0))))
+            rows.append({
+                "key": key,
+                "kind": "share",
+                "channel": str(ent.get("channel") or "未知"),
+                "ok": _int(ent.get("ok"), 0),
+                "fail": fail,
+                "last_fail": last_fail,
+                "last_fail_text": _fmt_ts(last_fail),
+                "last_error": str(ent.get("last_error") or ""),
+                "blocked": blocked,
+            })
     rows.sort(key=lambda x: -x["last_fail"])
     return rows[:max(0, int(limit or 0))]
 
@@ -776,7 +657,6 @@ def reset_health():
         data = _load_locked()
         data["channels"] = {}
         data["shares"] = {}
-        data["magnets"] = {}
         _save_locked(data)
     return summary()
 
