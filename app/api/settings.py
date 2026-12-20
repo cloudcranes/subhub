@@ -146,8 +146,9 @@ def _validate_env_lines(lines):
 
 def _write_env_kv(envfile, kv):
     with _ENV_WLOCK:
-        # A-33：写值前统一拒绝换行/NUL，避免注入新的 .env 行
-        safe_kv = {k: _clean_env_value(k, v) for k, v in (kv or {}).items()}
+        # A-33：写值前统一拒绝换行/NUL，避免注入新的 .env 行；已拆除链路的旧键连传入也忽略
+        safe_kv = {k: _clean_env_value(k, v) for k, v in (kv or {}).items()
+                   if not config._is_removed_key(k)}
         lines = []
         if os.path.exists(envfile):
             with open(envfile, "r", encoding="utf-8") as f:
@@ -158,6 +159,9 @@ def _write_env_kv(envfile, kv):
             st = ln.strip()
             if st and not st.startswith("#") and "=" in st:
                 kk = st.split("=", 1)[0].strip()
+                # 保存设置时顺手清掉已拆除链路的旧键（config 读取时也会忽略，这里落盘清理）
+                if config._is_removed_key(kk):
+                    continue
                 if kk in changed:
                     out.append(kk + "=" + str(safe_kv[kk])); seen.add(kk); continue
             out.append(ln)

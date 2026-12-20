@@ -88,9 +88,31 @@ _fix_perm() {
   find "${APPDEST}" -path "${APPDEST}/venv" -prune -o -type d -exec chmod 755 {} + 2>/dev/null || true
 }
 
+# v2.56.0 删除的手动磁力/旧下载链路模块：原地升级不会自动删除 APPDEST 旧文件，
+# 同步新代码后定向清理（含对应的 __pycache__）；失败则回滚，由备份整树恢复。
+REMOVED_PATHS=(
+  api/xunlei.py
+  services/qbt_local.py
+  services/xunlei_local.py
+  services/magnet_search.py
+  services/magnet_download.py
+  services/sub_magnet.py
+)
+_purge_removed() {
+  local rel dir base
+  for rel in "${REMOVED_PATHS[@]}"; do
+    rm -f "${APPDEST}/${rel}" || return 1
+    dir="$(dirname "${rel}")"
+    base="$(basename "${rel}" .py)"
+    rm -f "${APPDEST}/${dir}/__pycache__/${base}."*.pyc 2>/dev/null || true
+  done
+  return 0
+}
+
 # 覆盖代码时排除运行时资产；回滚也用同一组排除，避免删掉 .env/数据库/令牌。
+# rsync 首条匹配生效：显式放行新包的 .env.example 更新安装种子，再排除其余 .env / .env.*。
 SYNC_EXC=(
-  --exclude=.env --exclude=.env.example --exclude=*.db --exclude=*.db-wal --exclude=*.db-shm
+  --include=.env.example --exclude=.env --exclude=*.db --exclude=*.db-wal --exclude=*.db-shm
   --exclude=*.db-* --exclude=access_token.txt --exclude=app.log* --exclude=*.log
   --exclude=*.log.lock --exclude=*token*.json --exclude=*cookie*.json --exclude=*.login.json
   --exclude=data/ --exclude=data.* --exclude=*.sock --exclude=*.lock --exclude=__pycache__
@@ -166,6 +188,9 @@ for item in manifest ICON.PNG ICON_256.PNG; do
   [ -f "${STAGE}/root/${item}" ] || continue
   rsync -a "${STAGE}/root/${item}" "${APPDEST}/" || _rollback "同步 ${item} 失败"
 done
+if ! _purge_removed; then
+  _rollback "清理已删除旧模块失败"
+fi
 _fix_perm
 echo "code synced -> ${APPDEST} (${VER})"
 

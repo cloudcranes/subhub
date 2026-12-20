@@ -112,20 +112,30 @@ def test_real_fpk_tree_passes_check():
 
 def test_env_example_has_only_safe_defaults():
     import ipaddress
+    from urllib.parse import urlparse
     text = (APP_DIR / ".env.example").read_text(encoding="utf-8")
-    upper = text.upper()
-    for bad in ("TOKEN=", "PASSWORD=", "SECRET", "COOKIE=", "APIKEY=", "API_KEY="):
-        assert bad not in upper, bad
-    # 不得出现公网 IP（仅允许回环/未指定/私网地址）
+    active = [ln.strip() for ln in text.splitlines()
+              if ln.strip() and not ln.lstrip().startswith("#")]
+    active_upper = "\n".join(active).upper()
+    # 注释里的示例可以提到 KEY=；实际生效的默认行不得带任何凭据键
+    for bad in ("TOKEN=", "PASSWORD=", "SECRET=", "COOKIE=", "APIKEY=", "API_KEY="):
+        assert bad not in active_upper, bad
+    # 不得出现非回环 IP/主机（与文件头「不得出现非回环主机」一致）
     ips = re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text)
     for ip in ips:
-        addr = ipaddress.ip_address(ip)
-        assert (addr.is_loopback or addr.is_unspecified or addr.is_private), ip
+        assert ipaddress.ip_address(ip).is_loopback, ip
+    for url in re.findall(r"https?://[^\s'\"<>]+", text):
+        host = (urlparse(url).hostname or "").lower()
+        assert host in ("127.0.0.1", "localhost", "::1"), url
+    # 飞牛账号示例只能是占位符，不得写回真实用户名
+    for user in re.findall(r"(?m)^\s*#?\s*FEINIU_USER=(.*)$", text):
+        assert user.strip().lower() in ("", "your_user", "user",
+                                        "your_username", "example"), user
     for key in ("PAN_TRANSFER_SOURCES=123", "PAN_XL=0",
                 "SUBHUB_REQUIRE_AUTH=1", "SUBHUB_BIND=127.0.0.1"):
         assert key in text, key
     for tok in ("ARIA2_", "QBT_VPS_", "XUNLEI_", "CD2_OFFLINE_",
-                "QBT_LOCAL_", "MAGNET_SEARCH_"):
+                "QBT_LOCAL_", "MAGNET_"):
         assert tok not in text, ".env.example 仍含 %s" % tok
 
 
@@ -138,6 +148,10 @@ def test_install_callback_seeds_from_env_example():
     assert "SUBHUB_BIND=127.0.0.1" in text
     for bad in ("SECRET=", "PASSWORD="):
         assert bad not in text.upper()
+    # 兜底 .env 不得再写入已拆除下载链路的旧键
+    for tok in ("XUNLEI_LOCAL_", "XUNLEI_SPOOL", "CD2_OFFLINE_", "QBT_VPS_",
+                "ARIA2_", "QBT_LOCAL_", "MAGNET_SEARCH_"):
+        assert tok not in text, "install_callback 兜底仍含 %s" % tok
 
 
 def _make_fpk(path, app_members):

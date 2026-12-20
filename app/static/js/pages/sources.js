@@ -1,7 +1,7 @@
 /* sources.js — 片源智能优选：渠道健康、失败候选与偏好设置 */
 let SP_STATE = null, SP_GEN = 0, SP_BUSY = false;
 
-const SP_KIND = { share: '123 分享', magnet: '磁力' };
+const SP_KIND = { share: '123 分享' };
 const SP_CODEC = { auto: '自动', hevc: 'HEVC / x265', av1: 'AV1', h264: 'H.264 / x264' };
 
 function spPct(v) {
@@ -22,8 +22,6 @@ function spRenderSettings(st) {
   ).join('');
   el.innerHTML = `<div class="sp-form">
     <label class="field"><span>偏好编码</span><select id="spcodec">${opts}</select></label>
-    <label class="field"><span>最少做种数（0=不限，仅对已知做种来源生效）</span>
-      <input id="spseeders" type="number" min="0" max="10000" value="${int(s.min_seeders)}"></label>
     <label class="field"><span>失败冷却（小时）</span>
       <input id="spcooldown" type="number" min="1" max="720" value="${int(s.fail_cooldown_hours) || 24}"></label>
     <label class="setcheck"><input type="checkbox" id="sphdr" ${spBool(s.prefer_hdr) ? 'checked' : ''}>偏好 HDR / 杜比视界</label>
@@ -128,7 +126,6 @@ async function spSaveSettings() {
     prefer_bluray: chk('spbluray'),
     prefer_atmos: chk('spatmos'),
     skip_failed: chk('spskip'),
-    min_seeders: int(val('spseeders')),
     fail_cooldown_hours: int(val('spcooldown')) || 24,
   };
   SP_BUSY = true;

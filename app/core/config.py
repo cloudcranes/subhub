@@ -6,6 +6,20 @@ _RELOAD_LOCK = _threading.RLock()
 
 _ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
 
+# v2.56.0 起已拆除的下载/磁力链路配置键：旧 .env 或进程环境可能仍带这些键，
+# 读取时统一忽略，避免升级后继续出现在 ENV / GET /api/settings 或被当作可写配置接受。
+# 前缀覆盖历史各版已删除的迅雷/qBittorrent/aria2/CD2 离线/123 离线/订阅磁力补全键。
+_REMOVED_KEY_PREFIXES = ("XUNLEI_", "QBT_LOCAL_", "QBT_VPS_", "MAGNET_",
+                         "CD2_OFFLINE_", "ARIA2_", "PAN123_OFFLINE_",
+                         "SUBHUB_MAGNET_", "SUBHUB_XUNLEI_", "SUBHUB_FASTLOCAL_")
+_REMOVED_KEYS = frozenset({"MAGNET_MAX_PACK_GB", "MAGNET_MOVED_TTL_H"})
+
+
+def _is_removed_key(key):
+    k = str(key or "")
+    return k in _REMOVED_KEYS or k.startswith(_REMOVED_KEY_PREFIXES)
+
+
 # 可选的本地默认值：即使 .env 没有该键，设置页也能首次保存（否则 POST 会被忽略）。
 _DEFAULTS = {
     # R1：迅雷云盘转存链路已废弃（PAN_XL=0），默认值不再带上 xunlei，
@@ -145,14 +159,17 @@ def _build_env(_defaults):
     对「运维通过环境注入」的诉求（D1-P1-5 的原始问题是 _defaults 吞掉环境变量），
     只要环境变量能盖过 _defaults 即已修复，不必也不宜盖过用户手写的 .env。
     """
-    d = dict(_defaults)
-    # 先读 .env 以确定「额外键」集合（同样应接受环境变量覆盖）
-    _file1 = _load(_ENV_PATH)
+    d = {k: v for k, v in _defaults.items() if not _is_removed_key(k)}
+    # 先读 .env 以确定「额外键」集合（同样应接受环境变量覆盖）；已拆除链路的旧键直接忽略。
+    _file1 = {k: v for k, v in _load(_ENV_PATH).items() if not _is_removed_key(k)}
     _extra_path = os.environ.get("SUBHUB_ENV")
-    _file2 = _load(_extra_path) if _extra_path else {}
+    _file2 = {k: v for k, v in _load(_extra_path).items()
+              if not _is_removed_key(k)} if _extra_path else {}
     _known = set(_defaults.keys()) | set(_file1.keys()) | set(_file2.keys())
     # 2) 真实进程环境变量（仅已知键）
     for k in _known:
+        if _is_removed_key(k):
+            continue
         if k in os.environ:
             d[k] = os.environ[k]
     # 3) .env 覆盖（项目内 → 数据目录）
@@ -177,6 +194,8 @@ def g(key, default=""):
     _build_env 纳入 ENV，因此这里的 os.environ 回退只影响「非内置键」，不破坏
     _DEFAULTS 键的环境变量优先级修复。
     """
+    if _is_removed_key(key):
+        return default
     if key in ENV:
         return ENV[key]
     ev = os.environ.get(key)

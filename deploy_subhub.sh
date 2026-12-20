@@ -37,6 +37,7 @@ HEALTH="http://127.0.0.1:${PORT}/api/health"
 # R5-D-05：期望上线的版本取自源码单一事实源 app/core/version.py（与 manifest / index.html 同源）。
 EXPECT_VER="$(sed -n -E "s/^VERSION[[:space:]]*=[[:space:]]*['\"]([^'\"]+)['\"].*/\1/p" "$FPK_DIR/app/core/version.py" 2>/dev/null | head -1)"
 [ -n "$EXPECT_VER" ] || log "⚠ 无法从 $FPK_DIR/app/core/version.py 解析 VERSION，健康门将不做版本断言"
+PREV_VER="$(sed -n -E "s/^VERSION[[:space:]]*=[[:space:]]*['\"]([^'\"]+)['\"].*/\1/p" "$APPDEST/core/version.py" 2>/dev/null | head -1)"
 
 # 一致性备份/在途任务统计都要 python（venv 优先，其次系统 python3）。
 _find_py(){
@@ -113,16 +114,17 @@ PYEOF
 }
 
 verify_health(){
-  local body="" ok=0
+  local want="${1-$EXPECT_VER}" body="" ok=0
   for i in $(seq 1 20); do
     body="$(curl -fsS -m 3 "$HEALTH" 2>/dev/null || true)"
     if echo "$body" | grep -q '"ok": *true'; then
       # R5-D-05：健康门必须断言「线上版本 == 源码版本」。旧实现只 grep ok:true，
       # install-fpk 对已装应用不替换时旧进程照样健康，脚本却打印「上线成功」。
-      if [ -z "$EXPECT_VER" ] || echo "$body" | grep -q "\"version\": *\"${EXPECT_VER}\""; then
+      # 回滚后传入旧版本 $PREV_VER 校验，避免拿新版本期望误判健康回滚为失败。
+      if [ -z "$want" ] || echo "$body" | grep -q "\"version\": *\"${want}\""; then
         ok=1; break
       fi
-      log "⚠ 服务健康但版本不符（期望 ${EXPECT_VER}）：$body"
+      log "⚠ 服务健康但版本不符（期望 ${want:-任意}）：$body"
     fi
     sleep 2
   done
@@ -184,8 +186,8 @@ mkdir -p "$BACKUP/app.old" || die "无法创建 $BACKUP/app.old"
 rsync -a --exclude='*.sock' --exclude='app.log*' --exclude='*.log' --exclude='*.log.lock' \
   "$APPDEST/" "$BACKUP/app.old/" || die "备份当前代码失败（磁盘满或文件不可读），中止部署（服务未动）"
 
-# 运行时资产排除（绝不覆盖/删除）
-EXC=( --exclude='.env' --exclude='.env.example' --exclude='*.db' --exclude='*.db-wal' --exclude='*.db-shm' --exclude='*.db-*'
+# 运行时资产排除（绝不覆盖/删除）；首条匹配生效：先放行新 .env.example 更新安装种子。
+EXC=( --include='.env.example' --exclude='.env' --exclude='*.db' --exclude='*.db-wal' --exclude='*.db-shm' --exclude='*.db-*'
       --exclude='access_token.txt' --exclude='app.log*' --exclude='*.log' --exclude='*.log.lock'
       --exclude='*token*.json' --exclude='*cookie*.json' --exclude='*.login.json'
       --exclude='data/' --exclude='data.*' --exclude='*.sock' --exclude='*.lock'
@@ -193,6 +195,26 @@ EXC=( --exclude='.env' --exclude='.env.example' --exclude='*.db' --exclude='*.db
       # R4-B P2-4：补齐私钥/证书/备份/派生 env，避免把开发树的敏感副本铺进 APPDEST。
       --exclude='.env.*' --exclude='*.pem' --exclude='*.key' --exclude='id_rsa*'
       --exclude='*.bak' --exclude='*.crt' --exclude='*.cer' )
+
+# v2.56.0 删除的手动磁力/旧下载链路模块：rsync 不 --delete，需定向清理 APPDEST 旧文件与 pyc。
+REMOVED_PATHS=(
+  api/xunlei.py
+  services/qbt_local.py
+  services/xunlei_local.py
+  services/magnet_search.py
+  services/magnet_download.py
+  services/sub_magnet.py
+)
+_purge_removed(){
+  local rel dir base
+  for rel in "${REMOVED_PATHS[@]}"; do
+    rm -f "$APPDEST/${rel}" || return 1
+    dir="$(dirname "$rel")"
+    base="$(basename "$rel" .py)"
+    rm -f "$APPDEST/${dir}/__pycache__/${base}."*.pyc 2>/dev/null || true
+  done
+  return 0
+}
 
 # R4-D P1-5/P1-6：任何同步失败或健康失败都必须「先回滚代码、再起服」，并复核健康；
 # 旧实现 config 分支既不起服也不回滚（服务被留在停机态），回滚 rsync 也不查退出码。
@@ -289,7 +311,7 @@ log "同步新代码 $FPK_DIR/app → $APPDEST"
 if ! rsync -a "${EXC[@]}" "$FPK_DIR/app/" "$APPDEST/"; then
   log "❌ rsync 同步 app 失败（退出码非 0），回滚代码后中止部署"
   _rollback_code || true
-  verify_health || log "⚠ 回滚后健康校验失败，需人工介入"
+  verify_health "$PREV_VER" || log "⚠ 回滚后健康校验失败，需人工介入"
   exit 1
 fi
 if [ -d "$FPK_DIR/config" ]; then
@@ -297,7 +319,7 @@ if [ -d "$FPK_DIR/config" ]; then
   if ! rsync -a "${EXC[@]}" "$FPK_DIR/config/" "$APPDEST/config/"; then
     log "❌ rsync 同步 config 失败，回滚代码后中止部署"
     _rollback_code || true
-    verify_health || log "⚠ 回滚后健康校验失败，需人工介入"
+    verify_health "$PREV_VER" || log "⚠ 回滚后健康校验失败，需人工介入"
     exit 1
   fi
 fi
@@ -317,7 +339,13 @@ done
 if [ "$_extra_failed" -ne 0 ]; then
   log "❌ rsync 同步 cmd/manifest/i18n/wizard/ICON 失败，回滚代码后中止部署"
   _rollback_code || true
-  verify_health || log "⚠ 回滚后健康校验失败，需人工介入"
+  verify_health "$PREV_VER" || log "⚠ 回滚后健康校验失败，需人工介入"
+  exit 1
+fi
+if ! _purge_removed; then
+  log "❌ 清理已删除旧模块失败，回滚代码后中止部署"
+  _rollback_code || true
+  verify_health "$PREV_VER" || log "⚠ 回滚后健康校验失败，需人工介入"
   exit 1
 fi
 log "已同步 app/ config/ cmd/ manifest i18n/ wizard/ ICON*（版本 ${EXPECT_VER:-未知}）"
@@ -338,7 +366,7 @@ appcenter-cli start subhub 2>/dev/null || {
 if ! verify_health; then
   log "健康校验失败，回滚代码…"
   if _rollback_code; then
-    if verify_health; then
+    if verify_health "$PREV_VER"; then
       log "✅ 已回滚并恢复健康"
     else
       log "❌ 回滚后健康校验仍失败，需人工介入（APPDEST=$APPDEST）"

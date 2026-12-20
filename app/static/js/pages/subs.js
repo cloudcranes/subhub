@@ -1088,7 +1088,7 @@ function planSeasons(p) {
 }
 function planRanking(p) {
   const all = Array.isArray(p.ranking) ? p.ranking : [];
-  const rows = all.filter(x => x && !x.err && !x.filtered && (x.title || x.shareCode || x.info_hash));
+  const rows = all.filter(x => x && !x.err && !x.filtered && (x.title || x.shareCode));
   if (!rows.length) return '';
   const top = rows.slice(0, 5);
   const body = top.map((x, i) => {
@@ -1101,11 +1101,10 @@ function planRanking(p) {
     if (attrs.audio) tags.push(attrs.audio);
     if (attrs.cnsub === true) tags.push('中字');
     else if (attrs.cnsub === false) tags.push('无中字');
-    if (int(x.seeders)) tags.push('种 ' + int(x.seeders));
     const parts = (x.reasons || []).slice(0, 4).map(esc).join(' · ');
     const score = x.score == null ? '' : Number(x.score).toFixed(1);
     return `<div class="plan-rank-row">
-      <div><b>#${i + 1}</b> ${esc(x.title || x.shareCode || x.info_hash || '')}</div>
+      <div><b>#${i + 1}</b> ${esc(x.title || x.shareCode || '')}</div>
       <div class="small">${x.channel ? esc(x.channel) + ' · ' : ''}${score ? '得分 ' + esc(score) : ''}${tags.length ? ' · ' + tags.map(esc).join(' / ') : ''}${x.blocked ? ' · <span class="tag warn">冷却中</span>' : ''}</div>
       ${parts ? `<div class="small">${parts}</div>` : ''}
     </div>`;

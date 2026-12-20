@@ -92,10 +92,11 @@ def test_sub_poster_uses_subscription_tmdb_fields(monkeypatch):
 
 def test_task_title_uses_same_status_words():
     assert notify.task_title(
-        "magnet", "某剧", "（12 集等待 CD2 上传）") == \
-        "🧲 SubHub 磁力下载 · 某剧（12 集等待 CD2 上传）"
+        "skip", "某剧", "（123 无可用候选）") == \
+        "⏭️ SubHub 跳过 · 某剧（123 无可用候选）"
     assert notify.task_title("ok", "某剧", "（新增 1 集）") == \
         "✅ SubHub 转存完成 · 某剧（新增 1 集）"
+    assert "magnet" not in notify.TASK_TYPES
 
 
 def test_send_task_passes_markdown_and_plain_fallback(monkeypatch):
@@ -154,7 +155,7 @@ def test_send_task_keeps_poster_inline_in_single_message(monkeypatch):
 
 
 def test_send_task_skips_unselected_type(monkeypatch):
-    _cfg(monkeypatch, NOTIFY_TASK_TYPES="ok,magnet")
+    _cfg(monkeypatch, NOTIFY_TASK_TYPES="ok,partial")
     called = []
 
     def _send(*a, **k):
@@ -195,6 +196,7 @@ def test_settings_validates_task_types():
     assert st._chk_notify_types("NOTIFY_TASK_TYPES", "ok,skip") is None
     assert st._chk_notify_types("NOTIFY_TASK_TYPES", "none") is None
     assert st._chk_notify_types("NOTIFY_TASK_TYPES", "ok,bogus")
+    assert st._chk_notify_types("NOTIFY_TASK_TYPES", "ok,magnet")
 
 
 def test_transfer_task_notifications_go_through_template():
