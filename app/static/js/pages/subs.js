@@ -238,7 +238,7 @@ function subCardHTML(x) {
   const flag = archived ? '<span class="scard-flag">已归档</span>' : (disabled && i.label.indexOf('停用') < 0 ? '<span class="scard-flag">已停用</span>' : '');
   const statusHtml = liveProg || `<span class="scard-state ${i.dot}" title="${esc(i.tip)}"><i class="sdot ${i.dot}"></i><span>${esc(i.label)}</span></span><span class="scard-next">${esc(subNext(x))}</span>`;
   const actions = archived
-    ? `<button class="scard-act primary" onclick="event.stopPropagation();archiveSub(${x.id},0,1)" title="恢复为启用订阅">恢复</button>`
+    ? `<button class="scard-act" onclick="event.stopPropagation();detailSub(${x.id})" title="查看详情">详情</button>`
     : `<button class="scard-act" onclick="event.stopPropagation();panPlan(${x.id},this)" title="预演">预演</button>${_runNow ? '<button class="scard-act" disabled title="运行中，稍候">运行中…</button>' : `<button class="scard-act primary" onclick="event.stopPropagation();runSub(${x.id},this)" title="执行">执行</button>`}`;
   return `<div class="subcard scard${disabled ? ' off' : ''}${archived ? ' arch' : ''}" data-id="${x.id}" tabindex="0" role="button" aria-label="${esc(cardName)}" onclick="detailSub(${x.id})" onkeydown="if(event.target===event.currentTarget&&(event.key==='Enter'||event.key===' ')){event.preventDefault();detailSub(${x.id});}">
     ${sel}
@@ -409,18 +409,15 @@ function subMenu(ev, id) {
   const x = SUBS.find(s => int(s.id) === int(id)) || SUBARCH.find(s => int(s.id) === int(id)) || {};
   const _run = ['running', 'stopping'].includes(String(x.last_status));
   const items = int(x.archived) === 1
-    ? [['恢复订阅', `archiveSub(${id},0,1)`],
-       ['取消归档', `archiveSub(${id},0,0)`],
+    ? [['详情', `detailSub(${id})`],
        ['预演', `panPlan(${id},null)`],
-       ['删除', `panDel(${id},'${attrJS(x.name)}')`, 'danger']]
+       [FAV.has(int(id)) ? '取消收藏置顶' : '收藏置顶', `toggleFav(${id})`]]
     : [['详情', `detailSub(${id})`],
        ['预演', `panPlan(${id},null)`],
        ['执行', `runSub(${id},null)`],
        ...(_run ? [['停止', `stopSub(${id},null)`]] : []),
        [FAV.has(int(id)) ? '取消收藏置顶' : '收藏置顶', `toggleFav(${id})`],
-       ['编辑订阅', `editSub(${id})`],
-       ['归档', `archiveSub(${id},1)`],
-       ['删除', `panDel(${id},'${attrJS(x.name)}')`, 'danger']];
+       ['编辑转存设置', `editSub(${id})`]];
   const el = $('#submenu');
   if (!el) return;
   el.innerHTML = items.map(it => `<button class="${it[2] || ''}" onclick="closeSubMenu();${it[1]}">${it[0]}</button>`).join('');
@@ -502,6 +499,54 @@ function _persistSubsCache() {
   if (typeof requestIdleCallback === 'function') requestIdleCallback(go, {timeout: 1500});
   else setTimeout(go, 200);
 }
+async function loadMpStatus() {
+  const el = $('#mpSyncState'); if (!el) return;
+  try {
+    const r = await api('/api/mp/status', {timeout: 8000});
+    if (!r || !r.configured) {
+      el.textContent = 'MoviePilot 未配置（设置 → MoviePilot）';
+      el.className = 'small autostate off';
+      return;
+    }
+    if (r.syncing) {
+      el.textContent = 'MoviePilot 同步中…';
+      el.className = 'small autostate on';
+      return;
+    }
+    if (r.last_ok === false) {
+      el.textContent = 'MoviePilot 同步失败：' + (r.last_error || '未知错误');
+      el.className = 'small autostate off';
+      return;
+    }
+    if (r.last_ok === true) {
+      el.textContent = 'MoviePilot 已同步 ' + (r.last_sync ? ago(r.last_sync) : '') + ' · ' + int(r.last_count) + ' 条';
+      el.className = 'small autostate on';
+      return;
+    }
+    el.textContent = 'MoviePilot 尚未同步';
+    el.className = 'small autostate off';
+  } catch (e) {
+    el.textContent = 'MoviePilot 状态未知';
+    el.className = 'small autostate off';
+  }
+}
+async function syncMoviePilot(btn) {
+  if (window._MP_SYNCING) { toast('MoviePilot 同步进行中，请稍候…', 'warn'); return; }
+  window._MP_SYNCING = true;
+  if (btn && btn.tagName === 'BUTTON') setBusy(btn, true, '同步中…');
+  try {
+    const r = await api('/api/mp/sync', {method: 'POST', timeout: 90000});
+    toast(`MoviePilot 同步完成：拉取 ${int(r.fetched)} · 新增 ${int(r.created)} · 更新 ${int(r.updated)} · 归档 ${int(r.archived)}`, 'ok');
+    await loadSubs();
+    loadMpStatus();
+  } catch (e) {
+    toast('MoviePilot 同步失败：' + e.message, 'err');
+    loadMpStatus();
+  } finally {
+    window._MP_SYNCING = false;
+    if (btn && btn.tagName === 'BUTTON') setBusy(btn, false);
+  }
+}
 async function loadSubs() {
   const my = ++SUB_REQ;
   // 缓存优先：先用上次数据秒开，再后台刷新
@@ -537,6 +582,7 @@ async function loadSubs() {
     } catch (e) {}
     _persistSubsCache();
     renderAutoBar(auto);
+    loadMpStatus();
     renderSubs();
     loadSubPosters().catch(() => {});
     loadArchivedMeta().catch(() => {});
@@ -641,22 +687,6 @@ async function loadArchivedMeta() {
     // Phase5：不再完全静默；保留旧数据但记录警示（仅在仍是当前代时提示）
     if (_gen === window._subarchGen) { try { console.warn('归档订阅状态同步失败：', e && e.message); } catch (_) {} }
   }
-}
-async function archiveSub(id, on, enable) {
-  // P2-11：加 in-flight 守卫（连点会重复 POST 同一订阅）+ 归档类操作二次确认，
-  // 避免误归档以及重复提交。
-  if (window._ARCH_INFLIGHT) { toast('操作进行中，请稍候', 'warn'); return; }
-  if (on && !(await confirmDialog('归档订阅 #' + id + '？\n归档后不再自动调度（可从「已归档」恢复）。', {confirmText: '归档'}))) return;
-  window._ARCH_INFLIGHT = true;
-  try {
-    const body = {archived: on ? 1 : 0};
-    if (on) body.enabled = 0;
-    else if (enable) body.enabled = 1;
-    await api('/api/pan/subscriptions/' + id, {method: 'POST', body: JSON.stringify(body)});
-    toast(on ? '已归档' : (enable ? '已恢复为启用订阅' : '已取消归档'), 'ok');
-    loadSubs();
-  } catch (e) { toast('归档失败：' + e.message, 'err'); }
-  finally { window._ARCH_INFLIGHT = false; }
 }
 /* P3-46：必填校验绑定到字段——失败时 aria-invalid + 字段下错误文本（aria-describedby），
    并把焦点移到第一个错误字段；不再只弹一条 toast 让读屏用户逐个 Tab 排查。 */
@@ -778,25 +808,26 @@ function syncSubPreview() {
   _subPrevText('subPrevCron', cron || '跟随间隔');
 }
 
-function openAddSub() {
+function openSubEditForm() {
   _EDITING = 0;
   ADD_CAT_REQ++;
   clearTimeout(ADD_CAT_T);
   const pcOpts = '<option value="">请选择分类</option>' + CATS.map(c => `<option value="${attr(c)}">${esc(c)}</option>`).join('');
-  openDrawer('新增订阅', `
+  openDrawer('编辑转存设置', `
     <div class="subsheet">
       <div class="subsheet-main">
         <div class="subsheet-sec">
-          <div class="subsheet-sec-head"><b>基本信息</b><span>名称建议带年份（如：末路兼职 (2025)）；关键词用于搜索资源，分类决定入库目录</span></div>
+          <div class="subsheet-sec-head"><b>转存设置</b><span>名称 / 类型 / 季由 MoviePilot 管理；关键词用于搜索 123 资源，分类决定入库目录</span></div>
           <div class="form-grid subgrid-2">
-            <label class="field"><span>名称</span><input id="pn" required aria-required="true" aria-describedby="pnErr" placeholder="例如：末路兼职 (2025)" oninput="_subFieldError('pn','');scheduleAutoPickCat();syncSubPreview()" onblur="autoPickCatFromForm()"><span class="field-err" id="pnErr" role="alert" hidden></span></label>
-            <label class="field"><span>搜索关键词</span><input id="pk" required aria-required="true" aria-describedby="pkErr" placeholder="剧名 / 关键词（建议不带年份）" oninput="_subFieldError('pk','');scheduleAutoPickCat();syncSubPreview()" onblur="autoPickCatFromForm()"><span class="field-err" id="pkErr" role="alert" hidden></span></label>
+            <label class="field"><span>名称（MoviePilot）</span><input id="pn" readonly aria-describedby="pnErr" placeholder="由 MoviePilot 同步"><span class="field-err" id="pnErr" role="alert" hidden></span></label>
+            <label class="field"><span>搜索关键词</span><input id="pk" aria-describedby="pkErr" placeholder="剧名 / 关键词（建议不带年份）" oninput="_subFieldError('pk','');syncSubPreview()"><span class="field-err" id="pkErr" role="alert" hidden></span></label>
             <div class="field">
-              <span>类型</span>
-              <div class="seg" id="subMtSeg" role="group" aria-label="订阅类型">
-                <button type="button" class="seg-btn on" data-mt="tv" aria-pressed="true" onclick="setSubMt('tv')">剧集</button>
-                <button type="button" class="seg-btn" data-mt="movie" aria-pressed="false" onclick="setSubMt('movie')">电影</button>
+              <span>类型（MoviePilot）</span>
+              <div class="seg" id="subMtSeg" role="group" aria-label="订阅类型" style="display:none">
+                <button type="button" class="seg-btn on" data-mt="tv" aria-pressed="true" disabled>剧集</button>
+                <button type="button" class="seg-btn" data-mt="movie" aria-pressed="false" disabled>电影</button>
               </div>
+              <div id="subMtInfo" class="small">剧集</div>
               <select id="pmt" style="display:none" tabindex="-1" aria-hidden="true"><option value="tv" selected>剧集</option><option value="movie">电影</option></select>
             </div>
             <label class="field"><span>分类<em class="auto-badge" id="pcAutoBadge" hidden>自动</em></span><select id="pc" required aria-required="true" aria-label="分类" aria-describedby="pcErr pcHint" onchange="catTouched()"></select><span class="field-err" id="pcErr" role="alert" hidden></span><span class="small" id="pcHint" hidden></span></label>
@@ -806,7 +837,7 @@ function openAddSub() {
           <div class="subsheet-sec-head"><b>入库与调度</b><span>清晰度与抓取频率，保存后可随时调整</span></div>
           <div class="form-grid subgrid-3">
             <label class="field"><span>清晰度</span><select id="pq" onchange="syncSubPreview()"><option value="2160p" selected>2160p / 4K 优先</option><option value="1080p">1080p 优先</option><option value="auto">自动</option></select></label>
-            <label class="field" id="pseasonField"><span>第几季（0=全部季）</span><input id="pseason" type="number" value="0" min="0" placeholder="例如：2" oninput="syncSubPreview()"></label>
+            <label class="field" id="pseasonField"><span>第几季（MoviePilot）</span><input id="pseason" type="number" value="0" min="0" disabled></label>
             <label class="field"><span>间隔（小时）</span><input id="pi" type="number" value="12" min="1" oninput="syncSubPreview()"></label>
           </div>
         </div>
@@ -850,9 +881,9 @@ function openAddSub() {
           </div>
           <div class="sub-preview-note" id="subPrevNote" aria-live="polite">输入名称后自动识别分类，可随时修改</div>
         </div>
-        <div class="subsheet-tip">添加后可在列表中预演或执行，不会立即写入文件。</div>
+        <div class="subsheet-tip">仅修改网盘转存设置，不会立即写入文件；订阅本身请在 MoviePilot 中管理。</div>
       </aside>
-    </div>`, {center: true, bodyClass: 'subsheet-body', sub: '名称和关键词必填，规则可留空', footer: '<span class="small" id="addSubHint">添加后可在列表中预演或执行。</span><span class="grow"></span><button class="ghost" onclick="closeDrawer()">取消</button><button class="act" id="addBtn" onclick="addPan(this)">添加订阅</button>'});
+    </div>`, {center: true, bodyClass: 'subsheet-body', sub: '名称/类型/季/状态来自 MoviePilot，其余转存规则可调整', footer: '<span class="small" id="addSubHint">保存后仅更新网盘转存设置。</span><span class="grow"></span><button class="ghost" onclick="closeDrawer()">取消</button><button class="act" id="addBtn" onclick="saveEdit(this)">保存修改</button>'});
   const pc = $('#pc'); if (pc) pc.innerHTML = pcOpts;
   const pi = $('#pi'); if (pi) pi.value = '12';
   const pq = $('#pq'); if (pq) pq.value = '2160p';
@@ -869,7 +900,7 @@ function openAddSub() {
   syncSeasonField();
   syncMtSeg();
   syncSubPreview();
-  setTimeout(() => { const e = $('#pn'); if (e) e.focus(); }, 50);
+  setTimeout(() => { const e = $('#pk'); if (e) e.focus(); }, 50);
 }
 
 function closeAddSub() { closeDrawer(); }
@@ -919,29 +950,9 @@ async function subRenamePreview(btn) {
   } finally { if (btn) setBusy(btn, false); }
 }
 
-async function addPan(btn) {
+function addPan(btn) {
   if (_EDITING) { return saveEdit(btn); }
-  const name = ($('#pn').value || '').trim(), keyword = ($('#pk').value || '').trim();
-  if (!_subValidateRequired()) return;
-  const cat = ($('#pc').value || '').trim();
-  setBusy(btn, true, '添加中…');
-  try {
-    await api('/api/pan/subscriptions', {method: 'POST', body: JSON.stringify({
-      name, keyword, category: cat, media_type: ($('#pmt') ? $('#pmt').value : 'tv') || 'tv', season: parseInt(($('#pseason') ? $('#pseason').value : '0') || '0', 10) || 0,
-      quality: $('#pq').value || '2160p',
-      interval_hours: int($('#pi').value) || 3, rename_regex: $('#prgx').value.trim(),
-      rename_repl: $('#prp').value.trim(), ep_template: $('#pet').value.trim(), cron: $('#pcron').value.trim(),
-      tmdb_id: int(($('#ptmdb') ? $('#ptmdb').value : '0')) || 0,
-      episode_offset: int(($('#poff') ? $('#poff').value : '0')) || 0,
-      season_map: ($('#psmap') ? $('#psmap').value.trim() : ''),
-      release_override: ($('#prel') ? $('#prel').value.trim() : '')
-    })});
-    toast('已添加订阅：' + name, 'ok');
-    closeDrawer();
-    ['pn', 'pk', 'prgx', 'prp', 'pet', 'pcron', 'ptmdb', 'psmap', 'prel'].forEach(id => { const e = $('#' + id); if (e) e.value = ''; });
-    loadSubs();
-  } catch (e) { toast('添加失败：' + e.message, 'err'); }
-  finally { setBusy(btn, false); }
+  toast('订阅统一由 MoviePilot 管理：请在 MoviePilot 中添加订阅后点击「同步 MoviePilot」', 'warn');
 }
 /* 筛选 / 搜索变化后，把选择集裁到「当前可见」范围：隐藏项若仍留在 SUBSEL，
    批量停用/删除会作用到用户看不见的订阅。 */
@@ -1180,46 +1191,9 @@ async function stopSub(id, btn) {
   }
 }
 function editRule(id) {
-  const x = SUBS.find(s => int(s.id) === int(id));
+  const x = SUBS.find(s => int(s.id) === int(id)) || SUBARCH.find(s => int(s.id) === int(id));
   if (!x) return;
-  const html = `<div class="form-grid" style="grid-template-columns:1fr 1fr">
-    <label class="field"><span>名称</span><input id="er_name" value="${attr(x.name)}"></label>
-    <label class="field"><span>关键词</span><input id="er_kw" value="${attr(x.keyword)}"></label>
-    <label class="field"><span>分类</span><select id="er_cat">${(() => { const c0 = LEGACY_CATS[x.category] || x.category || ''; const opts = CATS.map(c => `<option value="${attr(c)}" ${c === c0 ? 'selected' : ''}>${esc(c)}</option>`).join(''); return CATS.includes(c0) ? opts : opts + `<option value="${attr(c0)}" selected>${esc(c0)}</option>`; })()}</select></label>
-    <label class="field"><span>清晰度</span><select id="er_q"><option value="2160p" ${(x.quality || '2160p') === '2160p' ? 'selected' : ''}>2160p / 4K 优先</option><option value="1080p" ${x.quality === '1080p' ? 'selected' : ''}>1080p 优先</option><option value="auto" ${x.quality === 'auto' ? 'selected' : ''}>自动</option></select></label>
-    <label class="field"><span>间隔（小时）</span><input id="er_iv" type="number" value="${int(x.interval_hours) || 3}"></label>
-    ${subType(x) === 'movie' ? '' : `<label class="field"><span>第几季（0=全部季）</span><input id="er_season" type="number" min="0" value="${int(x.season) || 0}"></label>`}
-    <label class="field span2"><span>cron（可选）</span><input id="er_cron" value="${attr(x.cron || '')}"></label>
-    <label class="field"><span>重命名正则</span><input id="er_rgx" value="${attr(x.rename_regex || '')}"></label>
-    <label class="field"><span>替换模板</span><input id="er_rp" value="${attr(x.rename_repl || '')}"></label>
-    <label class="field span2"><span>剧集命名模板</span><input id="er_ep" value="${attr(x.ep_template || '')}"></label>
-    <label class="field"><span>集号偏移（可选）</span><input id="er_off" type="number" step="1" value="${int(x.episode_offset) || 0}" placeholder="如 -170；默认自动换算"></label>
-    <label class="field span2"><span>季集数覆盖（可选）</span><input id="er_smap" value="${attr(x.season_map || '')}" placeholder="如 1:28,2:10 或 JSON 对象；优先于 TMDB 季结构"></label>
-  </div><div class="small" style="margin-top:10px">留空表示使用默认规则；修改后下次预演生效。媒体库改名与人工复核里的集号纠正会自动记住并复用。</div>`;
-  openDrawer('编辑规则 · ' + (x.name || id), html, {footer: `<button class="ghost" data-close="1">取消</button><button class="act" id="ruleSave">保存</button>`});
-  const _rsBtn = $('#ruleSave');
-  if (!_rsBtn) return;
-  _rsBtn.onclick = async e => {
-    setBusy(e.target, true, '保存中…');
-    try {
-      await api('/api/pan/subscriptions/' + id, {method: 'POST', body: JSON.stringify({
-        name: $('#er_name').value.trim(), keyword: $('#er_kw').value.trim(), category: $('#er_cat').value,
-        quality: $('#er_q').value || '2160p',
-        interval_hours: int($('#er_iv').value) || 3, cron: $('#er_cron').value.trim(),
-        season: ($('#er_season') ? (int($('#er_season').value) || 0) : int(x.season) || 0),
-        rename_regex: $('#er_rgx').value.trim(), rename_repl: $('#er_rp').value.trim(), ep_template: $('#er_ep').value.trim(),
-        episode_offset: int($('#er_off').value) || 0,
-        season_map: ($('#er_smap') ? $('#er_smap').value.trim() : '')
-      })});
-      toast('规则已保存', 'ok'); closeDrawer(); loadSubs();
-    } catch (err) { toast('保存失败：' + err.message, 'err'); setBusy(e.target, false); }
-  };
-}
-async function panDel(id, name) {
-  if (!(await confirmDialog('删除订阅「' + (name || '#' + id) + '」？\n只删除订阅配置，不会删除已转存的文件。', {confirmText:'删除', danger:true}))) return;
-  const snap = Object.assign({}, SUBS.find(s => int(s.id) === int(id)) || SUBARCH.find(s => int(s.id) === int(id)) || {});
-  try { await api('/api/pan/subscriptions/' + id, {method: 'DELETE'}); toast('已删除', 'ok'); if (snap.id) offerUndo([snap], '已删除「' + (name || '#' + id) + '」'); loadSubs(); }
-  catch (e) { toast('删除失败：' + e.message, 'err'); }
+  editSub(id);
 }
 let _bpTimer = null;
 let _BP_GEN = 0;   // P2-13：轮次代次。openDrawer 复用 #drawerMask，旧 tick await 返回后会
@@ -1417,38 +1391,6 @@ document.addEventListener('subhub:runtime', function (e) {
   const snap = (e && e.detail) || ((typeof window !== 'undefined') ? window.__RUNTIME : null) || {};
   _applyProg(snap.progress || {}, true);
 });
-async function subBatch(path, enabled, btn, label) {
-  const ids = [...SUBSEL];
-  if (!ids.length) { toast('请先选择订阅', 'err'); return; }
-  setBusy(btn, true, '处理中…');
-  try {
-    const body = path === 'delete' ? { ids } : { ids, enabled };
-    const r = await api('/api/pan/subscriptions/batch/' + path, {method: 'POST', body: JSON.stringify(body)});
-    if (r && r.ok === false) { toast('操作失败：' + (r.error || '未知错误'), 'err'); return r; }
-    toast(label + ' ' + (r.updated != null ? r.updated : (r.deleted || 0)) + ' 个', 'ok');
-    SUBSEL.clear(); _selBtnSync(); loadSubs();
-    return r;
-  } catch (e) { toast('操作失败：' + e.message, 'err'); return null; }
-  finally { setBusy(btn, false); }
-}
-async function batchEnable(btn) { await subBatch('enable', 1, btn, '已启用'); }
-async function batchDisable(btn) { await subBatch('enable', 0, btn, '已停用'); }
-async function batchDelete(btn) {
-  if (!SUBSEL.size) { toast('请先选择订阅', 'err'); return; }
-  if (!(await confirmDialog('删除选中的 ' + SUBSEL.size + ' 个订阅？只删配置，不删已转存文件。', {confirmText: '删除', danger: true}))) return;
-  // P2-14：snaps 需覆盖「已归档」列表（SUBARCH），否则归档项批量删除后无撤销数据
-  const snaps = SUBS.filter(x => SUBSEL.has(int(x.id))).map(x => Object.assign({}, x));
-  const snapsArch = SUBARCH.filter(x => SUBSEL.has(int(x.id)) && !snaps.some(s => int(s.id) === int(x.id)))
-    .map(x => Object.assign({}, x));
-  const _allSnaps = snaps.concat(snapsArch);
-  const _r = await subBatch('delete', 0, btn, '已删除');
-  // E-4：仅在后端确认全部删除成功时提供撤销；响应只给删除计数（事务式），
-  // 若 deleted 少于选中数说明部分 id 本不存在，此时不整体撤销以避免把未删项重建为重复。
-  if (_r && _r.ok !== false && _allSnaps.length && Number(_r.deleted || 0) >= _allSnaps.length) {
-    offerUndo(_allSnaps, '已删除 ' + _allSnaps.length + ' 个订阅');
-  }
-}
-
 /* ── v2.14.0 体验增强：订阅详情 / 完整编辑 / 导入导出 / cron 预览 ── */
 let _EDITING = 0;
 
@@ -1467,15 +1409,15 @@ function setCatSelect(sel, raw) {
 }
 
 function editSub(id) {
-  /* 归档项只存在于 SUBARCH：详情抽屉的「编辑」也要能改规则，不必先恢复订阅 */
+  /* 归档项只存在于 SUBARCH：详情抽屉的「编辑」也要能改转存设置 */
   const x = SUBS.find(s => int(s.id) === int(id)) || SUBARCH.find(s => int(s.id) === int(id)) || null;
   if (!x) { toast('未找到订阅', 'err'); return; }
-  openAddSub();
+  openSubEditForm();
   _EDITING = int(id);
   const _rph = $('#subRenamePreviewHint'); if (_rph) _rph.textContent = '使用当前表单值预览（不保存）';
-  const T = $('#drawerTitle'); if (T) T.textContent = '编辑订阅 · ' + (x.name || '');
+  const T = $('#drawerTitle'); if (T) T.textContent = '编辑转存设置 · ' + (x.name || '');
   const ab = $('#addBtn'); if (ab) ab.textContent = '保存修改';
-  const hint = $('#addSubHint'); if (hint) hint.textContent = '修改后保存即可生效（不改变归档 / 停用状态）。';
+  const hint = $('#addSubHint'); if (hint) hint.textContent = '仅保存网盘转存设置；名称 / 类型 / 季 / 状态由 MoviePilot 管理。';
   const set = (sel, v) => { const e = $(sel); if (e) e.value = (v == null ? '' : v); };
   set('#pn', x.name); set('#pk', x.keyword); set('#pmt', x.media_type || 'tv'); setCatSelect('#pc', x.category);
   set('#pq', x.quality || '2160p'); set('#pseason', int(x.season) || 0); set('#pi', (x.interval_hours == null ? 3 : int(x.interval_hours)));
@@ -1484,23 +1426,27 @@ function editSub(id) {
   set('#poff', int(x.episode_offset) || 0);
   set('#psmap', x.season_map || '');
   set('#prel', (x.release && x.release.override) || '');
+  const _pn = $('#pn'); if (_pn) _pn.readOnly = true;
+  const _pmt = $('#pmt'); if (_pmt) _pmt.disabled = true;
+  const _pse = $('#pseason'); if (_pse) _pse.disabled = true;
+  const _mti = $('#subMtInfo');
+  if (_mti) _mti.textContent = subType(x) === 'movie' ? '电影' : ('剧集' + ((int(x.season) || 0) > 0 ? (' · 第 ' + int(x.season) + ' 季') : ' · 全部季'));
   syncSeasonField(); cronPreview('pcron', 'pcronPrev');
   syncMtSeg(); syncSubPreview();
 }
 
 async function saveEdit(btn) {
   const id = _EDITING; if (!id) return;
-  const name = ($('#pn').value || '').trim(), keyword = ($('#pk').value || '').trim();
-  if (!_subValidateRequired()) return;
+  const keyword = ($('#pk').value || '').trim();
   const cat = ($('#pc').value || '').trim();
+  if (!_subValidateRequired()) return;
   setBusy(btn, true, '保存中…');
   try {
     await api('/api/pan/subscriptions/' + id, {method: 'POST', body: JSON.stringify({
-      name, keyword, category: cat, media_type: ($('#pmt') ? $('#pmt').value : 'tv') || 'tv',
-      season: parseInt(($('#pseason') ? $('#pseason').value : '0') || '0', 10) || 0,
+      keyword, category: cat,
       quality: $('#pq').value || '2160p', interval_hours: (isNaN(parseInt($('#pi').value, 10)) ? 3 : parseInt($('#pi').value, 10)),
       cron: $('#pcron').value.trim(), rename_regex: $('#prgx').value.trim(), rename_repl: $('#prp').value.trim(),
-      ep_template: $('#pet').value.trim(), tmdb_id: int($('#ptmdb').value) || 0,
+      ep_template: $('#pet').value.trim(),
       episode_offset: int(($('#poff') ? $('#poff').value : '0')) || 0,
       season_map: ($('#psmap') ? $('#psmap').value.trim() : ''),
       release_override: ($('#prel') ? $('#prel').value.trim() : '')
@@ -1602,23 +1548,6 @@ async function exportSubs() {
     toast('已导出 ' + (r.count || 0) + ' 条订阅', 'ok');
   } catch (e) { toast('导出失败：' + e.message, 'err'); }
 }
-function importSubs(btn) { const f = $('#subImportFile'); if (f) f.click(); }
-async function importSubsFile(inp) {
-  const file = inp.files && inp.files[0]; if (!file) return;
-  try {
-    // P2-16：超大文件直接读入内存会卡死页面，导入属批量写操作，需二次确认。
-    if (file.size > 5 * 1024 * 1024) { toast('文件过大（>' + (5) + 'MB），请拆分后导入', 'err'); return; }
-    const txt = await file.text();
-    let items = []; try { const j = JSON.parse(txt); items = Array.isArray(j) ? j : (j.items || []); } catch (e) { toast('JSON 解析失败', 'err'); return; }
-    if (!items.length) { toast('文件内无订阅项', 'err'); return; }
-    if (!(await confirmDialog('导入 ' + items.length + ' 条订阅？将写入订阅列表。', {confirmText: '导入'}))) return;
-    const r = await api('/api/pan/subscriptions/import', {method: 'POST', body: JSON.stringify({items})});
-    toast(`已导入 ${r.created || 0} 条${(r.errors && r.errors.length) ? '，' + r.errors.length + ' 条失败' : ''}`, (r.errors && r.errors.length) ? 'warn' : 'ok');
-    loadSubs();
-  } catch (e) { toast('导入失败：' + e.message, 'err'); }
-  finally { inp.value = ''; }
-}
-
 let _cronT = null;
 function cronPreview(inputId, prevId) {
   const el = $('#' + inputId), pv = $('#' + prevId); if (!el || !pv) return;
@@ -1672,7 +1601,7 @@ function subRowHTML(x) {
   const kwTxt = (x.keyword && x.keyword !== x.name) ? x.keyword : '';
   const flag = archived ? ' <span class="mtag arch">已归档</span>' : (disabled && i.label.indexOf('停用') < 0 ? ' <span class="mtag off">已停用</span>' : '');
   const actions = archived
-    ? `<button class="btn-mini" onclick="detailSub(${x.id})">详情</button><button class="btn-mini" onclick="archiveSub(${x.id},0,1)">恢复</button><button class="btn-mini" onclick="event.stopPropagation();subMenu(event,${x.id})" aria-label="更多操作">⋮</button>`
+    ? `<button class="btn-mini" onclick="detailSub(${x.id})">详情</button><button class="btn-mini" onclick="event.stopPropagation();subMenu(event,${x.id})" aria-label="更多操作">⋮</button>`
     : `<button class="btn-mini" onclick="detailSub(${x.id})">详情</button>${running ? '<button class="btn-mini" disabled>运行中…</button>' : '<button class="btn-mini" onclick="runSub(' + x.id + ',this)">执行</button>'}<button class="btn-mini" onclick="event.stopPropagation();subMenu(event,${x.id})" aria-label="更多操作">⋮</button>`;
   return `<tr>
     <td data-label="名称"><div class="row-name"><label class="subsel"><input type="checkbox" aria-label="${esc('选择 ' + (x.name || '订阅'))}" ${SUBSEL.has(int(x.id)) ? 'checked' : ''} onchange="toggleSubSel(${int(x.id)},this.checked)"></label><button class="starbtn ${fav ? 'on' : ''}" onclick="toggleFav(${int(x.id)})" aria-label="${esc((fav ? '取消收藏置顶 ' : '收藏置顶 ') + (x.name || '订阅'))}" title="收藏置顶">★</button><b>${esc(x.name || '未命名')}</b>${flag}</div>${kwTxt ? `<div class="small row-kw">${esc(kwTxt)}</div>` : ''}${liveTxt}</td>
@@ -1695,23 +1624,6 @@ function renderSubRows(list) {
   });
   return html;
 }
-let _UNDO_DATA = null, _UNDO_T = null;
-function offerUndo(subs, label) {
-  const bar = $('#undoBar'); if (!bar) return;
-  _UNDO_DATA = subs;
-  bar.innerHTML = '<span>' + esc(label) + '</span> <button class="btn-mini" onclick="doUndo()">撤销</button>';
-  bar.classList.remove('hidden');
-  clearTimeout(_UNDO_T); _UNDO_T = setTimeout(function () { bar.classList.add('hidden'); _UNDO_DATA = null; }, 6000);
-}
-function undoPayload(s) { return { name: s.name, keyword: s.keyword, category: s.category, media_type: s.media_type, interval_hours: s.interval_hours, rename_regex: s.rename_regex, rename_repl: s.rename_repl, ep_template: s.ep_template, cron: s.cron, quality: s.quality, max_episodes_per_run: s.max_episodes_per_run, season: s.season, tmdb_id: s.tmdb_id, episode_offset: s.episode_offset, season_map: s.season_map, release_override: s.release_override || (s.release && s.release.override) || '', archived: s.archived, enabled: s.enabled }; }
-async function doUndo() {
-  const subs = _UNDO_DATA; if (!subs || !subs.length) return;
-  const bar = $('#undoBar'); if (bar) bar.classList.add('hidden'); _UNDO_DATA = null; clearTimeout(_UNDO_T);
-  let ok = 0, fail = 0;
-  for (const s of subs) { try { await api('/api/pan/subscriptions', { method: 'POST', body: JSON.stringify(undoPayload(s)) }); ok++; } catch (e) { fail++; } }
-  toast('已恢复 ' + ok + ' 个订阅' + (fail ? ('，' + fail + ' 个失败') : ''), ok ? 'ok' : 'err'); loadSubs();
-}
-
 function setSubDensity(d) {
   SUBDENS = d === 'compact' ? 'compact' : 'std';
   try { localStorage.setItem('subhub.density', SUBDENS); } catch (e) {}

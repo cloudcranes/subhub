@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from core import config, db, quota, log
 from core.state import AUTO_STATE, HERE
-from services import transfer, schedule, guards, substat, release_calendar, inspection
+from services import transfer, schedule, guards, substat, release_calendar, inspection, mp_sync
 
 try:
     _MAX = max(1, int(config.g("SCHED_MAX_WORKERS", "3") or 3))
@@ -215,6 +215,12 @@ def _scheduler():
                 inspection.maybe_run_scheduled()
             except Exception as e:
                 _log("inspection tick error: %r" % (e,))
+
+            # v2.57.0：从 MoviePilot 同步订阅（唯一订阅来源；按间隔节流，不阻塞）
+            try:
+                mp_sync.maybe_run_scheduled()
+            except Exception as e:
+                _log("mp_sync tick error: %r" % (e,))
 
             if AUTO_STATE["auto"]:
                 now = time.time()

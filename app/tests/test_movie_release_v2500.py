@@ -541,11 +541,14 @@ def test_subs_api_release_override_create_update_list_detail_export(fresh_db, mo
         "ok": False, "error": "TMDB 未配置", "date": ""})
     monkeypatch.setattr(subs_api, "_detail_future", lambda sid, sub: None)
 
+    # v2.57.0：创建/导入订阅已停用，统一 403；上映日期覆盖仍可通过更新接口维护。
     h = _call_subs("/api/pan/subscriptions", "POST", {
         "name": "测试电影", "keyword": "测试电影", "category": "外语电影",
         "media_type": "movie", "release_override": "2026-04-01"})
-    assert h.code == 200 and h.obj.get("id")
-    sid = h.obj["id"]
+    assert h.code == 403 and "MoviePilot" in h.obj["error"]
+
+    sid = fresh_db.add_pan_sub("测试电影", "测试电影", "外语电影", "movie", 3)
+    assert rc.set_movie_override(sid, "2026-04-01")[1] == ""
     assert rc.get_movie_override(sid) == "2026-04-01"
 
     h = _call_subs("/api/pan/subscriptions", "GET")
@@ -553,9 +556,7 @@ def test_subs_api_release_override_create_update_list_detail_export(fresh_db, mo
     assert row["release"]["release_date"] == "2026-04-01"
     assert row["release"]["override"] == "2026-04-01"
 
-    h = _call_subs("/api/pan/subscriptions", "POST", {
-        "name": "坏日期", "keyword": "坏日期", "category": "外语电影",
-        "media_type": "movie", "release_override": "2026-99-99"})
+    h = _call_subs("/api/pan/subscriptions/%d" % sid, "POST", {"release_override": "2026-99-99"})
     assert h.code == 400 and "YYYY-MM-DD" in h.obj["error"]
 
     h = _call_subs("/api/pan/subscriptions/%d" % sid, "POST", {"release_override": "2026-05-02"})
@@ -573,9 +574,8 @@ def test_subs_api_release_override_create_update_list_detail_export(fresh_db, mo
     h = _call_subs("/api/pan/subscriptions/import", "POST", {"items": [{
         "name": "导入电影", "keyword": "导入电影", "category": "外语电影",
         "media_type": "movie", "release_override": "2026-06-01"}]})
-    assert h.code == 200 and h.obj["created"] == 1 and not h.obj["errors"]
-    imported = [x for x in fresh_db.list_pan_subs() if x["name"] == "导入电影"][0]
-    assert rc.get_movie_override(imported["id"]) == "2026-06-01"
+    assert h.code == 403
+    assert all(x["name"] != "导入电影" for x in fresh_db.list_pan_subs())
 
 
 # ── 前端与文档接线 ──────────────────────────────────────────────────────────

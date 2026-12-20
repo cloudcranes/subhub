@@ -301,41 +301,16 @@ def _h_batch_run(h, path, method, q, body, mg):
 
 
 def _h_batch_enable(h, path, method, q, body, mg):
-    import api.subs as _T
-    ids = body.get("ids")
-    # D4-P2-6：ids 必须是列表，否则字符串会被按字符迭代误改（如 "12" → 改 id 1、2）。
-    if not isinstance(ids, list):
-        h._json(400, {"ok": False, "error": "ids 必须是数组"})
-        return True
-    try:
-        on = int(body.get("enabled", 1) or 0)
-    except Exception:
-        h._json(400, {"ok": False, "error": "enabled 参数非法"})
-        return True
-    # 事务化批量启用/停用（单事务，任一异常整体回滚）
-    try:
-        n = _T.db.set_pan_subs_enabled(ids, on)
-        h._json(200, {"ok": True, "updated": n, "enabled": on})
-    except Exception as e:
-        _T.log.err("subs.batch_enable", e)
-        h._json(200, {"ok": False, "updated": 0, "enabled": on, "error": str(e)})
+    # v2.57.0：订阅状态由 MoviePilot 管理（R/P/S/N），SubHub 不再批量启用/停用。
+    h._json(403, {"ok": False,
+                  "error": "订阅启用/暂停状态由 MoviePilot 管理，请在 MoviePilot 中调整后同步"})
     return True
 
 
 def _h_batch_delete(h, path, method, q, body, mg):
-    import api.subs as _T
-    ids = body.get("ids")
-    # D4-P2-6：ids 必须是列表，否则字符串会被按字符迭代误删（如 "12" → 删 id 1、2）。
-    if not isinstance(ids, list):
-        h._json(400, {"ok": False, "error": "ids 必须是数组"})
-        return True
-    # 事务化批量删除（单事务，任一异常整体回滚）
-    try:
-        n = _T.db.delete_pan_subs(ids)
-        h._json(200, {"ok": True, "deleted": n})
-    except Exception as e:
-        _T.log.err("subs.batch_delete", e)
-        h._json(200, {"ok": False, "deleted": 0, "error": str(e)})
+    # v2.57.0：本地行是 MoviePilot 订阅镜像，不提供批量删除。
+    h._json(403, {"ok": False,
+                  "error": "订阅统一由 MoviePilot 管理，SubHub 不再删除订阅；请在 MoviePilot 中删除后同步"})
     return True
 
 

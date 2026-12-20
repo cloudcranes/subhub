@@ -20,50 +20,50 @@ class _H:
 
 
 # ───────────────────────── A-15 订阅数值/分类校验 ─────────────────────────
-def test_create_bad_interval_400(fresh_db):
+def test_create_disabled_ignores_bad_interval_403(fresh_db):
     from api import subs
     h = _H()
     subs.handle(h, "/api/pan/subscriptions", "POST", {},
                 {"name": "n", "keyword": "k", "interval_hours": "abc"})
-    assert h.code == 400 and "interval_hours" in h.obj["error"]
+    assert h.code == 403 and "MoviePilot" in h.obj["error"]
+    assert fresh_db.list_pan_subs() == []
 
 
-def test_create_interval_out_of_range_400(fresh_db):
+def test_create_disabled_ignores_out_of_range_interval_403(fresh_db):
     from api import subs
     h = _H()
     subs.handle(h, "/api/pan/subscriptions", "POST", {},
                 {"name": "n", "keyword": "k", "interval_hours": 999999})
-    assert h.code == 400 and "interval_hours" in h.obj["error"]
+    assert h.code == 403 and "MoviePilot" in h.obj["error"]
+    assert fresh_db.list_pan_subs() == []
 
 
-def test_create_archived_out_of_range_400(fresh_db):
+def test_create_disabled_archived_field_403(fresh_db):
     from api import subs
     h = _H()
     subs.handle(h, "/api/pan/subscriptions", "POST", {},
                 {"name": "n", "keyword": "k", "archived": 2})
-    assert h.code == 400 and "archived" in h.obj["error"]
+    assert h.code == 403 and "MoviePilot" in h.obj["error"]
+    assert fresh_db.list_pan_subs() == []
 
 
-def test_create_bad_category_400(fresh_db):
+def test_create_disabled_bad_category_403(fresh_db):
     from api import subs
     h = _H()
     subs.handle(h, "/api/pan/subscriptions", "POST", {},
                 {"name": "n", "keyword": "k", "category": "不存在的分类"})
-    assert h.code == 400 and "分类" in h.obj["error"]
+    assert h.code == 403 and "MoviePilot" in h.obj["error"]
+    assert fresh_db.list_pan_subs() == []
 
 
-def test_create_category_alias_normalized(fresh_db):
+def test_create_disabled_even_with_valid_payload_403(fresh_db):
     from api import subs
     h = _H()
     subs.handle(h, "/api/pan/subscriptions", "POST", {},
                 {"name": "n", "keyword": "k", "category": "电影/华语电影",
                  "interval_hours": "6", "max_episodes_per_run": "3"})
-    assert h.code == 200 and h.obj.get("id")
-    subs_list = fresh_db.list_pan_subs()
-    row = [x for x in subs_list if x["id"] == h.obj["id"]][0]
-    assert row["category"] == "华语电影"
-    assert int(row["interval_hours"]) == 6
-    assert int(row["max_episodes_per_run"]) == 3
+    assert h.code == 403 and "MoviePilot" in h.obj["error"]
+    assert fresh_db.list_pan_subs() == []
 
 
 def test_update_bad_interval_400(fresh_db):
@@ -84,15 +84,28 @@ def test_update_bad_category_400(fresh_db):
     assert h.code == 400 and "分类" in h.obj["error"]
 
 
-def test_update_valid_numeric_ok(fresh_db):
+def test_update_valid_local_numeric_ok(fresh_db):
+    from api import subs
+    sid = fresh_db.add_pan_sub("n", "k", "日番")
+    h = _H()
+    subs.handle(h, "/api/pan/subscriptions/%d" % sid, "PUT", {},
+                {"interval_hours": "6", "max_episodes_per_run": "4",
+                 "episode_offset": "1", "season_map": "1=2"})
+    assert h.code == 200
+    row = [x for x in fresh_db.list_pan_subs() if x["id"] == sid][0]
+    assert int(row["interval_hours"]) == 6 and int(row["max_episodes_per_run"]) == 4
+    assert int(row["episode_offset"]) == 1 and row["season_map"] == '{"1":2}'
+
+
+def test_update_mp_managed_fields_rejected_403(fresh_db):
     from api import subs
     sid = fresh_db.add_pan_sub("n", "k", "日番")
     h = _H()
     subs.handle(h, "/api/pan/subscriptions/%d" % sid, "PUT", {},
                 {"season": "2", "tmdb_id": "12345"})
-    assert h.code == 200
+    assert h.code == 403 and "MoviePilot" in h.obj["error"]
     row = [x for x in fresh_db.list_pan_subs() if x["id"] == sid][0]
-    assert int(row["season"]) == 2 and int(row["tmdb_id"]) == 12345
+    assert int(row["season"]) == 0 and int(row["tmdb_id"]) == 0
 
 
 # ───────────────────────── A-19 fast123 截断标记 ─────────────────────────

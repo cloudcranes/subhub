@@ -381,6 +381,12 @@ def init():
             UNIQUE(show_key, season, from_episode)
         );
         CREATE INDEX IF NOT EXISTS idx_ec_show ON episode_correction(show_key);
+        -- v2.57.0：服务级状态（如 MoviePilot 订阅同步上次结果），不随进程重启丢失
+        CREATE TABLE IF NOT EXISTS service_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT DEFAULT '',
+            updated TEXT DEFAULT ''
+        );
         """)
         # 兼容 2.42.x 旧库：纠偏记录增加启用开关（停用后不再参与自动换算）。
         try:
@@ -516,6 +522,17 @@ def init():
         _add_pan_col("season_map", "TEXT DEFAULT ''")
         _add_pan_col("run_started_at", "REAL")
         _add_pan_col("run_owner", "TEXT")
+        # v2.57.0：订阅来源改为 MoviePilot，记录 MP 身份/状态便于幂等同步
+        _add_pan_col("mp_id", "INTEGER DEFAULT 0")
+        _add_pan_col("mp_source", "TEXT DEFAULT ''")
+        _add_pan_col("mp_media_id", "TEXT DEFAULT ''")
+        _add_pan_col("mp_state", "TEXT DEFAULT ''")
+        _add_pan_col("mp_synced_at", "TEXT DEFAULT ''")
+    try:
+        with connx() as c:
+            c.execute("CREATE INDEX IF NOT EXISTS idx_pan_sub_mp_id ON pan_sub(mp_id)")
+    except Exception as e:
+        log.warn("db.init.idx_pan_sub_mp_id", e)
     if "season" not in cols:
         try:
             with connx() as c:
@@ -685,10 +702,11 @@ def prune_history(job_keep=2000, notif_keep=1000):
 def add_pan_sub(name, keyword, category, media_type="tv", interval_hours=3,
                 rename_regex=None, rename_repl=None, ep_template=None, cron=None,
                 quality="2160p", max_episodes_per_run=0, season=0, archived=0, tmdb_id=0,
-                filter_expr="", episode_offset=0, season_map=""):
+                filter_expr="", episode_offset=0, season_map="",
+                mp_id=0, mp_source="", mp_media_id="", mp_state="", mp_synced_at=""):
     with _lock, connx() as c:
-        cur = c.execute("INSERT INTO pan_sub(name,keyword,category,media_type,interval_hours,created,rename_regex,rename_repl,ep_template,cron,quality,max_episodes_per_run,season,archived,tmdb_id,filter_expr,episode_offset,season_map) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (name, keyword, category, media_type, interval_hours, now(), rename_regex, rename_repl, ep_template, cron, quality, int(max_episodes_per_run or 0), int(season or 0), int(archived or 0), int(tmdb_id or 0), str(filter_expr or ""), int(episode_offset or 0), str(season_map or "")))
+        cur = c.execute("INSERT INTO pan_sub(name,keyword,category,media_type,interval_hours,created,rename_regex,rename_repl,ep_template,cron,quality,max_episodes_per_run,season,archived,tmdb_id,filter_expr,episode_offset,season_map,mp_id,mp_source,mp_media_id,mp_state,mp_synced_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (name, keyword, category, media_type, interval_hours, now(), rename_regex, rename_repl, ep_template, cron, quality, int(max_episodes_per_run or 0), int(season or 0), int(archived or 0), int(tmdb_id or 0), str(filter_expr or ""), int(episode_offset or 0), str(season_map or ""), int(mp_id or 0), str(mp_source or ""), str(mp_media_id or ""), str(mp_state or ""), str(mp_synced_at or "")))
         return cur.lastrowid
 
 
@@ -742,7 +760,8 @@ def update_pan_sub(sid, **fields):
     allowed = {"name", "keyword", "category", "media_type", "enabled",
                "interval_hours", "rename_regex", "rename_repl", "ep_template", "cron", "quality",
                "max_episodes_per_run", "season", "archived", "tmdb_id", "filter_expr",
-               "episode_offset", "season_map"}
+               "episode_offset", "season_map", "mp_id", "mp_source", "mp_media_id",
+               "mp_state", "mp_synced_at"}
     kv = {k: v for k, v in fields.items() if k in allowed}
     if not kv:
         return
@@ -978,6 +997,25 @@ def get_pan_sub(sid):
     with connx() as c:
         r = c.execute("SELECT * FROM pan_sub WHERE id=?", (sid,)).fetchone()
         return dict(r) if r else None
+
+
+def get_meta(key, default=""):
+    """读取 service_meta 中的服务级状态文本；不存在/异常返回 default。"""
+    try:
+        with connx() as c:
+            r = c.execute("SELECT value FROM service_meta WHERE key=?", (str(key),)).fetchone()
+            return r[0] if r is not None and r[0] is not None else default
+    except Exception:
+        return default
+
+
+def set_meta(key, value):
+    """写入 service_meta 中的服务级状态文本（upsert）。"""
+    with _lock, connx() as c:
+        c.execute(
+            "INSERT INTO service_meta(key,value,updated) VALUES(?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated=excluded.updated",
+            (str(key), str(value if value is not None else ""), now()))
 
 def del_pan_sub(sid):
     with _lock, connx() as c:

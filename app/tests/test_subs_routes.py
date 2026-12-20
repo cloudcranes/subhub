@@ -110,20 +110,21 @@ def test_sub_list(env, monkeypatch):
 
 
 # ── 5. 订阅 CRUD ───────────────────────────────────────────────────────
-def test_create_valid(env, monkeypatch):
-    monkeypatch.setattr(env.rulesets, "validate", lambda e: (True, ""))
-    monkeypatch.setattr(env.db, "add_pan_sub", lambda *a, **k: 42)
+def test_create_disabled(env, monkeypatch):
+    # v2.57.0：订阅统一由 MoviePilot 管理，创建接口 403 且不写库。
+    called = []
+    monkeypatch.setattr(env.db, "add_pan_sub", lambda *a, **k: called.append(1) or 42)
     ret, h = _call(env, "/api/pan/subscriptions", "POST",
                    body={"name": "n", "keyword": "k"})
-    assert ret is True and h.code == 200 and h.obj == {"id": 42}
+    assert ret is True and h.code == 403 and h.obj["ok"] is False
+    assert "MoviePilot" in h.obj["error"]
+    assert called == []
 
 
-def test_create_filter_expr_400(env, monkeypatch):
-    monkeypatch.setattr(env.rulesets, "validate", lambda e: (False, "bad token"))
+def test_create_filter_expr_still_disabled(env):
     ret, h = _call(env, "/api/pan/subscriptions", "POST",
                    body={"name": "n", "keyword": "k", "filter_expr": "x &&"})
-    assert ret is True and h.code == 400
-    assert "filter_expr" in h.obj["error"]
+    assert ret is True and h.code == 403 and "MoviePilot" in h.obj["error"]
 
 
 def test_update_filter_expr_400(env, monkeypatch):
@@ -133,10 +134,30 @@ def test_update_filter_expr_400(env, monkeypatch):
     assert ret is True and h.code == 400
 
 
-def test_delete(env, monkeypatch):
-    monkeypatch.setattr(env.db, "del_pan_sub", lambda sid: None)
+def test_update_mp_managed_fields_403(env):
+    for field, val in (("name", "x"), ("enabled", 1), ("archived", 1),
+                       ("tmdb_id", 1), ("season", 2), ("media_type", "movie")):
+        ret, h = _call(env, "/api/pan/subscriptions/1000", "POST", body={field: val})
+        assert ret is True and h.code == 403 and h.obj["ok"] is False
+        assert "MoviePilot" in h.obj["error"]
+
+
+def test_update_local_transfer_fields_ok(env, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(env.db, "get_pan_sub", lambda sid: {"id": sid, "media_type": "tv"})
+    monkeypatch.setattr(env.db, "update_pan_sub", lambda sid, **kw: seen.update({"sid": sid, **kw}))
+    ret, h = _call(env, "/api/pan/subscriptions/1000", "POST",
+                   body={"keyword": "kw2", "category": "日番", "interval_hours": 6})
+    assert ret is True and h.code == 200 and h.obj["ok"] is True
+    assert seen == {"sid": 1000, "keyword": "kw2", "category": "日番", "interval_hours": 6}
+
+
+def test_delete_disabled(env, monkeypatch):
+    called = []
+    monkeypatch.setattr(env.db, "del_pan_sub", lambda sid: called.append(sid))
     ret, h = _call(env, "/api/pan/subscriptions/123", "DELETE")
-    assert ret is True and h.code == 200 and h.obj == {"ok": True}
+    assert ret is True and h.code == 403 and h.obj["ok"] is False
+    assert "MoviePilot" in h.obj["error"] and called == []
 
 
 # ── 6. 运行 / 预演 ─────────────────────────────────────────────────────
@@ -266,20 +287,22 @@ def test_batch_run(env, monkeypatch):
     assert h.obj["ok"] is True and sorted(h.obj["started"]) == [1000, 1001]
 
 
-def test_batch_enable(env, monkeypatch):
-    monkeypatch.setattr(env.db, "set_pan_subs_enabled", lambda ids, on: len(ids))
+def test_batch_enable_disabled(env, monkeypatch):
+    called = []
+    monkeypatch.setattr(env.db, "set_pan_subs_enabled", lambda ids, on: called.append((ids, on)))
     ret, h = _call(env, "/api/pan/subscriptions/batch/enable", "POST",
                    body={"ids": [1000, 1001], "enabled": 0})
-    assert ret is True and h.code == 200
-    assert h.obj["ok"] is True and h.obj["updated"] == 2 and h.obj["enabled"] == 0
+    assert ret is True and h.code == 403 and h.obj["ok"] is False
+    assert "MoviePilot" in h.obj["error"] and called == []
 
 
-def test_batch_delete(env, monkeypatch):
-    monkeypatch.setattr(env.db, "delete_pan_subs", lambda ids: len(ids))
+def test_batch_delete_disabled(env, monkeypatch):
+    called = []
+    monkeypatch.setattr(env.db, "delete_pan_subs", lambda ids: called.append(ids))
     ret, h = _call(env, "/api/pan/subscriptions/batch/delete", "POST",
                    body={"ids": [1000, 1001, 1002]})
-    assert ret is True and h.code == 200
-    assert h.obj["ok"] is True and h.obj["deleted"] == 3
+    assert ret is True and h.code == 403 and h.obj["ok"] is False
+    assert "MoviePilot" in h.obj["error"] and called == []
 
 
 # ── 9. 停止 ───────────────────────────────────────────────────────────
@@ -319,30 +342,17 @@ def test_export(env, monkeypatch):
     assert h.obj["count"] == 2 and "filter_expr" in h.obj["items"][0]
 
 
-def test_import(env):
-    # 走真实临时库事务；空 cron / 合法条目应 created=1, ok=True
+def test_import_disabled(env):
     ret, h = _call(env, "/api/pan/subscriptions/import", "POST",
                    body={"items": [{"name": "imp1", "keyword": "kw1",
                                     "category": "日番", "filter_expr": "4K"}]})
-    assert ret is True and h.code == 200
-    assert h.obj["ok"] is True and h.obj["created"] == 1
+    assert ret is True and h.code == 403 and h.obj["ok"] is False
+    assert "MoviePilot" in h.obj["error"]
 
 
-def test_import_rejects_invalid_fields(env):
-    """F-P2-4：导入逐条复用创建校验（分类/媒体类型/数值范围）。"""
-    ret, h = _call(env, "/api/pan/subscriptions/import", "POST", body={"items": [
-        {"name": "bad-cat", "keyword": "k1", "category": "不存在的分类"},
-        {"name": "bad-mt", "keyword": "k2", "media_type": "film"},
-        {"name": "bad-arch", "keyword": "k3", "archived": 2},
-    ]})
-    assert ret is True and h.code == 200
-    assert h.obj["ok"] is False and h.obj["created"] == 0
-    assert len(h.obj["errors"]) == 3
-
-
-def test_import_empty_400(env):
+def test_import_empty_disabled(env):
     ret, h = _call(env, "/api/pan/subscriptions/import", "POST", body={"items": []})
-    assert ret is True and h.code == 400
+    assert ret is True and h.code == 403 and h.obj["ok"] is False
 
 
 # ── 11. detail / cron preview / discover ──────────────────────────────

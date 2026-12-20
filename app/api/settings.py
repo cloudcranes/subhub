@@ -189,6 +189,8 @@ _ENV_RANGES = {
     "JIAOFU_LOGIN_MIN_INTERVAL": (0, 86400),
     # v2.29.0：PanSou 健康摘要缓存 TTL（秒）
     "PANSOU_HEALTH_TTL": (0, 3600),
+    # v2.57.0：MoviePilot 订阅同步间隔（秒）；0 = 仅手动同步
+    "MOVIEPILOT_SYNC_INTERVAL": (0, 86400),
 }
 
 
@@ -214,7 +216,10 @@ _LOCAL_ONLY_KEYS = frozenset({"STRM_ROOT", "MIGRATE_PY", "PORT", "SUBHUB_BIND",
                               "JIAOFU_COOKIE_FILE",
                               # SEC-R5-09：URL 型键决定服务端出站目标，任意令牌持有者改成
                               # http://127.0.0.1:xxx/内网地址即可发起已认证 SSRF，改为仅回环可改。
-                              "TMDB_API_BASE"})
+                              "TMDB_API_BASE",
+                              # v2.57.0：MoviePilot 地址决定服务端出站目标且请求携带 API 令牌，
+                              # 同 TMDB_API_BASE 口径，仅本机回环可改（也可改 .env 后重启）。
+                              "MOVIEPILOT_URL"})
 # 路径形态校验走 _ENV_CHECKS（STRM_ROOT / MIGRATE_PY = _chk_abs_path_opt，见下方登记）；
 # 「谁能改」走 _LOCAL_ONLY_KEYS，两者是正交的两道门。
 
@@ -274,6 +279,24 @@ def _chk_http_url(key, sv):
         return "字段 %s 必须以 http:// 或 https:// 开头" % key
     if _has_bad_char(sv):
         return "字段 %s 不能包含空白或控制字符" % key
+    return None
+
+
+def _chk_http_url_opt(key, sv):
+    """可选 http(s) URL：允许留空（未配置），非空时必须合法。"""
+    if not sv:
+        return None
+    return _chk_http_url(key, sv)
+
+
+def _chk_mp_token(key, sv):
+    """MoviePilot API 令牌：允许留空；非空时不能含空白或控制字符。"""
+    if not sv:
+        return None
+    if _has_bad_char(sv):
+        return "字段 %s 不能包含空白或控制字符" % key
+    if "&" in sv or "#" in sv:
+        return "字段 %s 不能包含 & 或 #" % key
     return None
 
 
@@ -343,6 +366,9 @@ for _k in _ENV_REL_PATHS:
 _ENV_CHECKS["SUBHUB_BIND"] = _chk_host
 # v2.25.2：TMDB API 地址必须是 http(s) URL（允许 http 以便临时绕开出站 HTTPS 抖动）
 _ENV_CHECKS["TMDB_API_BASE"] = _chk_http_url
+# v2.57.0：MoviePilot 订阅来源配置
+_ENV_CHECKS["MOVIEPILOT_URL"] = _chk_http_url_opt
+_ENV_CHECKS["MOVIEPILOT_API_TOKEN"] = _chk_mp_token
 
 # v2.28.1：教父 Cookie 文件（允许留空，非空必须是绝对路径）
 _ENV_CHECKS["JIAOFU_COOKIE_FILE"] = _chk_abs_path_opt

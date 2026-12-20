@@ -50,25 +50,17 @@ def test_find_pan_sub_dups_by_name_and_tmdb(fresh_db):
     assert fresh_db.find_pan_sub_dups(name="银魂", category="国漫", media_type="tv") == []
 
 
-def test_create_rejects_duplicate_then_allows_with_flag(fresh_db):
+def test_create_and_import_disabled_by_moviepilot(fresh_db):
+    """v2.57.0：订阅统一由 MoviePilot 管理，创建/导入不再写库。"""
     h = _H()
     subsapi.handle(h, "/api/pan/subscriptions", "POST", {},
                    {"name": "银魂", "keyword": "银魂", "category": "日番"})
-    assert h.code == 200 and h.obj.get("id")
-    first = h.obj["id"]
+    assert h.code == 403 and all(s["name"] != "银魂" for s in fresh_db.list_pan_subs())
 
     h2 = _H()
-    subsapi.handle(h2, "/api/pan/subscriptions", "POST", {},
-                   {"name": "银魂", "keyword": "银魂", "category": "日番"})
-    assert h2.code == 409
-    assert h2.obj["existing_id"] == first
-    assert "allow_duplicate" in (h2.obj.get("hint") or "")
-
-    h3 = _H()
-    subsapi.handle(h3, "/api/pan/subscriptions", "POST", {},
-                   {"name": "银魂", "keyword": "银魂", "category": "日番",
-                    "allow_duplicate": True})
-    assert h3.code == 200 and h3.obj["id"] != first
+    subsapi.handle(h2, "/api/pan/subscriptions/import", "POST", {},
+                   {"items": [{"name": "A", "keyword": "A", "category": "日番"}]})
+    assert h2.code == 403 and fresh_db.list_pan_subs() == []
 
 
 def test_duplicates_and_dedupe_endpoints(fresh_db):
@@ -167,18 +159,13 @@ def test_describe_force_bypasses_cache(monkeypatch):
 
 
 # ── 4. 批量导入夹取 ───────────────────────────────────────────────────────
-def test_import_clamps_interval_hours(fresh_db):
+def test_import_disabled(fresh_db):
     h = _H()
     subsapi.handle(h, "/api/pan/subscriptions/import", "POST", {}, {"items": [
         {"name": "A", "keyword": "A", "category": "日番", "interval_hours": 0},
-        {"name": "B", "keyword": "B", "category": "日番", "interval_hours": 999999},
-        {"name": "C", "keyword": "C", "category": "日番", "interval_hours": 6},
     ]})
-    assert h.code == 200 and h.obj["ok"] is True and h.obj["created"] == 3
-    adj = {x["name"]: (x["from"], x["to"]) for x in h.obj["adjusted"]}
-    assert adj == {"A": (0, 1), "B": (999999, 8760)}
-    by = {s["name"]: s["interval_hours"] for s in fresh_db.list_pan_subs()}
-    assert by == {"A": 1, "B": 8760, "C": 6}
+    assert h.code == 403 and h.obj["ok"] is False
+    assert fresh_db.list_pan_subs() == []
 
 
 # ── 5. cron 补跑 ─────────────────────────────────────────────────────────
@@ -262,22 +249,16 @@ def test_jobs_list_slims_heavy_detail(fresh_db):
     assert h2.code == 200 and "subs" in h2.obj["result"]
 
 
-def test_update_coerces_enabled_to_int(fresh_db):
-    """enabled 必须落库为 0/1：字符串/布尔透传会让调度 `if not enabled` 误判。"""
+def test_update_rejects_mp_managed_fields(fresh_db):
+    """v2.57.0：enabled/archived/name/season 等由 MoviePilot 管理，API 更新一律 403。"""
     sid = fresh_db.add_pan_sub("开关剧", "开关剧", "日番", "tv", 3)
-    h = _H()
-    subsapi.handle(h, "/api/pan/subscriptions/%d" % sid, "POST", {}, {"enabled": "0"})
-    assert h.code == 200
-    assert int(fresh_db.get_pan_sub(sid)["enabled"]) == 0
-
-    h = _H()
-    subsapi.handle(h, "/api/pan/subscriptions/%d" % sid, "POST", {}, {"enabled": True})
-    assert h.code == 200
-    assert int(fresh_db.get_pan_sub(sid)["enabled"]) == 1
-
-    h = _H()
-    subsapi.handle(h, "/api/pan/subscriptions/%d" % sid, "POST", {}, {"enabled": 2})
-    assert h.code == 400
+    for field, val in (("enabled", "0"), ("enabled", True), ("archived", 1),
+                       ("name", "改名"), ("season", 2)):
+        h = _H()
+        subsapi.handle(h, "/api/pan/subscriptions/%d" % sid, "POST", {}, {field: val})
+        assert h.code == 403 and h.obj["ok"] is False
+    row = fresh_db.get_pan_sub(sid)
+    assert row["name"] == "开关剧" and int(row["enabled"]) == 1 and int(row["archived"]) == 0
 
 
 # ── 8. 拼图计划 picks/episodes 对齐（max_episodes_per_run 截断依赖） ─────────

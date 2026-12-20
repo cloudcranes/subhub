@@ -24,7 +24,7 @@ function searchCard(l, i) {
   return `<div class="srcard">
     <div class="srcard-top">${poster(l, t)}<div style="min-width:0;flex:1"><div class="sr-title">${hlTitle(t, SEARCH_KW)}${l._score != null ? '<span class="sr-score">匹配 ' + Math.round(l._score) + '</span>' : ''}</div><div class="sr-meta">${esc(sourceLabel(l))}${l.pwd ? ' · 提取码 ' + esc(l.pwd) : ''}</div></div></div>
     ${l.desc ? `<div class="small">${esc(clip(l.desc, 100))}</div>` : ''}
-    <div class="sr-foot"><select id="srcat${i}" aria-label="分类" style="max-width:120px;padding:6px 8px;font-size:12px">${catOptions()}</select><button class="btn-mini" onclick="searchPreview(${i})">预览</button><button class="btn-mini" onclick="subFromResult(${i})">建订阅</button><button class="act" style="padding:6px 11px;font-size:12px" onclick="transShare(${i},this)">转存</button></div>
+    <div class="sr-foot"><select id="srcat${i}" aria-label="分类" style="max-width:120px;padding:6px 8px;font-size:12px">${catOptions()}</select><button class="btn-mini" onclick="searchPreview(${i})">预览</button><button class="act" style="padding:6px 11px;font-size:12px" onclick="transShare(${i},this)">转存</button></div>
   </div>`;
 }
 function searchSrcNoteHtml() {
@@ -61,15 +61,6 @@ function renderSearch() {
   if (note) { const el = $('#searchSrcNote'); if (el) el.setAttribute('data-src-note', '1'); }
 }
 let TMCAND = [], TMPICK = -1, SEARCH_CTX = null;
-function subTitleWithYear(title, year) {
-  const t = String(title == null ? '' : title).trim();
-  const y = String(year == null ? '' : year).trim();
-  if (!t) return '';
-  if (!/^(?:19|20)\d{2}$/.test(y)) return t;
-  if (/[（(]\s*(?:19|20)\d{2}\s*[)）]\s*$/.test(t)) return t;
-  return t + ' (' + y + ')';
-}
-
 function tmdbCard(c, i) {
   const t = c.title || c.original_title || '未知条目';
   const mt = c.media_type === 'movie' ? '电影' : '剧集';
@@ -79,13 +70,13 @@ function tmdbCard(c, i) {
   return `<div class="srcard" data-tmdb="${esc(String(c.id))}">
     <div class="srcard-top"><div class="poster poster-sm">${img}</div><div style="min-width:0;flex:1"><div class="sr-title">${esc(t)}${yr}</div><div class="sr-meta">${mt}${vote} · TMDB #${esc(String(c.id))}</div></div></div>
     ${c.overview ? `<div class="small" style="margin-top:4px">${esc(clip(c.overview, 90))}</div>` : ''}
-    <div class="sr-foot"><button class="btn-mini" onclick="tmdbSearch123(${i},this)">搜索 123 资源</button><button class="act" style="padding:6px 11px;font-size:12px" onclick="tmdbSub(${i},this)">订阅此条目</button></div>
+    <div class="sr-foot"><button class="btn-mini" onclick="tmdbSearch123(${i},this)">搜索 123 资源</button></div>
   </div>`;
 }
 function renderTmdb() {
   const box = $('#tmdbres'); if (!box) return;
   if (!TMCAND.length) { box.innerHTML = ''; return; }
-  box.innerHTML = `<div class="small" style="margin:12px 0 6px">TMDB 匹配到 ${TMCAND.length} 个条目，先选一个再搜资源 / 建订阅：</div>`
+  box.innerHTML = `<div class="small" style="margin:12px 0 6px">TMDB 匹配到 ${TMCAND.length} 个条目，先选一个再搜资源：</div>`
     + '<div class="srgrid">' + TMCAND.map(tmdbCard).join('') + '</div>';
 }
 async function doSearch(btn) {
@@ -133,24 +124,6 @@ async function tmdbSearch123(i, btn) {
       await search123(alt);
     }
   } finally { if (btn) setBusy(btn, false); }
-}
-function tmdbSub(i, btn) {
-  const c = TMCAND[i]; if (!c) return;
-  const t = c.title || c.original_title || '';
-  const pnVal = subTitleWithYear(t, c.year);
-  openAddSub();
-  setTimeout(() => {
-    const pn = $('#pn'); if (pn) pn.value = pnVal;
-    const pk = $('#pk'); if (pk) pk.value = t;
-    const mt = c.media_type === 'movie' ? 'movie' : 'tv';
-    const pmt = $('#pmt'); if (pmt) pmt.value = mt;
-    if (typeof syncSeasonField === 'function') syncSeasonField();
-    if (typeof syncMtSeg === 'function') syncMtSeg();
-    const pf = $('#ptmdb'); if (pf) pf.value = String(c.id);
-    autoPickCat(t, mt, c.id);
-    if (typeof syncSubPreview === 'function') syncSubPreview();
-    if (pn) pn.focus();
-  }, 60);
 }
 async function search123(kw) {
   kw = (kw || '').trim();
@@ -318,7 +291,7 @@ async function manualShare(btn) {
   if (el) el.innerHTML = '<option value="">选择分类（留空自动识别）</option>' + CATS.map(c => `<option value="${attr(c)}">${esc(c)}</option>`).join('');
 })();
 
-/* ── v2.14.0 搜索增强：排序 / 高亮 / 一键建订阅 ── */
+/* ── v2.14.0 搜索增强：排序 / 高亮 ── */
 function _kwTokens(kw) {
   return String(kw || '').toLowerCase().split(/[\s,，、+/|·:：;；\-—_()（）\[\]【】]+/).filter(Boolean);
 }
@@ -363,34 +336,6 @@ function hlTitle(t, kw) {
     return segs.map((seg, i) => i % 2 ? '<mark class="hl">' + esc(seg) + '</mark>' : esc(seg)).join('');
   } catch (x) { return esc(raw); }
 }
-async function subFromResult(i) {
-  const l = SEARCH[i]; if (!l) return;
-  const c = SEARCH_CTX || ((TMPICK >= 0 && TMCAND[TMPICK]) ? TMCAND[TMPICK] : null);
-  const base = (c && (c.title || c.original_title)) || l.title || l.note || '';
-  const year = c ? (c.year || '') : '';
-  const title = subTitleWithYear(base, year);
-  const mt = c ? (c.media_type === 'movie' ? 'movie' : 'tv') : '';
-  const tid = c ? (c.id || 0) : 0;
-  let cat = ($('#srcat' + i) && $('#srcat' + i).value) || '';
-  if (!cat) { cat = await guessCat(base, mt, tid); const s = $('#srcat' + i); if (s && cat) s.value = cat; }
-  openAddSub();
-  setTimeout(() => {
-    const pn = $('#pn'); if (pn) pn.value = title;
-    const pk = $('#pk'); if (pk) pk.value = base;
-    const pc = $('#pc'); if (pc && cat) pc.value = cat;
-    if (mt) {
-      const pmt = $('#pmt'); if (pmt) pmt.value = mt;
-      if (typeof syncSeasonField === 'function') syncSeasonField();
-      if (typeof syncMtSeg === 'function') syncMtSeg();
-    }
-    if (tid) { const pf = $('#ptmdb'); if (pf) pf.value = String(tid); }
-    if (typeof syncSubPreview === 'function') syncSubPreview();
-    if (pn) pn.focus();
-  }, 60);
-}
-
-/* ── v2.14.0 发现榜单（TMDB 热门/正在播出/最多人看） ── */
-let DISC_KIND = 'trending', DISC_MEDIA = 'all', DISC_PAGE = 0, DISC_ITEMS = [], DISC_TP = 0, DISC_LOADING = false, DISC_GEN = 0;
 function setDiscoverMedia(m, btn) {
   DISC_MEDIA = m;
   pressSync($$('#discTypes .chip'), btn);
@@ -442,14 +387,12 @@ async function loadDiscover(more) {
     if (g && !DISC_ITEMS.length) stateView(g, {error: e, retry: () => loadDiscover(), text: '榜单加载失败：' + e.message});
   } finally { if (_gen === DISC_GEN) DISC_LOADING = false; }
 }
-const DICON_SUB = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
 const DICON_SEARCH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.2-4.2"/></svg>';
 function discoverCard(c, i) {
   const t = c.title || c.original_title || '未知';
   const img = c.poster ? `<img src="${attr(c.poster)}" alt="" loading="lazy" onerror="this.remove()">` : esc(t.slice(0, 1));
   const vote = c.vote_average ? (' · ★' + c.vote_average) : '';
   return `<div class="discard" tabindex="0" role="button" aria-label="查看 ${attr(t)} 详情" onclick="openDiscDetail(${i})" onkeydown="if(event.target===event.currentTarget&&(event.key==='Enter'||event.key===' ')){event.preventDefault();openDiscDetail(${i})}"><div class="dposter">${img}<span class="drank">#${i + 1}</span>
-      <button class="dact dact-l" onclick="event.stopPropagation();discSub(${i})" title="订阅" aria-label="订阅">${DICON_SUB}</button>
       <button class="dact dact-r" onclick="event.stopPropagation();discSearch(${i})" title="搜资源" aria-label="搜资源">${DICON_SEARCH}</button></div>
     <div class="dbody"><div class="dtitle" title="${attr(t)}">${esc(t)}</div>
     <div class="dmeta">${c.media_type === 'movie' ? '电影' : '剧集'}${c.year ? ' · ' + esc(c.year) : ''}${vote}</div></div></div>`;
@@ -491,28 +434,9 @@ function discDetailHTML(d, c, i) {
     + ((d.original_title && d.original_title !== title) ? '<div class="small">原名：' + esc(d.original_title) + '</div>' : '')
     + (seasons ? '<div class="dd-seasons"><h4>季集</h4>' + seasons + '</div>' : '')
     + '<div class="form-actions" style="margin-top:14px"><button class="ghost" onclick="closeDrawer()">关闭</button>'
-    + '<button class="ghost" onclick="closeDrawer();discSearch(' + i + ')">搜资源</button>'
-    + '<button class="act" onclick="closeDrawer();discSub(' + i + ',\'' + esc(String(d.year || '')) + '\')">订阅</button></div></div>';
+    + '<button class="ghost" onclick="closeDrawer();discSearch(' + i + ')">搜资源</button></div></div>';
 }
 function renderDiscover() { const g = $('#discoverGrid'); if (g) g.innerHTML = DISC_ITEMS.map(discoverCard).join(''); }
-function discSub(i, year) {
-  const c = DISC_ITEMS[i]; if (!c) return;
-  const t = c.title || c.original_title || '';
-  const pnVal = subTitleWithYear(t, year || c.year);
-  openAddSub();
-  setTimeout(() => {
-    const pn = $('#pn'); if (pn) pn.value = pnVal;
-    const pk = $('#pk'); if (pk) pk.value = t;
-    const mt = c.media_type === 'movie' ? 'movie' : 'tv';
-    const pmt = $('#pmt'); if (pmt) pmt.value = mt;
-    if (typeof syncSeasonField === 'function') syncSeasonField();
-    if (typeof syncMtSeg === 'function') syncMtSeg();
-    const pf = $('#ptmdb'); if (pf) pf.value = String(c.id || '');
-    autoPickCat(t, mt, c.id || 0);
-    if (typeof syncSubPreview === 'function') syncSubPreview();
-    if (pn) pn.focus();
-  }, 60);
-}
 function discSearch(i) {
   const c = DISC_ITEMS[i]; if (!c) return;
   TMPICK = -1;

@@ -300,19 +300,21 @@ def test_api_episode_corrections_list_delete(fresh_db):
 
 
 def test_api_subscription_season_map_validate_and_export(fresh_db):
-    h = _call("/api/pan/subscriptions", "POST", {},
-              {"name": "季图剧", "keyword": "季图剧", "category": "日番",
-               "season_map": "1:28, 2:10"})
-    assert h.code == 200, h.obj
-    sid = int(h.obj["id"])
-    assert fresh_db.get_pan_sub(sid)["season_map"] == '{"1":28,"2":10}'
-    bad = _call("/api/pan/subscriptions", "POST", {},
-                {"name": "坏图", "keyword": "坏图", "category": "日番",
-                 "season_map": "bad"})
+    # v2.57.0：订阅创建归 MoviePilot，season_map 通过更新接口校验/保存。
+    created = _call("/api/pan/subscriptions", "POST", {},
+                    {"name": "季图剧", "keyword": "季图剧", "category": "日番",
+                     "season_map": "1:28, 2:10"})
+    assert created.code == 403
+    sid = fresh_db.add_pan_sub("季图剧", "季图剧", "日番", "tv", 3)
+    bad = _call("/api/pan/subscriptions/%d" % sid, "POST", {},
+                {"season_map": "bad"})
     assert bad.code == 400
     upd = _call("/api/pan/subscriptions/%d" % sid, "POST", {},
-                {"season_map": "1:10"})
-    assert upd.code == 200 and fresh_db.get_pan_sub(sid)["season_map"] == '{"1":10}'
+                {"season_map": "1:28, 2:10"})
+    assert upd.code == 200 and fresh_db.get_pan_sub(sid)["season_map"] == '{"1":28,"2":10}'
+    upd2 = _call("/api/pan/subscriptions/%d" % sid, "POST", {},
+                 {"season_map": "1:10"})
+    assert upd2.code == 200 and fresh_db.get_pan_sub(sid)["season_map"] == '{"1":10}'
     exp = _call("/api/pan/subscriptions/export")
     assert exp.code == 200 and exp.obj["items"][0]["season_map"] == '{"1":10}'
 

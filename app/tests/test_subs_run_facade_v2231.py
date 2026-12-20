@@ -113,23 +113,23 @@ def test_h_transfer_stop_d28_cleanup_via_facade(monkeypatch):
     assert h.obj["scope"] == "single" and h.obj["id"] == 9
 
 
-# D4-P2-6：batch/enable 与 batch/delete 的 ids 必须是数组，字符串不得被按字符迭代误操作。
-def test_batch_delete_rejects_non_list_ids():
+# v2.57.0：订阅统一由 MoviePilot 管理，batch/enable 与 batch/delete 直接 403。
+def test_batch_delete_disabled_403():
     from api import subs_run
     h = _H()
     assert subs_run._h_batch_delete(h, "/x", "POST", {}, {"ids": "12"}, None) is True
-    assert h.code == 400 and "数组" in h.obj.get("error", "")
+    assert h.code == 403 and "MoviePilot" in h.obj.get("error", "")
 
 
-def test_batch_enable_rejects_non_list_ids():
+def test_batch_enable_disabled_403():
     from api import subs_run
     h = _H()
     assert subs_run._h_batch_enable(h, "/x", "POST", {}, {"ids": "12"}, None) is True
-    assert h.code == 400 and "数组" in h.obj.get("error", "")
+    assert h.code == 403 and "MoviePilot" in h.obj.get("error", "")
 
 
-def test_batch_delete_missing_ids_rejected():
+def test_batch_delete_missing_ids_still_403():
     from api import subs_run
     h = _H()
     subs_run._h_batch_delete(h, "/x", "POST", {}, {}, None)
-    assert h.code == 400
+    assert h.code == 403 and "MoviePilot" in h.obj.get("error", "")
