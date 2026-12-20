@@ -1,21 +1,17 @@
 # -*- coding: utf-8 -*-
-"""2.35.1 回归：CD2 等待台账、转移目录分层、取消与通知口径。
+"""2.35.1 回归：转移目录分层、取消与通知口径。
 
-覆盖本次线上复核的第 2、6 项及同一链路的前置修复：
-- 磁力移入转移目录后台账记 moved（短冷却），CD2 上传失败可重试；
+覆盖同一链路的前置修复：
 - 转移目录按分类/剧名分层，并保留 123 已有 show_dir 原文；
 - 整季包内未进 name_map 的字幕等文件随包移走；
-- 订阅停止后不再新起磁力下载；
-- 空壳 strm 目录不能遮蔽真实目录。
+- 空壳 strm 目录不能遮蔽真实目录；
+- 磁力下载环境类错误分类。
 """
 import os
-import time
 
 import pytest
 
-from core import config
-from services import magnet_download, qbt_local, strm, sub_magnet, substat
-from services import transfer as T
+from services import magnet_download, qbt_local, strm, substat
 
 
 # ── 转移目录分层 ──────────────────────────────────────────────────────────
@@ -73,150 +69,6 @@ def test_override_plan_keeps_show_dir_and_recomputes_target():
     assert p2["show"] == "大理寺日志" and p2["year"] == "2020"
     assert p2["show_dir"] == "大理寺日志（2020）"
     assert p2["target_name"] == "大理寺日志 (2020) - S01E05 [1080p].mkv"
-
-
-# ── 台账 moved ────────────────────────────────────────────────────────────
-
-def test_magnet_moved_ttl_expires_but_ok_does_not(fresh_db):
-    h = "d" * 40
-    fresh_db.magnet_mark(5, h, "剧 S01E01", "moved", 1, 1)
-    seen, st = fresh_db.magnet_seen(5, h, moved_ttl_hours=12)
-    assert seen is True and st == "moved"
-    with fresh_db.connx() as c:
-        c.execute("UPDATE magnet_ledger SET ts=? WHERE sid=? AND info_hash=?",
-                  (time.strftime("%Y-%m-%d %H:%M:%S",
-                                 time.localtime(time.time() - 13 * 3600)), 5, h))
-    assert fresh_db.magnet_seen(5, h, moved_ttl_hours=12)[0] is False
-
-    h2 = "e" * 40
-    fresh_db.magnet_mark(5, h2, "剧 S01E02", "ok", 1, 2)
-    with fresh_db.connx() as c:
-        c.execute("UPDATE magnet_ledger SET ts=? WHERE sid=? AND info_hash=?",
-                  (time.strftime("%Y-%m-%d %H:%M:%S",
-                                 time.localtime(time.time() - 13 * 3600)), 5, h2))
-    # ok 仍是 720h：已确认入库的记录不因 moved 的短冷却被误放行。
-    assert fresh_db.magnet_seen(5, h2)[0] is True
-
-
-def _plan(episodes=("S01E01",)):
-    eps = list(episodes)
-    magnets = [{"title": "剧 %s" % lb,
-                "magnet": "magnet:?xt=urn:btih:" + ("%040d" % (i + 1)),
-                "info_hash": "%040d" % (i + 1), "episodes": [lb], "season": 1,
-                "episode": i + 1, "pack": False, "files": []}
-               for i, lb in enumerate(eps)]
-    return {
-        "ok": True, "dry": False, "target_name": "剧", "show_dir": "剧 (2026)",
-        "missing": eps, "covered": eps,
-        "missing_count": len(eps), "still_missing": [],
-        "existing": [], "existing_count": 0,
-        "magnet": magnets,
-        "shares": [], "shares_count": 0, "ranking": [], "via": "magnet",
-        "ledger_skipped": 0, "msg": "磁力源 · 教父 · 可补 %d 集" % len(eps),
-    }
-
-
-def _sub():
-    return {"id": 7, "name": "剧", "keyword": "剧", "category": "日番", "season": 1}
-
-
-def test_apply_success_marks_moved_and_done(fresh_db, monkeypatch):
-    monkeypatch.setattr(sub_magnet, "plan_for_sub", lambda sub, apply=True: _plan())
-    monkeypatch.setattr(
-        sub_magnet.magnet_download, "run_job",
-        lambda *a, **k: {"ok": True, "msg": "已移入转移目录，等待 CD2 上传 123",
-                        "labels": ["S01E01"], "detail": {"phase": "qbt_done"}})
-    r = sub_magnet.apply_for_sub(_sub())
-    assert r["ok"] is True and r["moved"] == ["S01E01"] and r["moved_count"] == 1
-    assert "等待 CD2 上传" in r["msg"]
-    seen, st = fresh_db.magnet_seen(7, "%040d" % 1, moved_ttl_hours=12)
-    assert seen is True and st == "moved"
-    jobs = [j for j in fresh_db.list_jobs(50) if j.get("kind") == "magnet"]
-    assert jobs and jobs[0]["status"] == "done"
-
-
-def test_apply_partial_success_is_ok(fresh_db, monkeypatch):
-    monkeypatch.setattr(sub_magnet, "plan_for_sub",
-                        lambda sub, apply=True: _plan(("S01E01", "S01E02")))
-    seq = iter([{"ok": True, "labels": ["S01E01"]},
-                {"ok": False, "error": "boom"}])
-    monkeypatch.setattr(sub_magnet.magnet_download, "run_job",
-                        lambda *a, **k: next(seq))
-    r = sub_magnet.apply_for_sub(_sub())
-    assert r["ok"] is True and r["partial"] is True
-    assert r["moved_count"] == 1 and r["errors"][0]["error"] == "boom"
-
-
-def test_apply_cancel_before_first_magnet(fresh_db, monkeypatch):
-    called = []
-    monkeypatch.setattr(sub_magnet, "plan_for_sub", lambda sub, apply=True: _plan())
-    monkeypatch.setattr(sub_magnet.magnet_download, "run_job",
-                        lambda *a, **k: called.append(1) or {"ok": True})
-    r = sub_magnet.apply_for_sub(_sub(), cancel=lambda: True)
-    assert r["stopped"] is True and called == []
-    assert not [j for j in fresh_db.list_jobs(50) if j.get("kind") == "magnet"]
-
-
-def test_apply_passes_cancel_to_run_job(fresh_db, monkeypatch):
-    seen = {}
-    monkeypatch.setattr(sub_magnet, "plan_for_sub", lambda sub, apply=True: _plan())
-
-    def _run(*a, **k):
-        seen["cancel"] = k.get("cancel")
-        return {"ok": True, "labels": ["S01E01"]}
-
-    monkeypatch.setattr(sub_magnet.magnet_download, "run_job", _run)
-    sub_magnet.apply_for_sub(_sub(), cancel=lambda: False)
-    assert callable(seen.get("cancel")) and seen["cancel"]() is False
-
-
-def test_magnet_apply_skips_when_cancelled(monkeypatch):
-    called = []
-    monkeypatch.setattr(T, "is_cancelled", lambda key=None: True)
-    from services import sub_magnet as sm
-    monkeypatch.setattr(sm, "apply_for_sub", lambda *a, **k: called.append(1))
-    assert T._magnet_apply({"id": 1, "name": "剧"}) is None
-    assert called == []
-
-
-def test_magnet_apply_passes_cancel(monkeypatch):
-    seen = {}
-    monkeypatch.setattr(T, "is_cancelled", lambda key=None: False)
-    from services import sub_magnet as sm
-    monkeypatch.setattr(
-        sm, "apply_for_sub",
-        lambda sub, job_id=None, cancel=None: seen.update(cancel=cancel) or {"ok": True})
-    assert T._magnet_apply({"id": 1, "name": "剧"}) == {"ok": True}
-    assert callable(seen["cancel"]) and seen["cancel"]() is False
-
-
-# ── 等待文案 / 开关 / infra ───────────────────────────────────────────────
-
-def test_pending_plan_message_distinguishes_moved(fresh_db, monkeypatch):
-    item = {"title": "剧 S01E01 1080p.mkv",
-            "magnet": "magnet:?xt=urn:btih:" + "a" * 40,
-            "info_hash": "a" * 40, "size_bytes": 1, "seeders": 1, "files": []}
-    monkeypatch.setitem(config.ENV, "MAGNET_SEARCH_ENABLED", "1")
-    monkeypatch.setattr(sub_magnet.qbt_local, "enabled", lambda: True)
-    monkeypatch.setattr(sub_magnet.episodes, "resolve_show_dir",
-                        lambda category, name: (None, name))
-    monkeypatch.setattr(sub_magnet.magnet_search, "search",
-                        lambda q, limit=50, season=0: {"ok": True, "items": [item]})
-    fresh_db.magnet_mark(7, "a" * 40, "某剧 S01E01", "moved", 1, 1)
-    sub = {"id": 7, "name": "某剧", "keyword": "某剧", "category": "日番", "season": 1}
-    p = sub_magnet.plan_for_sub(sub, apply=False)
-    assert p and p.get("pending_ledger") is True
-    assert "CD2 上传" in p.get("msg")
-
-
-def test_enabled_requires_qbt(monkeypatch):
-    monkeypatch.setitem(config.ENV, "MAGNET_SEARCH_ENABLED", "1")
-    monkeypatch.setattr(sub_magnet.qbt_local, "enabled", lambda: False)
-    assert sub_magnet._enabled() is False
-    monkeypatch.setattr(sub_magnet.qbt_local, "enabled", lambda: True)
-    assert sub_magnet._enabled() is True
-    monkeypatch.setitem(config.ENV, "MAGNET_SEARCH_ENABLED", "0")
-    assert sub_magnet._enabled() is False
 
 
 @pytest.mark.parametrize("msg", [

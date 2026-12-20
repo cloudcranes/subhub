@@ -8,7 +8,6 @@
 - 目录匹配 dir_match_rank / pick_existing_dir（同剧同年优先，不跨年份合并）
 - transfer._sub_target_name / _apply_movie 目标名补年份
 - episodes.resolve_show_dir_multi 带年份目标的匹配
-- sub_magnet._show_dir / _target_name 磁力落点补年份
 - 前端 search.js / subs.js 订阅入口预填年份
 """
 import json
@@ -18,7 +17,7 @@ import subprocess
 
 import pytest
 
-from services import episodes, normalize, sub_magnet, tmdb
+from services import episodes, normalize, tmdb
 from services import transfer as T
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -118,29 +117,6 @@ def test_apply_movie_uses_canonical_target_name(monkeypatch):
     r = T._apply_movie(sub, [tree], "007 无暇赴死", [])
     assert seen["target"] == "007 无暇赴死 (2021)"
     assert r["ok"] is True
-
-
-# ── 磁力落点 ──────────────────────────────────────────────────────────────
-def test_sub_magnet_show_dir_uses_canonical_name_when_no_existing_dir(monkeypatch):
-    monkeypatch.setattr(tmdb, "details", lambda *a, **k: {"year": "2020"})
-    monkeypatch.setattr(sub_magnet.episodes, "resolve_show_dir", lambda c, n: (None, n))
-    sub = {"name": "有药", "keyword": "有药", "category": "国漫", "media_type": "tv", "tmdb_id": 105929}
-    assert sub_magnet._show_dir(sub) == "有药 (2020)"
-
-
-def test_sub_magnet_show_dir_prefers_existing_yearless_dir(monkeypatch):
-    monkeypatch.setattr(tmdb, "details", lambda *a, **k: {"year": "2020"})
-    monkeypatch.setattr(sub_magnet.episodes, "resolve_show_dir", lambda c, n: ("fid", "有药"))
-    sub = {"name": "有药", "keyword": "有药", "category": "国漫", "media_type": "tv", "tmdb_id": 105929}
-    assert sub_magnet._show_dir(sub) == "有药"
-
-
-def test_sub_magnet_target_name_has_year_from_show_dir(monkeypatch):
-    monkeypatch.setattr(tmdb, "details", lambda *a, **k: {"year": "2020"})
-    sub = {"name": "有药", "keyword": "有药", "category": "国漫", "media_type": "tv",
-           "tmdb_id": 105929, "quality": "1080p"}
-    out = sub_magnet._target_name(sub, "有药 (2020)", 2, 1, "有药.S02E01.1080p.mkv")
-    assert out == "有药 (2020) - S02E01 [1080p].mkv"
 
 
 # ── 前端：订阅入口预填年份 ────────────────────────────────────────────────

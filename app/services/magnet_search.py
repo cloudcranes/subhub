@@ -202,7 +202,7 @@ def _item(title, magnet, info_hash, size_bytes=0, seeders=0, leechers=0,
         "source": source,
         "category": str(category or ""),
         "pub_date": str(pub_date or ""),
-        # 整季包：种子内文件清单 [{name,size_bytes}]，用于按集补缺（见 services/sub_magnet.py）
+        # 整季包：种子内文件清单 [{name,size_bytes}]，用于按集识别与筛选
         "files": [f for f in (files or []) if isinstance(f, dict)],
     }
 

@@ -1,19 +1,18 @@
 """v2.31.28 订阅流程加固回归。
 
-覆盖本次审计发现并修复的六类问题：
-1. 磁力补集幂等台账（magnet_ledger）：TTL 窗口、ok 粘滞、plan 跳过、skipped 不计失败；
-2. 创建期重复订阅去重（409 / allow_duplicate）与 /duplicates、/dedupe 端点；
-3. 季号严格解析 `_season_or_none`：Season 0 不被 `or 1` 吞掉，Extras 继承父季；
-4. `describe(force=True)` 跳过缓存读（_auto_archive 用当轮盘面判定）；
-5. 批量导入 interval_hours 夹取；
-6. cron 补跑窗口（tick 漂移跨过整分钟不再整点漏跑）。
+覆盖本次审计发现并修复的问题：
+1. 创建期重复订阅去重（409 / allow_duplicate）与 /duplicates、/dedupe 端点；
+2. 季号严格解析 `_season_or_none`：Season 0 不被 `or 1` 吞掉，Extras 继承父季；
+3. `describe(force=True)` 跳过缓存读（_auto_archive 用当轮盘面判定）；
+4. 批量导入 interval_hours 夹取；
+5. cron 补跑窗口（tick 漂移跨过整分钟不再整点漏跑）。
 """
 import json
 import time
 
 from api import subs as subsapi
-from core import config, db
-from services import episodes, normalize, schedule, sub_magnet, substat
+from core import config
+from services import episodes, normalize, schedule, substat
 
 
 class _H:
@@ -32,92 +31,6 @@ def _sub(**kw):
             "max_episodes_per_run": 0}
     base.update(kw)
     return base
-
-
-def _item(title, ih, magnet="magnet:?xt=urn:btih:" + "a" * 40):
-    return {"title": title, "magnet": magnet, "info_hash": ih,
-            "size_bytes": 1_000_000, "size_text": "1MB", "seeders": 10,
-            "source": "jiaofu", "category": "教父"}
-
-
-def _patch_search(monkeypatch, items):
-    monkeypatch.setitem(config.ENV, "MAGNET_SEARCH_ENABLED", "1")
-    monkeypatch.setattr(sub_magnet.qbt_local, "enabled", lambda: True)
-    monkeypatch.setattr(sub_magnet.episodes, "resolve_show_dir",
-                        lambda category, name: (None, name))
-    monkeypatch.setattr(sub_magnet.episodes, "existing_episodes", lambda c, n: set())
-    monkeypatch.setattr(sub_magnet.magnet_search, "search",
-                        lambda q, limit=50, season=0: {"ok": True, "items": items,
-                                                       "errors": []})
-
-
-# ── 1. 磁力幂等台账 ────────────────────────────────────────────────────────
-def test_magnet_ledger_ttl_and_ok_sticky(fresh_db):
-    h = "a" * 40
-    assert fresh_db.magnet_mark(1, h, "剧 S01E01", "submitted", 1, 1, job_id=9) is True
-    seen, st = fresh_db.magnet_seen(1, h, ttl_hours=24)
-    assert seen is True and st == "submitted"
-
-    # ok 记录不会被后续 submitted 覆盖（成功粘滞）
-    h2 = "b" * 40
-    fresh_db.magnet_mark(1, h2, "剧 S01E02", "ok")
-    fresh_db.magnet_mark(1, h2, "剧 S01E02", "submitted")
-    assert fresh_db.magnet_seen(1, h2)[1] == "ok"
-
-    # ttl<=0 表示关闭冷却（MAGNET_RETRY_H=0 的语义）：一律放行
-    assert fresh_db.magnet_seen(1, h2, ttl_hours=0, ok_ttl_hours=0)[0] is False
-
-    # 台账按订阅隔离：同 hash 在别的订阅上不算提交过
-    assert fresh_db.magnet_seen(2, h)[0] is False
-    # 未知 hash
-    assert fresh_db.magnet_seen(1, "f" * 40)[0] is False
-
-
-def test_magnet_ledger_expires(fresh_db):
-    """窗口外的记录不再拦截（避免"曾经下过但库内没有"永久卡住）。"""
-    h = "c" * 40
-    fresh_db.magnet_mark(7, h, "剧", "fail")
-    seen, _ = fresh_db.magnet_seen(7, h, ttl_hours=24)
-    assert seen is True
-    # 把记录时间改到 2 天前
-    with fresh_db.connx() as c:
-        c.execute("UPDATE magnet_ledger SET ts=? WHERE sid=? AND info_hash=?",
-                  (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 48 * 3600)), 7, h))
-    assert fresh_db.magnet_seen(7, h, ttl_hours=24)[0] is False
-
-
-def test_plan_skips_ledgered_hash(fresh_db, monkeypatch):
-    _patch_search(monkeypatch, [_item("葬送的芙莉莲 S01E01 1080p.mkv", "a" * 40)])
-    fresh_db.magnet_mark(5, "a" * 40, "葬送的芙莉莲 S01E01", "submitted")
-    p = sub_magnet.plan_for_sub(_sub(), apply=False)
-    assert p and p.get("pending_ledger") is True
-    assert p.get("ledger_skipped") == 1
-    assert p.get("magnet") in ([], None)
-    # 换一条订阅（id 不同）不受影响
-    p2 = sub_magnet.plan_for_sub(_sub(id=6), apply=False)
-    assert not p2.get("pending_ledger")
-    assert len(p2.get("magnet") or []) == 1
-
-
-def test_apply_for_sub_records_ledger_and_skipped_is_pending(fresh_db, monkeypatch):
-    _patch_search(monkeypatch, [_item("葬送的芙莉莲 S01E01 1080p.mkv", "a" * 40)])
-    monkeypatch.setattr(sub_magnet.magnet_download, "run_job",
-                        lambda *a, **k: {"ok": False, "skipped": True,
-                                         "error": "InfoHash aaa is already registered."})
-    r = sub_magnet.apply_for_sub(_sub())
-    assert r["ok"] is False
-    assert r["pending_magnet"] is True
-    assert r["skipped_count"] == 1
-    assert r["errors"] == []
-    assert fresh_db.magnet_seen(5, "a" * 40)[1] == "skipped"
-
-
-def test_apply_for_sub_pending_when_plan_all_ledgered(fresh_db, monkeypatch):
-    _patch_search(monkeypatch, [_item("葬送的芙莉莲 S01E01 1080p.mkv", "a" * 40)])
-    fresh_db.magnet_mark(5, "a" * 40, "x", "ok")
-    r = sub_magnet.apply_for_sub(_sub())
-    assert r["pending_magnet"] is True and r["ok"] is False
-    assert r["skipped_count"] == 1
 
 
 # ── 2. 重复订阅 ───────────────────────────────────────────────────────────
@@ -253,7 +166,7 @@ def test_describe_force_bypasses_cache(monkeypatch):
     substat._CACHE.pop(key, None)
 
 
-# ── 5. 批量导入夹取 ───────────────────────────────────────────────────────
+# ── 4. 批量导入夹取 ───────────────────────────────────────────────────────
 def test_import_clamps_interval_hours(fresh_db):
     h = _H()
     subsapi.handle(h, "/api/pan/subscriptions/import", "POST", {}, {"items": [
@@ -268,7 +181,7 @@ def test_import_clamps_interval_hours(fresh_db):
     assert by == {"A": 1, "B": 8760, "C": 6}
 
 
-# ── 6. cron 补跑 ─────────────────────────────────────────────────────────
+# ── 5. cron 补跑 ─────────────────────────────────────────────────────────
 def _ts(text):
     return time.mktime(time.strptime(text, "%Y-%m-%d %H:%M:%S"))
 
@@ -398,75 +311,6 @@ def test_infra_error_classification(monkeypatch, fresh_db, tmp_path):
     assert "无法连接本机 qBittorrent" in r2["error"]
 
 
-def test_magnet_ledger_infra_short_window(fresh_db):
-    """infra 记录不能用 24h 冷却：磁盘清理完应能尽快重试。"""
-    fresh_db.magnet_mark(7, "b" * 40, "x", "infra")
-    seen, st = fresh_db.magnet_seen(7, "b" * 40)
-    assert (seen, st) == (True, "infra")
-    # 1 小时后过期（把记录时间改早 2 小时）
-    import sqlite3
-    with sqlite3.connect(fresh_db.DB_PATH if hasattr(fresh_db, "DB_PATH") else
-                         __import__("os").environ["SUBHUB_DB"]) as c:
-        c.execute("UPDATE magnet_ledger SET ts=? WHERE info_hash=?", ("2000-01-01 00:00:00", "b" * 40))
-    assert fresh_db.magnet_seen(7, "b" * 40)[0] is False
-
-
-def test_apply_for_sub_infra_does_not_count_as_error(fresh_db, monkeypatch):
-    """环境故障：记 infra 台账、不进 errors、中断本批后续磁力。"""
-    _patch_search(monkeypatch, [_item("葬送的芙莉莲 S01E01 1080p.mkv", "c" * 40),
-                                _item("葬送的芙莉莲 S01E02 1080p.mkv", "d" * 40)])
-    calls = []
-
-    def _rj(*a, **k):
-        calls.append(a)
-        return {"ok": False, "infra": True,
-                "error": "VPS 磁盘剩余 0.2GB，低于阈值 5.0GB：已跳过下载"}
-
-    monkeypatch.setattr(sub_magnet.magnet_download, "run_job", _rj)
-    r = sub_magnet.apply_for_sub(_sub())
-    assert r["infra_error"] is True
-    assert r["errors"] == []            # 不计内容失败
-    assert r["pending_magnet"] is False
-    assert "环境故障" in r["msg"]
-    assert len(calls) == 1              # 同一环境后续磁力不再投递
-    assert fresh_db.magnet_seen(5, "c" * 40)[1] == "infra"
-
-
-def test_run_pan_infra_sets_status_without_bumping_fail_count(monkeypatch):
-    """_run_pan 收到 infra 结果：last_status=infra、fail_count 归零、30 分钟短退避。"""
-    from services import transfer
-
-    sched = {}
-
-    def _set(sid, **kw):
-        sched.update(kw)
-
-    sub = {"id": 5, "name": "葬送的芙莉莲", "category": "日番", "media_type": "tv",
-           "fail_count": 7, "last_status": "fail", "enabled": 1}
-    monkeypatch.setattr(transfer, "_sub_lock", lambda sid: __import__("threading").Lock())
-    monkeypatch.setattr(transfer.db, "get_pan_sub", lambda sid: dict(sub))
-    monkeypatch.setattr(transfer.db, "claim_pan_sub_run", lambda *a, **k: True)
-    monkeypatch.setattr(transfer.db, "set_pan_sched", _set)
-    monkeypatch.setattr(transfer.db, "add_job", lambda *a, **k: 1)
-    monkeypatch.setattr(transfer.db, "update_job", lambda *a, **k: None)
-    monkeypatch.setattr(transfer.db, "touch_pan_sub_run", lambda *a, **k: None)
-    monkeypatch.setattr(transfer.db, "release_pan_sub_run", lambda *a, **k: None)
-    monkeypatch.setattr(transfer.db, "current_owner", lambda: "test-owner")
-    monkeypatch.setattr(transfer, "is_cancelled", lambda key=None: False)
-    monkeypatch.setattr(transfer, "clear_cancel", lambda sid=None: None)
-    monkeypatch.setattr(transfer, "set_progress", lambda *a, **k: None)
-    monkeypatch.setattr(transfer, "_auto_archive", lambda sid: None)
-    monkeypatch.setattr(transfer.notify, "send", lambda *a, **k: None)
-    monkeypatch.setattr(transfer, "_transfer",
-                        lambda *a, **k: {"ok": False, "infra_error": True,
-                                         "infra_msg": "VPS 磁盘剩余 0.2GB",
-                                         "msg": "磁力补集：环境故障"})
-    transfer._run_pan(5, True, job_id=1)
-    assert sched.get("last_status") == "infra"
-    assert int(sched.get("fail_count") or 0) == 0
-    assert sched.get("next_retry")
-
-
 # ── 8. 拼图计划 picks/episodes 对齐（max_episodes_per_run 截断依赖） ─────────
 def test_plan_puzzle_keeps_picks_aligned_with_episodes(monkeypatch):
     """旧实现只 sorted(set(episodes))，picks 仍是遍历序 → 截断/缺集上报全部错位。"""
@@ -522,7 +366,6 @@ def test_plan_compute_marks_source_error_when_shareinfo_fails(monkeypatch):
     monkeypatch.setattr(ranking, "info_errors",
                         lambda: ["HTTP Error 500: Internal Server Error"])
     monkeypatch.setattr(ranking, "clear_info_errors", lambda: None)
-    monkeypatch.setattr(T, "_magnet_plan", lambda sub: None)
     monkeypatch.setattr(T, "_source_advice", lambda kw: ("", {}))
     monkeypatch.setattr(T, "_xl_stage_trees", lambda *a, **k: ([], []))
     monkeypatch.setattr(T, "_quark_primary", lambda: False)

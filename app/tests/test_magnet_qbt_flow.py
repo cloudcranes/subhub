@@ -6,7 +6,7 @@
 import json
 
 from core import config, db
-from services import magnet_download, qbt_local, sub_magnet
+from services import magnet_download, qbt_local
 
 MAGNET = "magnet:?xt=urn:btih:" + "a" * 40
 
@@ -97,34 +97,6 @@ def test_magnet_infra_error_propagates(fresh_db, monkeypatch):
     assert row.get("status") == "fail"
 
 
-def test_sub_magnet_infra_marks_ledger_and_breaks(fresh_db, monkeypatch):
-    """D4 后半：infra 失败记台账并中断本批后续磁力。"""
-    plan = {"magnet": [{"magnet": MAGNET, "title": "E01", "episodes": ["S02E01"],
-                        "info_hash": "a" * 40, "season": 2, "episode": 1},
-                       {"magnet": MAGNET.replace("a" * 40, "b" * 40), "title": "E02",
-                        "episodes": ["S02E02"], "info_hash": "b" * 40,
-                        "season": 2, "episode": 2}],
-            "show_dir": "Show (2025)", "covered": ["S02E01", "S02E02"],
-            "missing_count": 2, "existing_count": 0}
-    monkeypatch.setattr(sub_magnet, "plan_for_sub", lambda sub, apply=True: plan)
-    calls = []
-
-    def _run_once(*a, **k):
-        calls.append(a)
-        return {"ok": False, "infra": True, "error": "磁盘满"}
-
-    monkeypatch.setattr(sub_magnet.magnet_download, "run_job", _run_once)
-    marks = []
-    monkeypatch.setattr(fresh_db, "magnet_mark",
-                        lambda *a, **k: marks.append(a) or True)
-    r = sub_magnet.apply_for_sub({"id": 7, "name": "Show", "category": "欧美剧"})
-    assert len(calls) == 1, "infra 失败后应中断本批后续磁力"
-    # 提交前会先记一条 submitted；infra 失败后必须补记 infra（冷却后重试）
-    assert "infra" in [m[3] for m in marks], marks
-    assert r["infra_error"] is True
-    assert "磁盘满" in r["infra_msg"]
-
-
 # ---------------------------------------------------------------- D5
 def test_magnet_plan_override_and_pack_passthrough(fresh_db, monkeypatch):
     _enable(monkeypatch)
@@ -182,21 +154,3 @@ def test_magnet_failure_has_no_fallback_fields(fresh_db, monkeypatch):
     for key in ("fallback_from", "cd2_error", "aria2"):
         assert key not in det
 
-
-# ---------------------------------------------------------------- D8
-def test_sub_magnet_uses_magnet_kind(fresh_db, monkeypatch):
-    plan = {"magnet": [{"magnet": MAGNET, "title": "Show.S02E01",
-                        "episodes": ["S02E01"], "info_hash": "a" * 40,
-                        "season": 2, "episode": 1}],
-            "show_dir": "Show (2025)", "covered": ["S02E01", "S02E02"],
-            "missing_count": 2, "existing_count": 0}
-    monkeypatch.setattr(sub_magnet, "plan_for_sub", lambda sub, apply=True: plan)
-    monkeypatch.setattr(sub_magnet.magnet_download, "run_job",
-                        lambda *a, **k: {"ok": True, "labels": ["S02E01"]})
-    r = sub_magnet.apply_for_sub({"id": 7, "name": "Show", "category": "欧美剧"})
-    jobs = [j for j in fresh_db.list_jobs() if int(j.get("sid") or 0) == 7]
-    assert jobs, "订阅磁力应创建 job"
-    assert jobs[0]["kind"] == "magnet"
-    assert jobs[0]["sid"] == 7
-    assert r["moved_count"] == 1
-    assert "S02E02" in r["still_missing"]

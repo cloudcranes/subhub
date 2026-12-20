@@ -365,23 +365,6 @@ def init():
         CREATE INDEX IF NOT EXISTS idx_ti_path ON transferred_item(cd2_path);
         CREATE INDEX IF NOT EXISTS idx_ti_sid ON transferred_item(sid);
         CREATE INDEX IF NOT EXISTS idx_ti_name ON transferred_item(name);
-        -- 订阅磁力补集幂等台账（magnet_ledger）
-        -- 作用：记录「某订阅提交过哪个 info_hash」，避免同一磁力在下载未落库时
-        -- 每轮重投（重复提交会被本机 qBittorrent 拒绝并让订阅永久失败）。
-        CREATE TABLE IF NOT EXISTS magnet_ledger (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ts TEXT NOT NULL,
-            sid INTEGER DEFAULT 0,
-            info_hash TEXT NOT NULL,
-            title TEXT DEFAULT '',
-            status TEXT DEFAULT 'submitted',
-            season INTEGER DEFAULT 0,
-            episode INTEGER DEFAULT 0,
-            job_id INTEGER DEFAULT 0,
-            UNIQUE(sid, info_hash)
-        );
-        CREATE INDEX IF NOT EXISTS idx_ml_hash ON magnet_ledger(info_hash);
-        CREATE INDEX IF NOT EXISTS idx_ml_sid ON magnet_ledger(sid);
         -- v2.42.0：人工集号纠偏记忆（媒体库改名 / 人工复核 → 后续自动换算复用）
         CREATE TABLE IF NOT EXISTS episode_correction (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -666,7 +649,7 @@ def prune_history(job_keep=2000, notif_keep=1000):
     """D6-P2：保留策略——裁剪历史通知与已终结 job，防止无界增长。
 
     只删「已完成/失败/跳过」等终态 job 与已读旧通知；不触碰台账
-    (transferred_item / magnet_ledger) 与仍在 queued/running 的 job。
+    (transferred_item) 与仍在 queued/running 的 job。
     返回 {jobs, notifs} 删除数量。
     """
     res = {"jobs": 0, "notifs": 0}
@@ -1126,7 +1109,7 @@ _STAGE_BY_STATUS = {
     "nosource": "failed",
     "skip": "skipped",
     "skipped": "skipped",
-    # R4-C-11：download_task 侧用 cancelled（services/magnet_download.py、sub_magnet.py 会写
+    # R4-C-11：download_task 侧用 cancelled（services/magnet_download.py 会写
     # job.status="skipped"），此前 cancelled 未映射 → stage 兜底 failed，与 status 语义相反。
     "cancelled": "skipped",
     "pending": "queued",
@@ -1312,185 +1295,6 @@ def item_stats():
         t = c.execute("SELECT COUNT(*) n FROM transferred_item WHERE ts LIKE ?", (today + "%",)).fetchone()
         return {"total": int(r["n"] or 0), "subs": int(r["s"] or 0),
                 "last_ts": r["last"] or "", "today": int(t["n"] or 0)}
-
-
-# ── 订阅磁力补集幂等台账（magnet_ledger）──────────────────────────────────
-# 背景：磁力补集每轮重新规划，同一 info_hash 在下载尚未落库时会被反复提交；
-# 本机 qBittorrent 对重复 add 直接回 error（"InfoHash ... is already registered"），
-# 被当成硬失败后 fail_count 单调上升并进入指数退避死循环。
-# 台账只记录「提交过什么、结果如何」，跳过判定仍以库内 existing 为准。
-MAGNET_OK_TTL_H = 720  # 已确认入库记录的有效期（小时）：库内文件被删后仍可重补
-MAGNET_MOVED_TTL_H = 12  # 已移入转移目录、等待 CD2 上传的冷却（小时）
-# 磁力子任务落到这些“非成功终态”说明本次 submitted 不会再产生文件；
-# magnet_seen 读到 submitted 且关联 job 处于这些状态时应立即放行。
-# 不含 done（成功）与 queued/running/pending（仍在执行）。
-_MAGNET_DEAD_JOB_STATUSES = frozenset((
-    "fail", "error", "skip", "skipped", "cancelled", "stopped",
-    "timeout", "interrupted", "orphaned",
-))
-def magnet_mark(sid, info_hash, title="", status="submitted", season=0, episode=0, job_id=0):
-    """写入/刷新一条磁力提交记录（唯一键 sid+info_hash）。返回 True 表示首次。"""
-    sid = int(sid or 0)
-    info_hash = str(info_hash or "").strip().lower()
-    if not sid or not info_hash:
-        return False
-    try:
-        season = int(season or 0)
-    except Exception:
-        season = 0
-    try:
-        episode = int(episode or 0)
-    except Exception:
-        episode = 0
-    try:
-        job_id = int(job_id or 0)
-    except Exception:
-        job_id = 0
-    status = str(status or "submitted")[:16]
-    try:
-        return _magnet_mark_locked(sid, info_hash, title, status, season, episode, job_id)
-    except sqlite3.OperationalError:
-        # 旧库未迁移（无 magnet_ledger 表）或库只读：降级为"未记录"，
-        # 让订阅继续按旧逻辑跑，不要因为台账写失败把整轮转存打断。
-        return False
-
-
-def _magnet_mark_locked(sid, info_hash, title, status, season, episode, job_id):
-    with _lock, connx() as c:
-        old = c.execute("SELECT id, status FROM magnet_ledger WHERE sid=? AND info_hash=?",
-                        (sid, info_hash)).fetchone()
-        if old:
-            # 已 ok 的记录不被后续 submitted 覆盖，避免成功结果被重投抹掉。
-            new_status = "ok" if str(old["status"] or "") == "ok" else status
-            c.execute("UPDATE magnet_ledger SET ts=?, title=?, status=?, season=?, "
-                      "episode=?, job_id=? WHERE id=?",
-                      (now(), str(title or ""), new_status, season, episode, job_id, old["id"]))
-            return False
-        c.execute("INSERT OR IGNORE INTO magnet_ledger(ts,sid,info_hash,title,status,"
-                  "season,episode,job_id) VALUES(?,?,?,?,?,?,?,?)",
-                  (now(), sid, info_hash, str(title or ""), status, season, episode, job_id))
-        return True
-
-
-def magnet_seen(sid, info_hash, ttl_hours=24, ok_ttl_hours=MAGNET_OK_TTL_H,
-                infra_ttl_hours=1, moved_ttl_hours=MAGNET_MOVED_TTL_H):
-    """判断该订阅是否已在冷却窗口内提交过该 info_hash。
-
-    返回 (seen, status)：
-    - status='ok'：ok_ttl_hours 内跳过（已确认入库，成功也设上限，避免库内文件被删后永远补不回来）；
-    - status='moved'：已下载并移入转移目录、等待 CD2 上传，moved_ttl_hours 内跳过；
-      超时仍未在库内出现则允许重新下载，不能按 ok 的 720h 冷却，否则 CD2 上传失败
-      后 30 天内都不会重试；
-    - status='submitted'/'fail'：ttl_hours 内跳过，过期允许重试；
-      其中 submitted 若 job_id>0 且 job 表中对应行已存在并处于非成功终态
-      （skipped/stopped/fail/interrupted/orphaned/timeout/cancelled/error 等），
-      说明本次提交不会再落库，立即放行；但 orphaned/interrupted 的远端若带非 qbt:
-      的 remote_id（如 xunlei:<tid>），远端可能仍在下载，不放行，保持原 ttl 行为；
-      job_id=0 或 job 行不存在（已被 prune_history 裁剪）时保持原 ttl 行为；
-    - status='cancelled'/'stopped'：用户停止/取消，本次提交未落库，立即放行；
-    - status='infra'：环境故障（磁盘满/权限/网络），infra_ttl_hours 后即可重试，
-      不能按 24h 冷却，否则磁盘清理完仍要等一天。
-    ttl_hours<=0 表示不看时间（仅 submitted/fail 场景下等同于不跳过）。
-    """
-    sid = int(sid or 0)
-    info_hash = str(info_hash or "").strip().lower()
-    if not sid or not info_hash:
-        return False, ""
-    try:
-        ttl = int(ttl_hours)
-    except Exception:
-        ttl = 24
-    try:
-        ok_ttl = int(ok_ttl_hours)
-    except Exception:
-        ok_ttl = MAGNET_OK_TTL_H
-    try:
-        infra_ttl = int(infra_ttl_hours)
-    except Exception:
-        infra_ttl = 1
-    try:
-        moved_ttl = int(moved_ttl_hours)
-    except Exception:
-        moved_ttl = MAGNET_MOVED_TTL_H
-    try:
-        with connx() as c:
-            try:
-                r = c.execute("SELECT ts, status, job_id FROM magnet_ledger "
-                              "WHERE sid=? AND info_hash=?",
-                              (sid, info_hash)).fetchone()
-                _has_jid = True
-            except sqlite3.OperationalError:
-                # 极旧库的 magnet_ledger 无 job_id 列：退化为不关联 job 的旧判定。
-                r = c.execute("SELECT ts, status FROM magnet_ledger "
-                              "WHERE sid=? AND info_hash=?",
-                              (sid, info_hash)).fetchone()
-                _has_jid = False
-            _dead_job = False
-            if r is not None and _has_jid and str(r["status"] or "") == "submitted":
-                try:
-                    _jid = int(r["job_id"] or 0)
-                except Exception:
-                    _jid = 0
-                if _jid > 0:
-                    try:
-                        _jr = c.execute("SELECT status, remote_id FROM job WHERE id=?",
-                                        (_jid,)).fetchone()
-                    except sqlite3.OperationalError:
-                        _jr = None
-                    if _jr is not None:
-                        _js = str(_jr["status"] or "")
-                        if _js in _MAGNET_DEAD_JOB_STATUSES:
-                            if _js in ("orphaned", "interrupted"):
-                                # 失联任务的远端可能仍在运行：仅本机 qB 种子（qbt:<hash>
-                                # 或空 remote_id，可由 qbt_local 接管）才立即放行；
-                                # xunlei:<tid> 等远端任务保持冷却，避免重复下载。
-                                try:
-                                    _rid = str(_jr["remote_id"] or "").strip().lower()
-                                except Exception:
-                                    _rid = ""
-                                _dead_job = (not _rid) or _rid.startswith("qbt:")
-                            else:
-                                _dead_job = True
-    except sqlite3.OperationalError:
-        # 旧库未迁移：当作"没记录过"，退化为升级前的行为（每轮都会重投），
-        # 但绝不能因此抛异常打断订阅运行。
-        return False, ""
-    if not r:
-        return False, ""
-    st = str(r["status"] or "")
-    if st in ("cancelled", "stopped") or _dead_job:
-        return False, st
-    if st == "ok":
-        win = ok_ttl
-    elif st == "moved":
-        win = moved_ttl
-    elif st == "infra":
-        win = infra_ttl
-    else:
-        win = ttl
-    if win <= 0:
-        return False, st
-    try:
-        ts = time.mktime(time.strptime(str(r["ts"] or ""), "%Y-%m-%d %H:%M:%S"))
-    except Exception:
-        return False, st
-    return (time.time() - ts) < win * 3600, st
-
-
-def magnet_stats(sid=0, limit=50):
-    """台账概览：总数 / 各状态计数 / 最近若干条（sid=0 表示全库）。"""
-    with connx() as c:
-        if sid:
-            rows = c.execute("SELECT status, COUNT(*) n FROM magnet_ledger WHERE sid=? "
-                             "GROUP BY status", (int(sid),)).fetchall()
-            recent = c.execute("SELECT * FROM magnet_ledger WHERE sid=? ORDER BY id DESC LIMIT ?",
-                               (int(sid), int(limit))).fetchall()
-        else:
-            rows = c.execute("SELECT status, COUNT(*) n FROM magnet_ledger GROUP BY status").fetchall()
-            recent = c.execute("SELECT * FROM magnet_ledger ORDER BY id DESC LIMIT ?",
-                               (int(limit),)).fetchall()
-    return {"by_status": {str(r["status"] or ""): int(r["n"] or 0) for r in rows},
-            "recent": [dict(x) for x in recent]}
 
 
 def job_stage_counts(active_only=False):

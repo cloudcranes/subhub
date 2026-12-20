@@ -150,7 +150,7 @@ def test_settings_shows_only_qbt_local():
     for key in ("QBT_LOCAL_ENABLED", "QBT_LOCAL_URL", "QBT_LOCAL_USER",
                 "QBT_LOCAL_PASS", "QBT_LOCAL_SAVE_DIR", "QBT_LOCAL_DOWNLOAD_DIR",
                 "QBT_LOCAL_TRANSFER_DIR", "QBT_LOCAL_TIMEOUT", "QBT_LOCAL_STALL",
-                "QBT_LOCAL_POLL", "MAGNET_MOVED_TTL_H"):
+                "QBT_LOCAL_POLL"):
         assert key in s, "设置页缺少 %s" % key
     for tok in ("XUNLEI_", "ARIA2_", "QBT_VPS_", "CD2_OFFLINE_", "迅雷回收站"):
         assert tok not in s, "设置页仍含 %s" % tok
@@ -177,9 +177,10 @@ def test_index_copy_qbt_local():
 
 
 # ---------------------------------------------------------------- H7
-def test_subs_magnet_source_copy():
+def test_subs_has_no_magnet_fallback_copy():
     s = _read("js/pages/subs.js")
-    assert "来源：教父磁力（本机 qBittorrent → 转移目录 → CD2 → 123）" in s
+    assert "来源：教父磁力（本机 qBittorrent → 转移目录 → CD2 → 123）" not in s
+    assert "磁力候选" not in s
     assert "VPS aria2-pro" not in s
 
 

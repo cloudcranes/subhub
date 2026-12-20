@@ -43,13 +43,14 @@ def test_movie_apply_returns_unified_shape(monkeypatch):
     assert r["missing_count"] == 0 and r["via"] == "123-movie"
 
 
-def test_movie_apply_falls_back_to_magnet_when_no_video(monkeypatch):
+def test_movie_apply_without_video_does_not_fall_back_to_magnet(monkeypatch):
     from services import transfer as tf
     monkeypatch.setattr(tf, "is_cancelled", lambda *a, **k: False)
-    monkeypatch.setattr(tf, "_magnet_apply", lambda sub, jid: {"ok": True, "moved": ["m"], "msg": "磁力"})
+    assert not hasattr(tf, "_magnet_apply")
     r = tf._apply_movie({"id": 8, "name": "某电影", "category": "华语电影", "media_type": "movie"},
                         [{"shareCode": "s", "tree": [], "items": {}}], "某电影", [])
-    assert r["ok"] is True and r["msg"] == "磁力"
+    assert r["ok"] is False and r.get("no_episode") is True
+    assert "磁力" not in str(r.get("msg") or "")
 
 
 def test_movie_plan_payload_lists_one_pick():
