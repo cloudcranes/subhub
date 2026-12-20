@@ -116,17 +116,16 @@ def test_env_example_has_only_safe_defaults():
     upper = text.upper()
     for bad in ("TOKEN=", "PASSWORD=", "SECRET", "COOKIE=", "APIKEY=", "API_KEY="):
         assert bad not in upper, bad
-    # 不得出现公网 IP（回环/未指定/私网的本机 qB 地址除外）
+    # 不得出现公网 IP（仅允许回环/未指定/私网地址）
     ips = re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text)
     for ip in ips:
         addr = ipaddress.ip_address(ip)
         assert (addr.is_loopback or addr.is_unspecified or addr.is_private), ip
     for key in ("PAN_TRANSFER_SOURCES=123", "PAN_XL=0",
-                "QBT_LOCAL_ENABLED=0", "QBT_LOCAL_URL=http://192.168.1.170:8079",
-                "QBT_LOCAL_TRANSFER_DIR=",
                 "SUBHUB_REQUIRE_AUTH=1", "SUBHUB_BIND=127.0.0.1"):
         assert key in text, key
-    for tok in ("ARIA2_", "QBT_VPS_", "XUNLEI_", "CD2_OFFLINE_"):
+    for tok in ("ARIA2_", "QBT_VPS_", "XUNLEI_", "CD2_OFFLINE_",
+                "QBT_LOCAL_", "MAGNET_SEARCH_"):
         assert tok not in text, ".env.example 仍含 %s" % tok
 
 

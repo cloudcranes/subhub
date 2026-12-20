@@ -4,7 +4,7 @@ import re
 import time as _time
 
 from integrations import pan
-from services import magnet_search, tmdb
+from services import tmdb
 
 _ALLOWED_CHANNEL_WORDS = ("123", "迅雷", "xunlei", "pansou")
 
@@ -74,20 +74,6 @@ def _rank_links(links, kw):
 
 
 def handle(h, path, method, q, body):
-    if path == "/api/magnet/search" and method == "GET":
-        kw = _clean_kw((q.get("q") or q.get("kw") or [""])[0])
-        limit = (q.get("limit") or ["20"])[0]
-        source = (q.get("source") or q.get("sources") or [""])[0].strip()
-        sources = [x.strip() for x in source.split(",") if x.strip()] if source else None
-        kw, qseason = magnet_search.parse_season_query(kw)
-        try:
-            season = max(0, int((q.get("season") or ["0"])[0] or 0))
-        except Exception:
-            season = 0
-        season = season or qseason
-        r = magnet_search.search(kw, limit=limit, sources=sources, season=season)
-        h._json(200 if r.get("ok") else 400, r)
-        return True
     if path == "/api/tmdb/search" and method == "GET":
         kw = _clean_kw((q.get("q") or [""])[0])
         if not kw:

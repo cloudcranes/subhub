@@ -248,7 +248,7 @@ def cleanup_orphan_runs():
                             _alive_owner = False
                 if _alive_owner:
                     continue
-                # 有 remote_id 说明远端可能仍在运行（qbt/CD2/123 离线），标 orphaned 而非 interrupted，
+                # 有 remote_id 说明远端可能仍在运行（CD2/123 离线等历史任务），标 orphaned 而非 interrupted，
                 # 提示"远端可能仍在运行"，避免用户误以为已停而重复下载。
                 if _jremote:
                     c.execute("UPDATE job SET status='orphaned', stage='failed', "
@@ -423,7 +423,7 @@ def init():
                 c.execute("ALTER TABLE job ADD COLUMN review INTEGER DEFAULT 0")
             except Exception as e:
                 log.warn("db.init.job_review", e)
-        # D-07：job 增加 remote_id（qbt hash / cd2 slot / 123 task id）与 owner（进程租约），
+        # D-07：job 增加 remote_id（远端任务 id，如 cd2 slot / 123 task id）与 owner（进程租约），
         # 供重启时对 sid=0 的后台下载任务 reattach / 标记 orphaned，避免"显示中断但远端仍在跑"。
         if "remote_id" not in jcols:
             try:
@@ -1109,8 +1109,8 @@ _STAGE_BY_STATUS = {
     "nosource": "failed",
     "skip": "skipped",
     "skipped": "skipped",
-    # R4-C-11：download_task 侧用 cancelled（services/magnet_download.py 会写
-    # job.status="skipped"），此前 cancelled 未映射 → stage 兜底 failed，与 status 语义相反。
+    # R4-C-11：download_task 侧历史数据用 cancelled（job.status="skipped"），
+    # 此前 cancelled 未映射 → stage 兜底 failed，与 status 语义相反。
     "cancelled": "skipped",
     "pending": "queued",
     "queued": "queued",

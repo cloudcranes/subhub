@@ -5,7 +5,7 @@
 /api/pan/progress 端点保留兼容。
 
 D-15：counts 聚合 transfer.get_progress()（pan_run 真实运行）与 job 表的 running 计数
-（db.job_status_counts()，覆盖 magnet 等后台 job），stopping 统一统计
+（db.job_status_counts()，覆盖后台 job），stopping 统一统计
 pan_sub.last_status='stopping' 与 job.status='stopping'；D-16：额外输出 jobs_sig
 （最近 job 的 id:status:stage:msg 版本签名），前端据此在 counts 不变但 status/message
 变化时也能轻量刷新任务列表。

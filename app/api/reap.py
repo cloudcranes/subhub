@@ -141,7 +141,7 @@ def _deploy_path_allowed(body):
         strm_root = os.path.realpath(config.g("STRM_ROOT", "") or "")
     except Exception:
         strm_root = ""
-    # 历史下载目录（迁移/清理旧文件用；新磁力链路落在 QBT_LOCAL_* 目录，不经此处）
+    # 历史下载目录（迁移/清理旧文件用，仅保留兼容）
     spool_roots = [
         "/vol2/@team/Downloads/action/xunlei",
         "/vol2/@team/Downloads",

@@ -54,7 +54,7 @@ _WS_BAD = re.compile(r'[\\/:*?"<>|\r\n]+')
 def safe_name(name, default="download", maxlen=180, style="underscore"):
     """文件名净化。
 
-    style="underscore"（qbt_local）：逐个非法字符替换为 "_"，不压缩空白；
+    style="underscore"：逐个非法字符替换为 "_"，不压缩空白；
     style="space"：把连续非法字符/换行替换为单个空格。
     maxlen 为 None 时不截断。
     """
@@ -84,7 +84,7 @@ def fail_job(job_id, message, detail=None, fallback=None, coerce_int=False):
     """写任务失败并返回失败结果字典。
 
     fallback=None 时不包含 fallback 键；
-    fallback=True/False 时按传入值写入（历史 qbt 链路旧行为，现由本机 qBittorrent 链路复用）。
+    fallback=True/False 时按传入值写入（历史下载链路旧行为，保留兼容）。
     """
     out = {"ok": False, "error": str(message), "detail": detail or {}}
     if fallback is not None:

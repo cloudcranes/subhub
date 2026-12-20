@@ -63,7 +63,7 @@ def test_season_ctx_filters_in_worker_thread(monkeypatch):
 
 # ───────────────────────── A-04 ─────────────────────────
 # 原迅雷认领（_claim_files/files_since）随 services/xunlei_local.py 删除，用例一并移除。
-# 本机 qBittorrent 链路的移动/去重语义由 tests/test_qbt_local.py 覆盖。
+# 手动磁力下载链路（qbt_local / magnet_download）已于 v2.56.0 一并删除。
 
 
 # ───────────────────────── A-10 ─────────────────────────

@@ -1,7 +1,7 @@
 appname               = subhub
-version = 2.55.0
+version = 2.56.0
 display_name          = SubHub 统一订阅
-desc                  = 影视统一订阅控制台：MoviePilot(PT/BT) + 123 云盘(搜/转存) + 教父磁力搜(本机 qBittorrent 下载、死链回退 NAS 迅雷、CD2 上传 123) + SmartStrm webhook + 飞牛影视 一体化编排
+desc                  = 影视统一订阅控制台：MoviePilot(PT/BT) + 123 云盘(搜/转存) + SmartStrm webhook + 飞牛影视 一体化编排
 platform              = all
 source                = thirdparty
 maintainer            = Alanmaster

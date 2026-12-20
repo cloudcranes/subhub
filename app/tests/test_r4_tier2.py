@@ -13,7 +13,7 @@
 - `build_clean.py --check`：无产物（CI 全新 checkout）时对 staging 副本做等效禁用断言
   （否则防泄露闸门在 CI 永不执行）；版本号一致性门（manifest / index.html 必须等于
   `app/core/version.py`）。
-- `/api/health` 回 `version`；迅雷 UA 取 `core.version.VERSION`。
+- `/api/health` 回 `version`。
 """
 import importlib.util
 import os
@@ -82,33 +82,6 @@ def test_health_reports_version():
 
     h = rt.health()
     assert h.get("version") == version.VERSION
-
-
-def test_qbt_client_referer_follows_configured_base(monkeypatch):
-    """原迅雷 UA 用例随模块删除；同一诉求（不硬编码外部目标）由本机 qB 客户端承接：
-    Referer 由 QBT_LOCAL_URL 推导，Cookie 只发往该基址。"""
-    from core import config
-    from services import qbt_local
-
-    monkeypatch.setitem(config.ENV, "QBT_LOCAL_URL", "http://127.0.0.1:9999/")
-    c = qbt_local._QbtClient(user="u", passwd="p")
-    assert c.base == "http://127.0.0.1:9999"
-    sent = {}
-
-    class _Resp:
-        status = 200
-
-        def read(self):
-            return b""
-
-    class _Opener:
-        def open(self, req, timeout=30):
-            sent.update(dict(req.header_items()))
-            return _Resp()
-
-    c.opener = _Opener()
-    c._open(qbt_local.urllib.request.Request(c.base + "/api/v2/app/version"))
-    assert sent.get("Referer") == "http://127.0.0.1:9999/"
 
 
 def test_build_clean_version_gate_ok_on_real_root(bc):

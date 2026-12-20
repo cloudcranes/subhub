@@ -1,16 +1,12 @@
-"""task-49 / v2.23.1 Phase 3 前端运行态与磁力入口质量 单测与静态断言。
+"""task-49 / v2.23.1 Phase 3 前端运行态 单测与静态断言。
 
 覆盖：
 - D-15 api/runtime._counts 聚合 pan progress 与 job 计数，stopping 口径统一
-- D-19 services/magnet_search.classify_item 视频/非视频/过小 判定
-- 前端静态断言（D-16/D-17/D-18 关键代码存在）
+- 前端静态断言（D-16 关键代码存在；手动磁力入口已移除）
 """
 import os
 
-import pytest
-
 from api import runtime
-from services import magnet_search as ms
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _STATIC = os.path.join(_ROOT, "static", "js")
@@ -63,50 +59,18 @@ def test_runtime_snapshot_has_jobs_sig(monkeypatch):
     assert "jobs_sig" in snap and snap["jobs_sig"].startswith("1:done")
 
 
-# ---------------- D-19 磁力结果分类 ----------------
-def test_classify_video_ok():
-    it = ms.classify_item({"title": "流浪地球.2023.1080p.mkv", "size_bytes": 800 * 1024 * 1024},
-                          min_bytes=50 * 1024 * 1024)
-    assert it["video"] is True
-    assert it["ext"] == ".mkv"
-    assert it["suspicious"] is False
-
-
-def test_classify_nonvideo_and_small():
-    it = ms.classify_item({"title": "readme.txt", "size_bytes": 61}, min_bytes=50 * 1024 * 1024)
-    assert it["video"] is False
-    assert it["suspicious"] is True
-    it2 = ms.classify_item({"title": "movie.mkv", "size_bytes": 10 * 1024 * 1024},
-                           min_bytes=50 * 1024 * 1024)
-    assert it2["too_small"] is True
-    assert it2["suspicious"] is True
-
-
-def test_classify_unknown_ext_not_flagged_as_nonvideo():
-    it = ms.classify_item({"title": "some.release.group", "size_bytes": 700 * 1024 * 1024},
-                          min_bytes=50 * 1024 * 1024)
-    assert it["video"] is None
-    assert it["suspicious"] is False
-
-
-def test_magnet_exts_sets_present():
-    assert ".mkv" in ms.VIDEO_EXTS and ".mp4" in ms.VIDEO_EXTS
-    assert ".txt" in ms.NONVIDEO_EXTS and ".jpg" in ms.NONVIDEO_EXTS
-
-
 # ---------------- 前端静态断言 ----------------
 def test_frontend_markers():
     tasks = _read("pages/tasks.js")
     assert "jobs_sig" in tasks                       # D-16
-    assert "jobMagnetRetry" in tasks                 # D-17 磁力重试
-    assert "/api/xunlei/magnet" in tasks             # D-17 单后端入口
-    assert "promptDialog" in tasks                   # D-17 缺分类提示
     assert "按 target" in tasks or "j.target" in tasks
+    assert "jobMagnetRetry" not in tasks             # 手动磁力入口已移除
+    assert "/api/xunlei/magnet" not in tasks
 
     search = _read("pages/search.js")
-    assert "MAGNET_SRC" in search                    # D-19 源健康
-    assert "openMagnetDownload" in search            # D-18 磁力走本机 qB
-    assert "仍要下载" in search                       # D-19 二次确认
+    assert "MAGNET_SRC" not in search
+    assert "openMagnetDownload" not in search
+    assert "/api/magnet/search" not in search
 
     boot = _read("boot.js")
     assert "停止中 " in boot                          # D-15 pill 明细

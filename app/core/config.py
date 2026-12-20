@@ -11,13 +11,9 @@ _DEFAULTS = {
     # R1：迅雷云盘转存链路已废弃（PAN_XL=0），默认值不再带上 xunlei，
     # 否则新装或 .env 丢失时会把已废弃链路重新打开。旧 .env 里显式写了 xunlei 的不受影响。
     "PAN_TRANSFER_SOURCES": "123",
-    "MAGNET_SEARCH_ENABLED": "1",
-    "MAGNET_SEARCH_SOURCES": "jiaofu",
     # v2.29.0：PanSou 源可见性与排除（无服务端过滤，客户端按 item.source 后过滤）
     "PANSOU_EXCLUDE_SOURCES": "dy4k,kkv",
     "PANSOU_HEALTH_TTL": "60",
-    # 教父磁力改为 /res/magnet 懒加载后有 2 秒限流，搜索总时限需覆盖详情拉取预算（默认 12s）。
-    "MAGNET_SEARCH_TIMEOUT": "20",
     # v2.28.1：教父登录态复用。Cookie 文件统一一份（多进程/多环境共用），
     # 并对真实登录加冷却 + 总开关，避免在教父后台不断新增登录设备。
     "JIAOFU_COOKIE_FILE": "",
@@ -25,33 +21,6 @@ _DEFAULTS = {
     "JIAOFU_LOGIN_DISABLED": "0",
     # CD2 gRPC-web 走 HTTPS 时默认校验证书；自签证书环境可显式设 0。
     "CD2_VERIFY_TLS": "1",
-    # 本机 qBittorrent 磁力链路（唯一磁力后端）。默认关闭：未配置时启动、设置页、
-    # 定时清理都不报错，只有提交磁力才返回可读错误。启用前需在 .env 补齐
-    # QBT_LOCAL_TRANSFER_DIR（转移专用目录，由 CD2 监视并上传 123）。
-    # 凭据（USER/PASS）只从 .env 读取，不内置任何默认值。
-    "QBT_LOCAL_ENABLED": "0",
-    "QBT_LOCAL_URL": "http://192.168.1.170:8079",
-    "QBT_LOCAL_USER": "",
-    "QBT_LOCAL_PASS": "",
-    "QBT_LOCAL_CATEGORY": "subhub",
-    "QBT_LOCAL_SAVE_DIR": "/downloads",
-    "QBT_LOCAL_DOWNLOAD_DIR": "/vol2/1000/data/subhub_downloads/qb2",
-    "QBT_LOCAL_TRANSFER_DIR": "",
-    "QBT_LOCAL_TIMEOUT": "21600",
-    "QBT_LOCAL_STALL": "1800",
-    "QBT_LOCAL_POLL": "5",
-    "QBT_LOCAL_META_TIMEOUT": "120",
-    "QBT_LOCAL_TEMP_TTL_HOURS": "72",
-    # 死磁力兜底：qBittorrent 获取磁力元数据超时（判定死链）后，改由 NAS 本机迅雷容器
-    # （cnk3x/xunlei，本机 2345）尝试下载；完成后仍移入 QBT_LOCAL_TRANSFER_DIR 由 CD2 上传 123。
-    # 默认开启（XUNLEI_LOCAL_ENABLED=1），设 0 可关闭；只调用容器本机 API，不使用迅雷云盘。
-    "XUNLEI_LOCAL_ENABLED": "1",
-    "XUNLEI_LOCAL_BASE": "http://127.0.0.1:2345/webman/3rdparty/pan-xunlei-com/index.cgi",
-    "XUNLEI_LOCAL_SPOOL": "/vol2/@team/Downloads/action/xunlei",
-    "XUNLEI_LOCAL_TIMEOUT": "21600",
-    "XUNLEI_LOCAL_STALL": "1800",
-    "XUNLEI_LOCAL_META_TIMEOUT": "300",
-    "XUNLEI_LOCAL_POLL": "3",
     # R4：此前只存在于代码里的 config.g(...) fallback，POST /api/settings 因 k not in ENV 被
     # 静默忽略、UI 也调不了；这里补进 _DEFAULTS，让设置页可读可写。
     "SUBHUB_ENABLE_LEGACY_DOWNLOADER": "0",

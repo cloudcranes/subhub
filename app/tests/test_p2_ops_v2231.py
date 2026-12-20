@@ -169,31 +169,6 @@ def test_reap_scan_get_not_handled(fresh_db):
     assert reap.handle(h, "/api/reap/scan", "GET", {}, {}) is False
 
 
-# ─────────────────────────── A-35 本机 qBittorrent 无 SSH 部署 ───────────────────────────
-def test_qbt_local_has_no_ssh_deployment():
-    """原 VPS qbt_vps 的 SSH + 远端 worker 部署已删除：本机链路只走 WebUI HTTP。"""
-    from services import qbt_local
-    src = open(qbt_local.__file__, encoding="utf-8").read().lower()
-    for tok in ("subprocess", "paramiko", "ssh"):
-        assert tok not in src, "qbt_local 仍含 %s" % tok
-    assert "/api/v2/auth/login" in src
-
-
-# ─────────────────────────── A-37 xunlei 拒绝 ed2k ───────────────────────────
-def test_xunlei_magnet_rejects_ed2k():
-    from api import xunlei
-    h = _H()
-    assert xunlei.handle(h, "/api/xunlei/magnet", "POST", {}, {"url": "ed2k://|file|x.mkv|100|ABC|/"}) is True
-    assert h.code == 400 and "ed2k" in h.obj["error"].lower()
-
-
-def test_xunlei_magnet_rejects_non_magnet():
-    from api import xunlei
-    h = _H()
-    assert xunlei.handle(h, "/api/xunlei/magnet", "POST", {}, {"url": "http://example.com/x.torrent"}) is True
-    assert h.code == 400
-
-
 # ─────────────────────────── A-40 socket 超时 ───────────────────────────
 def test_sock_timeout_default_and_override(monkeypatch):
     import app

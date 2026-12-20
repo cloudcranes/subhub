@@ -1,13 +1,11 @@
-"""v2.23.1 Phase2 运行时任务闭环与 qbt 链路回归测试。
+"""v2.23.1 Phase2 运行时任务闭环回归测试。
 
 覆盖：
 - A-06/D-03：空闲点击停止不得置取消位（不毒化下一次运行）；运行中才 request_cancel。
 - A-07/D-02：单订阅手动运行预建 job 并返回 job_id；抢锁/租约失败回写 fail，不假 started。
-- A-08：qB 密码不进请求 URL/Referer，只在登录表单 body 里（原 VPS argv/env 承接已随 qbt_vps 删除）。
 - D-07：cleanup_orphan_runs 对 sid=0 的 job 用 owner 存活判定；有 remote_id 标 orphaned，无则 interrupted；存活 owner 保留 running。
 - A-02/D-08：_run_pan 超时孤儿冷却期重跑直接失败并把预建 job 回写 fail；worker finally 必清孤儿标记。
 """
-import threading
 import time
 
 import pytest
@@ -165,43 +163,6 @@ def test_run_pan_cooldown_early_fail(fresh_db, monkeypatch):
             transfer._LEASE_KEEP.pop(sid, None)
 
 
-# ────────────────────────── A-08 qB 凭据不进 URL ──────────────────────────
-def test_qbt_pass_only_in_form_body(monkeypatch):
-    """A-08：qB 密码不出现于请求 URL/Referer，只放在登录表单 body（POST）里。"""
-    from core import config
-    from services import qbt_local
-
-    secret = "test-pw-OnlyForUnitTest"
-    monkeypatch.setitem(config.ENV, "QBT_LOCAL_URL", "http://127.0.0.1:8091")
-    monkeypatch.setitem(config.ENV, "QBT_LOCAL_USER", "admin")
-    monkeypatch.setitem(config.ENV, "QBT_LOCAL_PASS", secret)
-    seen = {}
-
-    class _Resp:
-        status = 200
-
-        def read(self):
-            return b"Ok."
-
-        def getheader(self, name, default=""):
-            return "SID=abc; path=/" if name.lower() == "set-cookie" else default
-
-    class _Opener:
-        def open(self, req, timeout=30):
-            seen["url"] = req.full_url
-            seen["referer"] = req.get_header("Referer")
-            seen["body"] = req.data or b""
-            return _Resp()
-
-    c = qbt_local._QbtClient(opener=_Opener())
-    assert c.login() is True
-    assert secret not in seen["url"] and secret not in (seen["referer"] or "")
-    assert secret.encode() in seen["body"]
-
-
-
-
-
 # ────────────────────────── D-07 重启孤儿判定 ──────────────────────────
 def test_orphan_job_marks_orphaned_when_remote(fresh_db):
     jid = fresh_db.add_job("qbt_download", "t", "running", "跑", sid=0,
@@ -236,26 +197,3 @@ def test_orphan_job_alive_owner_kept(fresh_db):
         row = dict(c.execute("SELECT status FROM job WHERE id=?", (jid,)).fetchone())
     # 归属进程仍存活（本进程）→ 保持 running（暗示 reattach）
     assert row["status"] == "running"
-
-
-# ────────────────────────── A-07 xunlei._launch 双检去孤儿 ──────────────────────────
-def test_xunlei_launch_double_check_deletes_orphan(fresh_db, monkeypatch):
-    from api import xunlei
-    deleted = []
-    monkeypatch.setattr(xunlei.db, "delete_jobs", lambda ids: deleted.extend(ids))
-    dkey = "magnet:?xt=race"
-
-    def _fake_add(*a, **k):
-        # 模拟竞态：add_job 期间另一线程已登记同名 dedup
-        with xunlei._ACTIVE_LOCK:
-            xunlei._ACTIVE[dkey] = {"job_id": 999, "event": threading.Event()}
-        return 4242
-
-    monkeypatch.setattr(xunlei.db, "add_job", _fake_add)
-    try:
-        jid, reused = xunlei._launch("qbt_download", "t", dkey, lambda j, e: {"ok": True})
-        assert reused is True and jid == 999
-        assert deleted == [4242]      # 刚建的 pending 孤儿被删除
-    finally:
-        with xunlei._ACTIVE_LOCK:
-            xunlei._ACTIVE.pop(dkey, None)
