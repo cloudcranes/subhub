@@ -3,8 +3,6 @@ let SEARCH = [];
 let SEARCH_KW = '';
 // v2.29.0：最近一次 /api/search 的源状态（用于 #searchSrcNote 渲染）
 let SEARCH_SRC = { sources: [], errors: [], source_error: false, pansou: null };
-let MAGNET = [], MAGNET_KW = '', MAGNET_REQ = 0;
-let MAGNET_SRC = [];  // D-19：最近一次磁力搜索的源健康状态（教父 成功/超时）
 let SRVIEW = 'card';
 let SEARCH_REQ = 0, SEARCH_CTRL = null;
 let SRCOLS = (function () { var v = parseInt(localStorage.getItem('subhub.srcols'), 10); return (v >= 5 && v <= 7) ? v : 6; })();
@@ -249,98 +247,6 @@ async function doTransfer(l, picks, btn) {
     showTransferBar(jobId);   // T-02：转存成功留在资源页，不强制跳任务
   } catch (e) { toast('转存失败：' + e.message, 'err'); if (btn) setBusy(btn, false); }
 }
-function magnetCard(m, i) {
-  const t = m.title || '未命名磁力资源';
-  const ext = m.ext || '';
-  // 教父逐集磁力的标题常是裸文件名（01.mkv）；补上所属剧名，避免同屏无法辨认。
-  const show = (m.show && !String(t).includes(m.show)) ? m.show : '';
-  const meta = [m.source || '磁力', show, m.size_text || '', (m.seeders != null ? String(m.seeders) + ' 做种' : ''), ext].filter(Boolean).join(' · ');
-  const susp = !!m.suspicious;
-  const warnTag = susp ? `<div class="small sr-warn">⚠ ${m.video === false ? '疑似非视频' : '文件过小'}${m.size_text ? '（' + esc(m.size_text) + '）' : ''}，谨慎提交</div>` : '';
-  return `<div class="srcard${susp ? ' susp' : ''}">
-    <div class="srcard-top"><div class="poster">🧲</div><div style="min-width:0;flex:1"><div class="sr-title">${hlTitle(t, MAGNET_KW)}</div><div class="sr-meta">${esc(meta)}</div></div></div>
-    ${m.category ? `<div class="small">${esc(m.category)}</div>` : ''}
-    ${warnTag}
-    <div class="sr-foot"><button class="btn-mini" onclick="copyMagnet(${i})">复制链接</button><button class="act" style="padding:6px 11px;font-size:12px" onclick="magnetDownload(${i},this)">${susp ? '仍要下载' : '下载(qB)'}</button></div>
-  </div>`;
-}
-function renderMagnet() {
-  const box = $('#magnetres'); if (!box) return;
-  if (!MAGNET.length) { stateView(box, {empty: '没有找到教父磁力结果。换个关键词，或直接在教父站内检索。'}); return; }
-  const src = (MAGNET_SRC || []).map(s => {
-    const nm = s.name || '源';
-    if (s.ok) return nm + ' ✓' + (s.count != null ? s.count : '');
-    return nm + ' ✗' + (String(s.error || '') === 'timeout' ? '超时' : '失败');
-  }).join(' · ');
-  const head = `<div class="small" style="margin-bottom:6px">源健康：${esc(src || '无')}　｜　磁力 → 本机 qBittorrent</div>`;
-  box.innerHTML = head + '<div class="srgrid">' + MAGNET.map(magnetCard).join('') + '</div>';
-}
-async function searchMagnet(btn) {
-  const kw = (($('#mq') && $('#mq').value) || ($('#q') && $('#q').value) || '').trim();
-  if (!kw) { toast('请输入磁力关键词', 'err'); return; }
-  const my = ++MAGNET_REQ;
-  if (btn) setBusy(btn, true, '搜索磁力…');
-  try {
-    const r = await api('/api/magnet/search?q=' + encodeURIComponent(kw), {timeout: 30000});
-    if (my !== MAGNET_REQ) return;
-    if (!r || r.ok === false) throw new Error((r && r.error) || '搜索失败');
-    MAGNET = r.items || []; MAGNET_SRC = r.sources || []; MAGNET_KW = kw; renderMagnet();
-    toast(MAGNET.length ? `找到 ${MAGNET.length} 条磁力资源` : '没有找到磁力资源', MAGNET.length ? 'ok' : '');
-  } catch (e) {
-    if (my === MAGNET_REQ) toast('磁力搜索失败：' + e.message, 'err');
-  } finally { if (btn) setBusy(btn, false); }
-}
-async function copyMagnet(i) {
-  const m = MAGNET[i]; if (!m) return;
-  const text = m.magnet || '';
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
-    else throw new Error('clipboard unavailable');
-    toast('磁力链接已复制', 'ok');
-  } catch (e) {
-    const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
-    try { document.execCommand('copy'); toast('磁力链接已复制', 'ok'); }
-    catch (x) { toast('复制失败，请手动选择链接', 'err'); }
-    document.body.removeChild(ta);
-  }
-}
-function magnetDownload(i, btn) {
-  const m = MAGNET[i]; if (!m) return;
-  const go = () => openMagnetDownload(m.magnet || '', m.title || '');
-  // D-19：疑似非视频/过小结果二次确认
-  if (m.suspicious) {
-    confirmDialog('该结果疑似非视频或文件过小，仍要提交到本机 qBittorrent 下载？', {confirmText: '仍要下载', danger: true})
-      .then(ok => { if (ok) go(); });
-    return;
-  }
-  go();
-}
-function openMagnetDownload(prefill, title) {
-  const opts = (typeof CATS !== 'undefined' ? CATS : ['动画电影']).map(c => `<option value="${attr(c)}"${c === '动画电影' ? ' selected' : ''}>${esc(c)}</option>`).join('');
-  const head = '磁力下载（本机 qBittorrent）';
-  const hint = 'magnet 交给 NAS 本机 qBittorrent 下载到临时目录，完成后停种并移入转移专用目录，由 CD2 监视并上传 123 云盘，随后自动规范化并触发 strm；失败直接报错，不回退其它下载链路。';
-  const sub = '本机 qBittorrent → 转移专用目录 → CD2 上传 123';
-  openDrawer(head, `
-    <div class="form-grid">
-      <label class="field span2"><span>链接</span><input id="mgurl" value="${attr(prefill || '')}" placeholder="magnet:?xt=..."></label>
-      <label class="field"><span>名称（可选）</span><input id="mgname" value="${attr(title || '')}" placeholder="留空自动取文件名"></label>
-      <label class="field"><span>分类</span><select id="mgcat">${opts}</select></label>
-    </div>
-    <p class="small">${hint}</p>`,
-    {sub: sub, footer: `<button class="act" onclick="submitMagnet(this)">开始下载</button><button class="ghost" onclick="closeDrawer()">取消</button>`});
-}
-async function submitMagnet(btn) {
-  const url = ($('#mgurl') && $('#mgurl').value || '').trim();
-  if (!url) { toast('请填写链接', 'err'); return; }
-  if (btn) setBusy(btn, true, '提交中…');
-  try {
-    const r = await api('/api/xunlei/magnet', {method: 'POST', body: JSON.stringify({url, name: ($('#mgname') && $('#mgname').value || '').trim(), category: ($('#mgcat') && $('#mgcat').value) || '动画电影'})});
-    if (!r || !r.ok) throw new Error((r && r.error) || '提交失败');
-    toast('已提交磁力下载 #' + (r.job_id || ''), 'ok');
-    closeDrawer();
-    if (window.gotoTask && r.job_id) setTimeout(() => gotoTask(r.job_id), 300);
-  } catch (e) { toast('提交失败：' + e.message, 'err'); if (btn) setBusy(btn, false); }
-}
 /* ===== P2-5 转存状态条 + 停止 ===== */
 function showTransferBar(jobId) {
   hideTransferBar();
@@ -375,12 +281,7 @@ async function stopTransferJob(jobId, btn) {
 }
 async function manualShare(btn) {
   const raw = ($('#mshare') && $('#mshare').value || '').trim();
-  if (!raw) { toast('请粘贴 123 分享链接，或 magnet/ed2k 链接', 'err'); return; }
-  // D-18：磁力/ed2k → 本机 qBittorrent（仅 magnet 受支持；ed2k 由后端明确拒绝）
-  if (/^(magnet:|ed2k:)/i.test(raw)) {
-    const el = $('#mshare'); if (el) el.value = '';
-    openMagnetDownload(raw, ''); return;
-  }
+  if (!raw) { toast('请粘贴 123 分享链接', 'err'); return; }
   setBusy(btn, true, '解析中…');
   try {
     const q = await api('/api/pan/share/parse', {method: 'POST', body: JSON.stringify({url: raw}), timeout: 30000});

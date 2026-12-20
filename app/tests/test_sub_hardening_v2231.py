@@ -280,37 +280,6 @@ def test_update_coerces_enabled_to_int(fresh_db):
     assert h.code == 400
 
 
-# ── 7. 环境故障（磁盘满/权限/网络）不计失败 ────────────────────────────
-def test_infra_error_classification(monkeypatch, fresh_db, tmp_path):
-    """环境类失败带 infra=True（订阅侧据此做短冷却），配置类失败不带。"""
-    import urllib.error
-    from core import config
-    from services import qbt_local
-
-    # 配置缺失 = 配置问题：不按环境故障冷却，也不触发订阅批次中断
-    monkeypatch.setitem(config.ENV, "QBT_LOCAL_ENABLED", "1")
-    monkeypatch.setitem(config.ENV, "QBT_LOCAL_TRANSFER_DIR", "")
-    r = qbt_local.run_job(1, "magnet:?xt=urn:btih:" + "a" * 40, "n", "日番")
-    assert r["ok"] is False and r["infra"] is False
-    assert "QBT_LOCAL_TRANSFER_DIR" in r["error"]
-
-    # qB 不可达 = 环境故障
-    monkeypatch.setitem(config.ENV, "QBT_LOCAL_TRANSFER_DIR", str(tmp_path))
-    monkeypatch.setitem(config.ENV, "QBT_LOCAL_DOWNLOAD_DIR", str(tmp_path))
-
-    class _C:
-        def __init__(self, *a, **k):
-            pass
-
-        def login(self):
-            raise urllib.error.URLError("conn refused")
-
-    monkeypatch.setattr(qbt_local, "_QbtClient", _C)
-    r2 = qbt_local.run_job(2, "magnet:?xt=urn:btih:" + "b" * 40, "n", "日番")
-    assert r2["ok"] is False and r2["infra"] is True
-    assert "无法连接本机 qBittorrent" in r2["error"]
-
-
 # ── 8. 拼图计划 picks/episodes 对齐（max_episodes_per_run 截断依赖） ─────────
 def test_plan_puzzle_keeps_picks_aligned_with_episodes(monkeypatch):
     """旧实现只 sorted(set(episodes))，picks 仍是遍历序 → 截断/缺集上报全部错位。"""

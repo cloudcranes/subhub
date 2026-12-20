@@ -58,21 +58,12 @@ def test_job_result_contract():
 def test_backend_wrappers_delegate_to_common(monkeypatch):
     """各后端保留同名薄封装，应等价转发到 common（保障行为不变 + 测试桩可用）。
 
-    已删除的 qbt_vps / cd2_offline / xunlei_local 封装随模块移除；本机 qB 客户端
-    自己持有 _update/_fail（写 job 行），不再经 common 转发。
+    已删除的 qbt_vps / cd2_offline / xunlei_local / qbt_local / magnet_download 封装随模块移除。
     """
-    from services import magnet_download
     from integrations import btnull
 
     monkeypatch.setattr(common, "num", lambda key, default, lo=None, hi=None, getter=None: ("NUM", key, default, lo, hi))
     assert btnull._num("K", 5, lo=1, hi=9) == ("NUM", "K", 5, 1, 9)
-
-    # magnet_download 的 job 写入仍是薄封装：转发到 db.update_job，消息截断 480 字。
-    seen = []
-    monkeypatch.setattr(magnet_download.db, "update_job",
-                        lambda jid, st, msg, det=None: seen.append((jid, st, len(msg))))
-    magnet_download._update(1, "running", "x" * 600, {"k": 1})
-    assert seen == [(1, "running", 480)]
 
 
 # ── A-39 关键写路径异常收敛 ──────────────────────────────────────────────────

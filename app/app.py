@@ -11,7 +11,7 @@ import socketserver
 from core import config, db, state, log
 from core.state import HERE, STATIC, PORT, AUTO
 from services.scheduler import _scheduler
-from api import overview, subs, search, cloud, cd2api, tasks, settings, dashboard, feiniu, downloads, review, runtime, xunlei, library, update, heal
+from api import overview, subs, search, cloud, cd2api, tasks, settings, dashboard, feiniu, downloads, review, runtime, library, update, heal
 from api import reap as reap_api
 from api import source_pick as source_pick_api
 from api import calendar as calendar_api
@@ -89,7 +89,7 @@ except Exception as _e:
     except Exception:
         pass
 
-_API_GROUPS = (cd2api, overview, search, subs, cloud, feiniu, tasks, settings, reap_api, dashboard, downloads, review, runtime, xunlei, library, update, heal, source_pick_api, calendar_api, season_renew_api, inspection_api)
+_API_GROUPS = (cd2api, overview, search, subs, cloud, feiniu, tasks, settings, reap_api, dashboard, downloads, review, runtime, library, update, heal, source_pick_api, calendar_api, season_renew_api, inspection_api)
 
 # M-11：请求体上限，防止超大 body 打满内存/阻塞处理线程。
 _MAX_BODY = 8 * 1024 * 1024  # 8MB
@@ -936,19 +936,11 @@ def _serve_unix():
 
 
 def _runtime_cleanup_loop():
-    """D-06/D-22/D-23：启动后周期性清理运行时残留：本机 qB 临时下载目录里的孤儿
-    job_<id> 目录、CD2 中转槽。无论对应下载开关是否启用都执行（历史残留也需回收），
-    首次延迟以避开启动期网络/配置初始化，之后每 6 小时一次。"""
+    """D-06/D-22/D-23：启动后周期性清理运行时残留：CD2 中转槽。
+    无论对应开关是否启用都执行（历史残留也需回收），首次延迟以避开启动期网络/
+    配置初始化，之后每 6 小时一次。"""
     time.sleep(120)
     while True:
-        try:
-            from services import qbt_local as _qbt
-            _qbt.cleanup_temp_ttl()
-        except Exception as e:
-            try:
-                log.err("app.cleanup.qbt_temp", e)
-            except Exception:
-                pass
         try:
             from services import cd2x as _cd2x
             _cd2x.clean_root()

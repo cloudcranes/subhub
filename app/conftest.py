@@ -20,8 +20,8 @@ def _isolate_config_env():
 
     背景：设置保存链路（api/settings.py POST）在成功时会直接改写 config.ENV 与
     os.environ 并 config.reload()（这是给 live 用的正确行为），但 monkeypatch 无法撤销
-    这类「被测代码自己做的直接赋值」。于是诸如设置页用例保存 QBT_LOCAL_ENABLED=1 后，
-    会把该值泄漏给后续 magnet 路由测试，造成与收集顺序相关的假失败。
+    这类「被测代码自己做的直接赋值」。于是诸如设置页用例保存新配置值后，
+    会把该值泄漏给后续设置/路由测试，造成与收集顺序相关的假失败。
     这里用 autouse fixture 在每个用例前后整体快照/还原，保证用例间隔离；
     不改变任何生产语义。
     """

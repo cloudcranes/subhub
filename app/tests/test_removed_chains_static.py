@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
-"""A 组：删除与静态边界 —— 迅雷 / CD2 离线 / aria2 / VPS qBittorrent 链路彻底移除。
+"""删除与静态边界：迅雷 / CD2 离线 / aria2 / VPS qBittorrent 链路，以及手动磁力入口。
 
-对应规格第 7 节 A1–A10；I2/I3（文档与 .env.example）的静态断言也在本文件。
+v2.52.0 曾允许本机迅雷死链兜底与 qBittorrent 手动磁力下载；v2.55.0 删除订阅磁力补全，
+v2.56.0 起手动磁力搜索/粘贴/下载入口与后端链路也彻底移除。
 """
 import importlib
 import os
+import re
 import sys
 
 import pytest
@@ -13,8 +15,11 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _REPO = os.path.dirname(_ROOT)
 _STATIC = os.path.join(_ROOT, "static")
 
-REMOVED_MODULES = ["xunlei_trash", "cd2_offline",
-                   "aria2_vps", "aria2_worker", "qbt_vps"]
+REMOVED_SERVICE_MODULES = ["xunlei_trash", "cd2_offline",
+                           "aria2_vps", "aria2_worker", "qbt_vps",
+                           "magnet_search", "magnet_download",
+                           "qbt_local", "xunlei_local", "sub_magnet"]
+REMOVED_API_MODULES = ["xunlei"]
 
 REMOVED_ROUTES = [("/api/xunlei/download", "POST"),
                   ("/api/xunlei/import", "POST"),
@@ -22,14 +27,14 @@ REMOVED_ROUTES = [("/api/xunlei/download", "POST"),
                   ("/api/xunlei/tasks", "GET"),
                   ("/api/xunlei/offline", "POST"),
                   ("/api/xunlei/trash", "GET"),
-                  ("/api/xunlei/trash/clear", "POST")]
+                  ("/api/xunlei/trash/clear", "POST"),
+                  ("/api/xunlei/magnet", "POST"),
+                  ("/api/xunlei/stop", "POST"),
+                  ("/api/xunlei/cancel", "POST"),
+                  ("/api/magnet/search", "GET")]
 
-# 死磁力兜底（v2.52.0）：只允许这一组本机迅雷配置键回归；旧链路键仍必须缺席。
-_XL_FALLBACK_KEYS = frozenset({
-    "XUNLEI_LOCAL_ENABLED", "XUNLEI_LOCAL_BASE", "XUNLEI_LOCAL_SPOOL",
-    "XUNLEI_LOCAL_TIMEOUT", "XUNLEI_LOCAL_STALL", "XUNLEI_LOCAL_META_TIMEOUT",
-    "XUNLEI_LOCAL_POLL",
-})
+_REMOVED_KEY_PREFIXES = ("XUNLEI_", "QBT_LOCAL_", "MAGNET_SEARCH",
+                         "CD2_OFFLINE_", "ARIA2_", "QBT_VPS_")
 
 
 class _H:
@@ -45,64 +50,63 @@ def _read(rel):
         return f.read()
 
 
-def _quiet_legacy_modules(monkeypatch):
-    """旧模块尚存在时屏蔽其本机迅雷 API 调用，让失败原因落在「路由仍被处理」。
-
-    实现完成后这些模块已删除，导入失败直接返回。
-    """
-    try:
-        from services import xunlei_trash as xt
-    except ImportError:
-        # 模块已删除：`from services import x` 可能抛 ModuleNotFoundError，也可能因
-        # sys.modules 里残留同名条目而抛 ImportError: cannot import name ... from 'services'
-        return
-    monkeypatch.setattr(xt, "stats", lambda: {"ok": True})
-
-
 # ---------------------------------------------------------------- A1
-@pytest.mark.parametrize("name", REMOVED_MODULES)
-def test_removed_modules_absent(name):
+@pytest.mark.parametrize("name", REMOVED_SERVICE_MODULES)
+def test_removed_service_modules_absent(name):
     path = os.path.join(_ROOT, "services", name + ".py")
-    assert not os.path.exists(path), "%s.py 仍存在" % name
+    assert not os.path.exists(path), "services/%s.py 仍存在" % name
     sys.modules.pop("services." + name, None)
     with pytest.raises(ModuleNotFoundError):
         importlib.import_module("services." + name)
 
 
+@pytest.mark.parametrize("name", REMOVED_API_MODULES)
+def test_removed_api_modules_absent(name):
+    path = os.path.join(_ROOT, "api", name + ".py")
+    assert not os.path.exists(path), "api/%s.py 仍存在" % name
+    sys.modules.pop("api." + name, None)
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("api." + name)
+
+
 # ---------------------------------------------------------------- A2
-def test_magnet_download_has_no_removed_backends():
-    src = _read("services/magnet_download.py")
-    for token in ("aria2", "cd2_offline", "qbt_vps"):
-        assert token not in src, "magnet_download.py 仍引用 %s" % token
-    from services import magnet_download
-    for attr in ("aria2_vps", "cd2_offline", "qbt_vps"):
-        assert not hasattr(magnet_download, attr), "magnet_download 仍有属性 %s" % attr
-    assert hasattr(magnet_download, "xunlei_local"), "死磁力兜底应引用 xunlei_local"
-
-
-# ---------------------------------------------------------------- A3 / C1–C7
-def test_removed_xunlei_routes_unhandled(monkeypatch):
-    import api.xunlei as xu
-    _quiet_legacy_modules(monkeypatch)
+def test_search_api_no_longer_handles_magnet_route():
+    import api.search as search_api
     h = _H()
-    for path, method in REMOVED_ROUTES:
-        assert xu.handle(h, path, method, {}, {}) is False, "%s 仍被处理" % path
+    assert search_api.handle(h, "/api/magnet/search", "GET", {"q": ["三体"]}, {}) is False
+    assert "/api/magnet" not in _read("api/search.py")
 
 
-def test_kept_magnet_routes_handled(monkeypatch):
-    import threading
-    import api.xunlei as xu
-    monkeypatch.setitem(xu.config.ENV, "QBT_LOCAL_ENABLED", "1")
-    monkeypatch.setitem(xu.config.ENV, "QBT_LOCAL_TRANSFER_DIR", "/tmp/subhub-transfer")
-    monkeypatch.setattr(xu, "_launch", lambda *a, **k: (7, False))
-    ev = threading.Event()
-    monkeypatch.setattr(xu, "_ACTIVE", {"k": {"job_id": 9, "event": ev}})
+def test_jiaofu_magnet_search_helpers_removed():
+    from integrations import jiaofu
+    for attr in ("search_magnets", "_detail_magnets", "_fetch_magnet_code",
+                 "_pick_shows", "_show_season", "_magnet_payload", "_MAGNET_CACHE"):
+        assert not hasattr(jiaofu, attr), attr
+    # 123 分享搜索仍保留
+    assert hasattr(jiaofu, "search_links") and hasattr(jiaofu, "status")
+
+
+# ---------------------------------------------------------------- A3
+def test_removed_routes_unhandled_by_api_groups():
+    """任何仍在册的 API 组都不应处理已删除的手动磁力路由。
+
+    不直接 import app（其中 UnixStreamServer 在 Windows 不可用）；从源码解析 _API_GROUPS。
+    """
+    src = _read("app.py")
+    m = re.search(r"_API_GROUPS\s*=\s*\(([^)]*)\)", src)
+    assert m, "app.py 缺少 _API_GROUPS"
+    names = [x.strip() for x in m.group(1).split(",") if x.strip()]
+    alias = {"reap_api": "reap", "source_pick_api": "source_pick",
+             "calendar_api": "calendar", "season_renew_api": "season_renew",
+             "inspection_api": "inspection"}
     h = _H()
-    assert xu.handle(h, "/api/xunlei/magnet", "POST", {},
-                     {"url": "magnet:?xt=urn:btih:a", "name": "n"}) is True
-    assert xu.handle(h, "/api/xunlei/stop", "POST", {}, {"job_id": 9}) is True
-    assert ev.is_set()
-    assert xu.handle(h, "/api/xunlei/cancel", "POST", {}, {"job_id": 9}) is True
+    for name in names:
+        modname = alias.get(name, name)
+        assert modname != "xunlei", "xunlei API 组仍在 _API_GROUPS"
+        mod = importlib.import_module("api." + modname)
+        for path, method in REMOVED_ROUTES:
+            handled = mod.handle(h, path, method, {}, {}) is True
+            assert not handled, "%s 仍被 %s 处理" % (path, name)
 
 
 # ---------------------------------------------------------------- A4
@@ -114,12 +118,12 @@ def test_fastlocal_route_removed():
 
 
 # ---------------------------------------------------------------- A5
-def test_app_startup_has_no_xunlei():
+def test_app_startup_has_no_xunlei_or_manual_magnet():
     src = _read("app.py")
-    assert "xunlei_trash" not in src
-    assert "xunlei_local" not in src
-    assert "qbt_vps" not in src
-    assert "qbt_local" in src and "cleanup_temp_ttl" in src
+    for tok in ("xunlei_trash", "xunlei_local", "qbt_vps", "qbt_local",
+                "magnet_download", "magnet_search", "xunlei"):
+        assert tok not in src, "app.py 仍含 %s" % tok
+    assert "cleanup_temp_ttl" not in src
     assert "/api/xunlei/trash" not in src
 
 
@@ -136,15 +140,10 @@ def test_runtime_has_no_xunlei_prefix():
 
 
 # ---------------------------------------------------------------- A7
-def test_config_defaults_removed_and_added():
+def test_config_defaults_removed():
     from core import config
-    bad = [k for k in config._DEFAULTS
-           if k.startswith(("XUNLEI_", "CD2_OFFLINE_", "ARIA2_", "QBT_VPS_"))
-           and k not in _XL_FALLBACK_KEYS]
-    assert bad == [], "旧链路默认键仍存在：%s" % bad
-    assert config._DEFAULTS.get("XUNLEI_LOCAL_ENABLED") == "1"
-    assert config._DEFAULTS.get("QBT_LOCAL_ENABLED") == "0"
-    assert config._DEFAULTS.get("QBT_LOCAL_URL") == "http://192.168.1.170:8079"
+    bad = [k for k in config._DEFAULTS if k.startswith(_REMOVED_KEY_PREFIXES)]
+    assert bad == [], "已删除链路默认键仍存在：%s" % bad
 
 
 # ---------------------------------------------------------------- A8
@@ -159,28 +158,21 @@ def test_settings_schema_has_no_removed_keys():
         "_ENV_CHECKS": set(st._ENV_CHECKS),
     }
     for name, keys in tables.items():
-        bad = [k for k in keys
-               if k.startswith(("XUNLEI_", "CD2_OFFLINE_", "ARIA2_", "QBT_VPS_"))
-               and k not in _XL_FALLBACK_KEYS]
-        assert bad == [], "%s 仍含旧链路键：%s" % (name, bad)
-    assert "QBT_LOCAL_ENABLED" in st._ENV_FLAGS
-    assert "QBT_LOCAL_POLL" in st._ENV_RANGES
-    assert "QBT_LOCAL_URL" in st._ENV_CHECKS
-    assert "QBT_LOCAL_TRANSFER_DIR" in st._ENV_ABS_PATHS
-    assert "QBT_LOCAL_URL" in st._LOCAL_ONLY_KEYS
-    assert "XUNLEI_LOCAL_ENABLED" in st._ENV_FLAGS
-    assert "XUNLEI_LOCAL_POLL" in st._ENV_RANGES
-    assert "XUNLEI_LOCAL_BASE" in st._ENV_CHECKS
-    assert "XUNLEI_LOCAL_SPOOL" in st._ENV_ABS_PATHS
-    assert "XUNLEI_LOCAL_BASE" in st._LOCAL_ONLY_KEYS
-    assert "XUNLEI_LOCAL_SPOOL" in st._LOCAL_ONLY_KEYS
+        bad = [k for k in keys if k.startswith(_REMOVED_KEY_PREFIXES)]
+        assert bad == [], "%s 仍含已删除链路键：%s" % (name, bad)
+    # 保留的教父 / TMDB 校验仍在
+    assert "JIAOFU_COOKIE_FILE" in st._ENV_CHECKS
+    assert "TMDB_API_BASE" in st._ENV_CHECKS
 
 
 # ---------------------------------------------------------------- A9
 _FORBIDDEN_FRONTEND = ("xunlei_dl", "xunlei_import", "xunlei_offline",
                        "xunlei_trash_clean", "xunlei_magnet",
-                       "/api/xunlei/download", "/api/xunlei/import",
-                       "/api/xunlei/offline", "/api/xunlei/trash",
+                       "/api/xunlei/", "/api/magnet/",
+                       "searchMagnet", "openMagnetDownload", "submitMagnet",
+                       "jobMagnetStop", "jobMagnetRetry",
+                       "MAGNET_SEARCH", "QBT_LOCAL", "XUNLEI_LOCAL",
+                       "set-magnet", "magnetres", "qBittorrent",
                        "aria2", "ARIA2_", "QBT_VPS", "CD2_OFFLINE",
                        "XUNLEI_", "迅雷云盘")
 
@@ -207,39 +199,14 @@ def test_frontend_has_no_removed_chain_copy():
 # ---------------------------------------------------------------- A10
 def test_docs_and_env_example_synced():
     env = _read(".env.example")
-    assert "QBT_LOCAL_ENABLED=0" in env
-    assert "QBT_LOCAL_URL=http://192.168.1.170:8079" in env
-    assert "XUNLEI_LOCAL_ENABLED=1" in env
-    for tok in ("ARIA2_", "QBT_VPS_", "CD2_OFFLINE_", "XUNLEI_SPOOL",
-                "XUNLEI_TIMEOUT", "XUNLEI_CD2_MOUNT", "XUNLEI_LOCAL_DOWNLOAD_ENABLED"):
+    for tok in ("QBT_LOCAL", "XUNLEI_LOCAL", "MAGNET_SEARCH", "ARIA2_",
+                "QBT_VPS_", "CD2_OFFLINE_", "XUNLEI_SPOOL", "XUNLEI_TIMEOUT",
+                "XUNLEI_CD2_MOUNT", "XUNLEI_LOCAL_DOWNLOAD_ENABLED"):
         assert tok not in env, ".env.example 仍含 %s" % tok
     readme = open(os.path.join(_REPO, "README.md"), encoding="utf-8").read()
-    assert "本机 qBittorrent" in readme
-    assert "CD2" in readme
-    assert "aria2" not in readme.lower()
     manifest = open(os.path.join(_REPO, "manifest"), encoding="utf-8").read()
-    assert "aria2" not in manifest.lower()
-    assert "本机 qBittorrent" in manifest
-    assert "CD2" in manifest
-
-
-# ---------------------------------------------------------------- I2
-def test_env_example_qbt_local():
-    env = _read(".env.example")
-    assert "QBT_LOCAL_ENABLED=0" in env
-    assert "QBT_LOCAL_URL=http://192.168.1.170:8079" in env
-    assert "QBT_LOCAL_TRANSFER_DIR=" in env
-    assert "XUNLEI_LOCAL_ENABLED=1" in env
-    for tok in ("CD2_OFFLINE_", "ARIA2_", "QBT_VPS_", "XUNLEI_SPOOL",
-                "XUNLEI_TIMEOUT", "XUNLEI_CD2_MOUNT", "XUNLEI_LOCAL_DOWNLOAD_ENABLED"):
-        assert tok not in env, ".env.example 仍含 %s" % tok
-
-
-# ---------------------------------------------------------------- I3
-def test_docs_mention_qbt_local():
-    readme = open(os.path.join(_REPO, "README.md"), encoding="utf-8").read()
-    manifest = open(os.path.join(_REPO, "manifest"), encoding="utf-8").read()
-    for text in (readme, manifest):
-        assert "本机 qBittorrent" in text
-        assert "CD2" in text
-        assert "aria2" not in text.lower()
+    for name, text in (("README.md", readme), ("manifest", manifest)):
+        low = text.lower()
+        assert "qBittorrent" not in low, "%s 仍提及 qBittorrent" % name
+        assert "磁力" not in text, "%s 仍提及磁力" % name
+        assert "aria2" not in low, "%s 仍提及 aria2" % name

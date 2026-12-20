@@ -14,18 +14,6 @@ const SET_META = {
   SMARTSTRM_BASE:  {label:'SmartStrm 服务地址', desc:'strm 生成与 webhook 服务'},
   SMARTSTRM_USER:  {label:'SmartStrm 账号', desc:'SmartStrm 登录账号'},
   SMARTSTRM_PASS:  {label:'SmartStrm 密码', desc:'SmartStrm 登录密码', type:'password'},
-  MAGNET_SEARCH_ENABLED: {label:'磁力搜索', desc:'资源页显示磁力搜索；关闭后仍可手动粘贴 magnet 链接', type:'select', options:[['1','开启'],['0','关闭']]},
-  MAGNET_SEARCH_SOURCES: {label:'教父', desc:'仅使用教父站内磁力搜索；逗号分隔留空表示默认教父', ph:'jiaofu'},
-  QBT_LOCAL_ENABLED: {label:'本机 qBittorrent 磁力下载', desc:'开启后磁力交 NAS 本机 qBittorrent 下载，完成后移入转移专用目录，由 CD2 上传 123；关闭时提交磁力会直接报错，不回退其它链路', type:'select', options:[['0','关闭'],['1','开启']]},
-  QBT_LOCAL_URL: {label:'qBittorrent WebUI 地址', desc:'NAS 本机 qBittorrent WebUI 基址，需以 http:// 或 https:// 开头；仅本机回环可改（SSRF 防护）', ph:'http://192.168.1.170:8079'},
-  QBT_LOCAL_USER: {label:'qBittorrent 用户名', desc:'WebUI 登录用户名；留空表示匿名访问', ph:'admin'},
-  QBT_LOCAL_PASS: {label:'qBittorrent 密码', desc:'WebUI 登录密码；只从 .env 读取，页面不回显明文', type:'password'},
-  QBT_LOCAL_SAVE_DIR: {label:'qBittorrent 容器内保存根目录', desc:'qBittorrent 侧看到的下载根目录，需与下方宿主机读取根目录对应', ph:'/downloads'},
-  QBT_LOCAL_DOWNLOAD_DIR: {label:'宿主机下载目录（临时）', desc:'SubHub 读取已下载文件的宿主机路径，每个任务用 job_<id> 子目录；仅本机回环可改', ph:'/vol2/1000/data/subhub_downloads/qb2'},
-  QBT_LOCAL_TRANSFER_DIR: {label:'转移专用目录', desc:'下载完成后文件移入此目录，由 CD2 监视并上传 123；启用磁力时必填；仅本机回环可改', ph:'/vol2/1000/data/transfer'},
-  QBT_LOCAL_TIMEOUT: {label:'下载总超时（秒）', desc:'单个磁力任务的最长下载时间（60–604800）', ph:'21600'},
-  QBT_LOCAL_STALL: {label:'停滞超时（秒）', desc:'超过此时长无进度判定停滞失败（60–604800）', ph:'1800'},
-  QBT_LOCAL_POLL: {label:'轮询间隔（秒）', desc:'查询 qBittorrent 下载进度的间隔（2–300）', ph:'5'},
   SUBHUB_ENABLE_LEGACY_DOWNLOADER: {label:'旧直链下载器', desc:'旧直链下载器，默认关闭；关闭时 /api/downloads 等旧接口返回 403', type:'select', options:[['0','关闭（推荐）'],['1','开启']]},
   SUBHUB_BATCH_PLAN_WAIT: {label:'批量预演同步等待（秒）', desc:'批量预演同步兜底最多等待多久，超时项返回 preparing（3–10）', ph:'8'},
   SUBHUB_META_WARM_INTERVAL: {label:'元数据预热周期（秒）', desc:'后台预热订阅元数据的轮询周期（60–86400）', ph:'600'},
@@ -39,7 +27,7 @@ const SET_META = {
   JIAOFU_LOGIN_DISABLED: {label:'禁止重新登录教父', desc:'开启后只复用现有 Cookie，Cookie 失效即报错，绝不发起新登录', type:'select', options:[['0','允许按冷却策略登录'],['1','禁止登录（只复用 Cookie）']]},
 };
 const NOTIFY_TYPES = [
-  ['ok','转存完成'], ['magnet','磁力下载'], ['partial','部分完成'],
+  ['ok','转存完成'], ['partial','部分完成'],
   ['fail','转存失败'], ['error','运行异常'], ['timeout','运行超时'],
   ['stopped','已停止'], ['skip','跳过'], ['pending','等待入库'],
   ['infra','环境异常'], ['sourceerror','源异常'], ['renew','自动续订'], ['movie','电影上映'], ['inspection','智能巡检'], ['archive','已归档'],
@@ -48,8 +36,6 @@ const NOTIFY_TYPES = [
 const COMMON_ACCOUNT = ['PAN123_USER','PAN123_PASS','CLOUDSAVER_USER','CLOUDSAVER_PASS','JIAOFU_USER','JIAOFU_PASS'];
 const COMMON_OPTIONS = ['PAN_PREF'];
 const ADV_CONNECT = ['PANSOU_BASE','PANSOU_EXCLUDE_SOURCES','PANSOU_HEALTH_TTL','CLOUDSAVER_BASE','SMARTSTRM_BASE','SMARTSTRM_USER','SMARTSTRM_PASS','JIAOFU_BASE','TMDB_API_KEY','TMDB_API_BASE','JIAOFU_COOKIE_FILE','JIAOFU_LOGIN_MIN_INTERVAL','JIAOFU_LOGIN_DISABLED'];
-const MAGNET_SEARCH_KEYS = ['MAGNET_SEARCH_ENABLED','MAGNET_SEARCH_SOURCES'];
-const QBT_LOCAL_KEYS = ['QBT_LOCAL_ENABLED','QBT_LOCAL_URL','QBT_LOCAL_USER','QBT_LOCAL_PASS','QBT_LOCAL_SAVE_DIR','QBT_LOCAL_DOWNLOAD_DIR','QBT_LOCAL_TRANSFER_DIR','QBT_LOCAL_TIMEOUT','QBT_LOCAL_STALL','QBT_LOCAL_POLL'];
 const RUN_KEYS = ['SUBHUB_BATCH_PLAN_WAIT','SUBHUB_META_WARM_INTERVAL','STRM_WAIT_TIMEOUT','SUBHUB_SOCK_TIMEOUT','SUBHUB_BIND'];
 const DL_KEYS = ['SUBHUB_ENABLE_LEGACY_DOWNLOADER'];
 const HIDDEN_KEYS = ['PAN_TOP_K','PAN_SCAN_N','PAN_SCAN_SINGLE','PAN_SOURCES','SPACE_MIN_FREE_GB','TMP_TTL_MIN','STRM_WAIT','SCHED_MAX_WORKERS','PAN_XL','PAN_XL_N','PAN_XL_TIMEOUT','PAN_ALI','PAN_ALI_N','PAN_ALI_ROOT','PAN_ALI_SAVE_TIMEOUT','PAN_ALI_TIMEOUT','ALIYUN_REFRESH_TOKEN','ALIYUN_DRIVE_ID','PAN_QUARK_N','PAN_QUARK_TIMEOUT','CD2_BASE','CD2_TOKEN','EMBY_CID','PORT','STRM_ROOT','CATEGORY_CID'];
@@ -87,7 +73,7 @@ async function loadSet() {
     if (_gen !== _SET_GEN) return;
     $('#setbody').innerHTML = `
       <div class="section-head"><div><p class="small">常用账号与开关在前；服务地址和内部参数收在高级设置</p></div></div>
-      <div class="set-anchors"><a href="#set-update" onclick="setAnchor(event,'set-update')">更新</a><a href="#set-cat" onclick="setAnchor(event,'set-cat')">分类</a><a href="#set-magnet" onclick="setAnchor(event,'set-magnet')">磁力</a><a href="#set-renew" onclick="setAnchor(event,'set-renew')">续订</a><a href="#set-common" onclick="setAnchor(event,'set-common')">常用</a><a href="#set-notify" onclick="setAnchor(event,'set-notify')">通知</a><a href="#set-account" onclick="setAnchor(event,'set-account')">账号</a><a href="#set-advanced" onclick="setAnchor(event,'set-advanced')">高级</a></div>
+      <div class="set-anchors"><a href="#set-update" onclick="setAnchor(event,'set-update')">更新</a><a href="#set-cat" onclick="setAnchor(event,'set-cat')">分类</a><a href="#set-renew" onclick="setAnchor(event,'set-renew')">续订</a><a href="#set-common" onclick="setAnchor(event,'set-common')">常用</a><a href="#set-notify" onclick="setAnchor(event,'set-notify')">通知</a><a href="#set-account" onclick="setAnchor(event,'set-account')">账号</a><a href="#set-advanced" onclick="setAnchor(event,'set-advanced')">高级</a></div>
       <div class="card"><div class="card-head"><h3>网盘登录状态</h3><button class="ghost" onclick="loadCloudStatus()">重新检测</button></div><div id="statusbody" class="small">检测中…</div></div>
       <div class="card"><div class="card-head"><h3>资源站源</h3></div><p class="small">教父资源站用于搜索站点内的 123 网盘资源。</p><div id="srcbody" class="small">加载中…</div></div>
       <div class="card"><div class="card-head"><h3>局域网访问</h3><button class="ghost" id="showTokBtn" onclick="loadToken()">显示令牌</button></div>
@@ -101,14 +87,6 @@ async function loadSet() {
         <p class="small">为 10 个分类指定 123 云盘目标位置（需位于 /123云盘/EMBY 下）。新增订阅、手动转存和补集都按这里的位置入库。</p>
         <div id="catbody" class="small">加载中…</div>
         <div class="form-actions"><button class="act" onclick="saveCats(this)">保存分类位置</button></div></div>
-      <div class="card" id="set-magnet"><div class="card-head"><h3>磁力下载 / 本机 qBittorrent</h3></div>
-        <p class="small">磁力搜索与手动粘贴的 magnet 统一交给 NAS 本机 qBittorrent：下载到临时目录，完成后停种并按「分类相对路径 / 剧名 (年份)」移入「转移专用目录」（该目录对应 123 的 /123云盘/EMBY 根），由 CD2 监视并上传 123 云盘，成功后自动规范化并生成 strm。磁力只有 qBittorrent 一条链路，失败直接报错，<b>不回退</b>其它后端；凭据只从 .env 读取。</p>
-        <div class="card-head" style="margin-top:14px"><h3 style="font-size:14px">磁力搜索开关</h3></div>
-        <p class="small">磁力搜索结果与手动粘贴的 magnet 都走下方本机 qBittorrent 链路。</p>
-        <div class="setgrid">${setFields(MAGNET_SEARCH_KEYS, s)}</div>
-        <div class="card-head" style="margin-top:14px"><h3 style="font-size:14px">本机 qBittorrent</h3></div>
-        <p class="small">默认关闭：未配置时启动、设置页与定时清理都不报错，只有提交磁力才返回可读错误。启用前需补齐 qBittorrent 地址、两侧下载目录与转移专用目录；地址与目录仅本机回环可改。</p>
-        <div class="setgrid">${setFields(QBT_LOCAL_KEYS, s)}</div></div>
       <div class="card" id="set-renew" data-local-save="1"><div class="card-head"><h3>上下季自动续订</h3><button class="ghost" id="renewSave" onclick="saveRenewSettings(this)">保存设置</button></div>
         <p class="small">当前季补齐后按 TMDB 季表判断后续季：有下一季且尚未订阅时，复制本订阅配置自动创建下一季订阅；剧集仍在连载或存在未开播季时暂不自动归档，避免提前停更。</p>
         <div class="setgrid">

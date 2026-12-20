@@ -57,8 +57,6 @@ _WIRING = [
     ("#12", "static/js/pages/search.js",
      "onkeydown=\"if(event.target===event.currentTarget&&(event.key==='Enter'||event.key===' '))"
      "{event.preventDefault();openDiscDetail("),
-    ("#19", "static/js/pages/search.js", '<div class="small sr-warn">'),
-    ("#19", "static/js/pages/search.js", "<div class=\"srcard${susp ? ' susp' : ''}\">"),
     ("#30", "static/js/pages/search.js", "stateView(box, {loading: true, text: '正在搜索 123 分享…'});"),
     ("#30", "static/js/pages/search.js", 'onclick="tmdbSearch123(${i},this)"'),
     ("#34", "static/js/pages/search.js", "pressSync($$('#discTypes .chip'), btn);"),

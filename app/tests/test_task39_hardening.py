@@ -255,27 +255,6 @@ def test_mgmt_path_and_trusted_proxy_xff(monkeypatch):
                                       {"X-Forwarded-For": "8.8.8.8"}) is False
 
 
-# ── A-02/A-23/A-03：原迅雷 spool 认领/清理/入库用例随 xunlei_local 删除 ──────
-# 本机 qBittorrent 链路的等价边界在 tests/test_qbt_local.py：
-#   - 临时目录只清理 <QBT_LOCAL_DOWNLOAD_DIR>/job_*（不碰用户其它种子）；
-#   - 移动失败保留源文件与种子（F12），越界路径由 _inside/_safe_rel 拦住。
-def test_qbt_temp_dir_cleanup_stays_inside_root(tmp_path, monkeypatch):
-    from core import config
-    from services import qbt_local
-    root = tmp_path / "dl"
-    root.mkdir()
-    victim = root / "job_42"
-    victim.mkdir()
-    keep = tmp_path / "outside"
-    keep.mkdir()
-    monkeypatch.setitem(config.ENV, "QBT_LOCAL_DOWNLOAD_DIR", str(root))
-    monkeypatch.setattr(qbt_local, "_job_active", lambda jid: False)
-    os.utime(str(victim), (1000, 1000))
-    assert qbt_local.cleanup_temp_ttl(1) == 1
-    assert not victim.exists()
-    assert keep.exists(), "下载根目录之外的文件绝不清理"
-
-
 # ── A-05/D-01：敏感设置接口仅回环/unix 可访问，局域网私网与公网一律 403 ──
 def test_settings_local_guard_only_loopback(fresh_db):
     from api import settings

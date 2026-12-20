@@ -3,19 +3,16 @@
 
 覆盖：
 - R1：PAN_TRANSFER_SOURCES 默认只含 123（迅雷链路不再默认开启）。
-- R2：QBT_LOCAL_ENABLED 默认关闭；WebUI 凭据默认置空；启用但缺配置时抛清晰
-  RuntimeError（含缺失键名），不静默回退到别的后端。
+- R2：v2.56.0 起手动磁力下载与搜索配置键已移除（QBT_LOCAL_* / MAGNET_SEARCH_* 缺席）。
 - R3：/api/settings 保存期语义校验（绝对路径/`..`/空白、http(s)、开关 0/1），
   命中即拒绝并给明确中文错误。
 - R4：五个运行参数进入 _DEFAULTS + 数值范围校验，POST 不再静默忽略。
-- R5：magnet_download 文档与实际门控一致（单后端、不回退）。
 """
 import os
 
 import pytest
 
 from core import config
-from services import qbt_local
 
 
 class _H:
@@ -43,36 +40,9 @@ def test_r1_default_transfer_sources_is_123_only(monkeypatch):
 
 
 # ────────────────────────── R2 ──────────────────────────
-def test_r2_qbt_local_defaults_are_off_and_empty(monkeypatch):
-    assert config._DEFAULTS["QBT_LOCAL_ENABLED"] == "0"
-    assert config._DEFAULTS["QBT_LOCAL_URL"] == "http://192.168.1.170:8079"
-    assert config._DEFAULTS["QBT_LOCAL_USER"] == ""
-    assert config._DEFAULTS["QBT_LOCAL_PASS"] == ""
-    assert config._DEFAULTS["QBT_LOCAL_TRANSFER_DIR"] == ""
-    for k in ("QBT_LOCAL_ENABLED", "QBT_LOCAL_URL", "QBT_LOCAL_USER",
-              "QBT_LOCAL_PASS", "QBT_LOCAL_TRANSFER_DIR"):
-        monkeypatch.setitem(config.ENV, k, config._DEFAULTS[k])
-    assert qbt_local.enabled() is False
-
-
-def test_r2_required_config_lists_missing_keys(monkeypatch):
-    monkeypatch.setitem(config.ENV, "QBT_LOCAL_ENABLED", "1")
-    monkeypatch.setitem(config.ENV, "QBT_LOCAL_TRANSFER_DIR", "")
-    assert qbt_local.check_required_config() == ["QBT_LOCAL_TRANSFER_DIR"]
-    with pytest.raises(RuntimeError) as ei:
-        qbt_local.require_config()
-    msg = str(ei.value)
-    assert "QBT_LOCAL_TRANSFER_DIR" in msg and "请在" in msg
-
-
-def test_r2_run_job_config_error_is_readable_and_no_fallback(monkeypatch, fresh_db):
-    monkeypatch.setitem(config.ENV, "QBT_LOCAL_ENABLED", "1")
-    monkeypatch.setitem(config.ENV, "QBT_LOCAL_TRANSFER_DIR", "")
-    out = qbt_local.run_job(1, "magnet:?xt=urn:btih:x", "n", "电影")
-    assert out["ok"] is False
-    assert "QBT_LOCAL_TRANSFER_DIR" in out["error"]
-    assert not out.get("fallback") and not out.get("fallback_from")
-    assert out["detail"]["phase"] == "qbt_config"
+def test_r2_manual_magnet_config_defaults_removed():
+    for k in config._DEFAULTS:
+        assert not k.startswith(("QBT_LOCAL_", "XUNLEI_LOCAL_", "MAGNET_SEARCH_")), k
 
 
 # ────────────────────────── R3 ──────────────────────────
@@ -87,34 +57,33 @@ def _post(monkeypatch, tmp_path, key, value):
 
 
 def test_r3_abs_path_rejects_relative_and_traversal(monkeypatch, tmp_path):
-    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_DOWNLOAD_DIR", "vol/qb2")
+    h = _post(monkeypatch, tmp_path, "JIAOFU_COOKIE_FILE", "vol/cookies.json")
     assert h.obj["ok"] is False and "绝对路径" in h.obj["error"]
-    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_DOWNLOAD_DIR", "/vol/../etc/x")
+    h = _post(monkeypatch, tmp_path, "JIAOFU_COOKIE_FILE", "/vol/../etc/x")
     assert h.obj["ok"] is False and ".." in h.obj["error"]
-    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_DOWNLOAD_DIR", "/vol/qb 2")
+    h = _post(monkeypatch, tmp_path, "JIAOFU_COOKIE_FILE", "/vol/cookie s.json")
     assert h.obj["ok"] is False and "空白" in h.obj["error"]
 
 
-def test_r3_transfer_dir_optional_but_must_be_absolute(monkeypatch, tmp_path):
-    # 留空 = 未配置（提交磁力时才提示补齐）；非空必须是绝对路径。
-    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_TRANSFER_DIR", "")
+def test_r3_optional_abs_path_allows_empty(monkeypatch, tmp_path):
+    # JIAOFU_COOKIE_FILE 允许留空（使用默认路径）；非空必须是绝对路径。
+    h = _post(monkeypatch, tmp_path, "JIAOFU_COOKIE_FILE", "")
     assert h.obj["ok"] is not False, h.obj
-    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_TRANSFER_DIR", "/vol/transfer")
+    h = _post(monkeypatch, tmp_path, "JIAOFU_COOKIE_FILE", "/vol/jiaofu_cookies.json")
     assert h.obj["ok"] is not False, h.obj
-    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_TRANSFER_DIR", "transfer")
+    h = _post(monkeypatch, tmp_path, "JIAOFU_COOKIE_FILE", "jiaofu_cookies.json")
     assert h.obj["ok"] is False and "绝对路径" in h.obj["error"]
 
 
-def test_r3_qbt_url_requires_http(monkeypatch, tmp_path):
-    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_URL", "ftp://127.0.0.1:8091")
+def test_r3_http_url_requires_http(monkeypatch, tmp_path):
+    h = _post(monkeypatch, tmp_path, "TMDB_API_BASE", "ftp://api.example.com")
     assert h.obj["ok"] is False and "http://" in h.obj["error"]
-    h = _post(monkeypatch, tmp_path, "QBT_LOCAL_URL", "http://127.0.0.1:8091")
+    h = _post(monkeypatch, tmp_path, "TMDB_API_BASE", "http://127.0.0.1:8091")
     assert h.obj["ok"] is not False
 
 
 def test_r3_switches_are_binary(monkeypatch, tmp_path):
-    for key in ("SUBHUB_ENABLE_LEGACY_DOWNLOADER", "QBT_LOCAL_ENABLED",
-                "SUBHUB_REQUIRE_AUTH"):
+    for key in ("SUBHUB_ENABLE_LEGACY_DOWNLOADER", "SUBHUB_REQUIRE_AUTH"):
         h = _post(monkeypatch, tmp_path, key, "on")
         assert h.obj["ok"] is False and "只能是 0 或 1" in h.obj["error"], key
 
@@ -126,15 +95,15 @@ def test_r3_post_never_writes_source_env(monkeypatch, tmp_path):
     src = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), ".env")
     before = open(src, "rb").read() if _os.path.exists(src) else None
     monkeypatch.setenv("SUBHUB_ENV", str(tmp_path / ".env"))
-    monkeypatch.setitem(config.ENV, "QBT_LOCAL_URL", "")
+    monkeypatch.setitem(config.ENV, "JIAOFU_COOKIE_FILE", "")
     h = _H()
-    st.handle(h, "/api/settings", "POST", {}, {"QBT_LOCAL_URL": "http://127.0.0.1:8091"})
+    st.handle(h, "/api/settings", "POST", {}, {"JIAOFU_COOKIE_FILE": "/tmp/subhub-cookies.json"})
     assert h.obj["ok"] is not False
     after = open(src, "rb").read() if _os.path.exists(src) else None
     assert after == before, "源 .env 被测试写入污染"
     tmp_env = tmp_path / ".env"
     assert tmp_env.exists(), "写入未落到 SUBHUB_ENV 指定的临时文件"
-    assert "QBT_LOCAL_URL=http://127.0.0.1:8091" in tmp_env.read_text(encoding="utf-8")
+    assert "JIAOFU_COOKIE_FILE=/tmp/subhub-cookies.json" in tmp_env.read_text(encoding="utf-8")
 
 
 # ────────────────────────── R4 ──────────────────────────
@@ -174,14 +143,6 @@ def test_r4_settings_ui_exposes_new_keys():
               "STRM_WAIT_TIMEOUT", "SUBHUB_SOCK_TIMEOUT"):
         assert k in js, k
     assert "RUN_KEYS" in js and "DL_KEYS" in js
-
-
-# ────────────────────────── R5 ──────────────────────────
-def test_r5_magnet_download_docstring_matches_gating():
-    from services import magnet_download
-    doc = magnet_download.__doc__ or ""
-    assert "qBittorrent" in doc and "QBT_LOCAL_ENABLED=0" in doc
-    assert "不回退" in doc
 
 
 def test_r3_bind_accepts_all_interfaces_and_requires_restart(monkeypatch, tmp_path):
