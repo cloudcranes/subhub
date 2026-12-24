@@ -589,8 +589,10 @@ def test_movie_release_frontend_and_docs_wiring():
         index = f.read()
     with open(os.path.join(root, "static", "js", "pages", "calendar.js"), encoding="utf-8") as f:
         cal_js = f.read()
-    with open(os.path.join(root, "static", "js", "pages", "subs.js"), encoding="utf-8") as f:
-        subs_js = f.read()
+    subs_js = ""
+    for _sn in ("subs.js", "subs_ops.js", "subs_plan.js", "subs_form.js"):
+        with open(os.path.join(root, "static", "js", "pages", _sn), encoding="utf-8") as f:
+            subs_js += f.read()
     with open(os.path.join(root, "static", "js", "pages", "settings.js"), encoding="utf-8") as f:
         settings_js = f.read()
     with open(os.path.join(root, ".env.example"), encoding="utf-8") as f:

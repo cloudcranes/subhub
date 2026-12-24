@@ -469,9 +469,3 @@ class Resolver:
             pass
         return self._res(work, raw, skipped=True,
                          method="gate", reason="out_of_range")
-
-def resolve_episode(sub, season, episode, counts=None, ex_pairs=None,
-                    season_known=True):
-    """单次换算便捷入口（返回 Resolver.resolve 的结果字典）。"""
-    return Resolver(sub, counts=counts, ex_pairs=ex_pairs).resolve(
-        season, episode, season_known=season_known)

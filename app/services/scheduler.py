@@ -33,6 +33,18 @@ def _log(msg):
         pass
 
 
+def persist_metrics_tick(tick):
+    """每 5 个 tick 把进程内指标快照落库一次（重启后仍可查看上次启动累计）。"""
+    if tick % 5 != 1:
+        return False
+    try:
+        from core import metrics as _mx
+        return bool(_mx.persist())
+    except Exception as e:
+        _log("metrics persist error: %r" % (e,))
+        return False
+
+
 def _tick_seconds():
     try:
         return max(10, int(config.g("SCHED_TICK_SECONDS", "60") or 60))
@@ -196,6 +208,9 @@ def _scheduler():
                     db.cleanup_orphan_runs()
                 except Exception as e:
                     _log("cleanup_orphan_runs error: %r" % (e,))
+
+            # 可观测性：定期把进程内指标快照落库（service_meta），重启后保留上次启动累计
+            persist_metrics_tick(_tick)
 
             # v2.45.0：定期订阅自愈检查（只生成计划，不自动改库；由用户在页面确认执行）
             try:

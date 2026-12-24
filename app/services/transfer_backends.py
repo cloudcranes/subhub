@@ -878,7 +878,6 @@ def _quark_reuse_probe(sub, trees, pz, target_name):
     """在 123 的临时目录里逐个调用 upload_request，预检夸克文件是否可秒传。"""
     from services import episodes
     cat = str(sub.get("category") or "未分类").strip("/")
-    tn = re.sub(r'[\/:*?"<>|]', "_", (target_name or "未命名").strip() or "未命名")
     probe_id = None
     probe_name = "_qprobe_%d" % int(time.time())
     try:

@@ -298,10 +298,10 @@ def test_rename_preview_500_on_exception(monkeypatch, fresh_db):
 # ── P1b：查询参数覆盖未保存的模板/正则 ─────────────────────────────────────
 def _cap_reorganize(monkeypatch, calls):
     def _fake(cat, name, year=None, apply=True, template=None,
-              rename_regex=None, rename_repl=None):
+              rename_regex=None, rename_repl=None, sub=None):
         calls.append({"cat": cat, "name": name, "apply": apply,
                       "template": template, "rename_regex": rename_regex,
-                      "rename_repl": rename_repl})
+                      "rename_repl": rename_repl, "sub": sub})
         return {"ok": True, "msg": "预演：0 个文件待整理", "plans": []}
 
     monkeypatch.setattr(normalize, "reorganize_show", _fake)

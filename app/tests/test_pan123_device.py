@@ -1,9 +1,13 @@
 import json
 import os
+import sys
+
+import pytest
 
 from integrations import pan123
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 0600 权限位断言，Windows 不适用")
 def test_device_uuid_persists_and_is_sent_on_login_headers(tmp_path, monkeypatch):
     env = tmp_path / ".env"
     env.write_text("", encoding="utf-8")

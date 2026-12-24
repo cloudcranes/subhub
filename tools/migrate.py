@@ -489,7 +489,7 @@ def cmd_strm(args):
             try:
                 os.remove(f)
                 deleted_files.append(f)
-            except OSError as e:
+            except OSError:
                 pass
     res = {"root": root, "dry_run": dry, "old_show_dirs": old_dirs,
            "new_show_dirs": new_dirs, "stale_files": stale_files, "skipped": skipped,
@@ -853,14 +853,12 @@ def cmd_strm_prune(args):
     if not os.path.isdir(base_dir):
         print(json.dumps({"error": "本地目录不存在", "dir": base_dir}, ensure_ascii=False))
         return 1
-    cats, shows = [], []
+    shows = []
     parts = spec.split("/")
     if len(parts) == 1:
-        cats = [parts[0]]
         shows = [os.path.join(parts[0], d) for d in sorted(os.listdir(base_dir))
                  if os.path.isdir(os.path.join(base_dir, d))]
     else:
-        cats = [parts[0]]
         shows = [spec]
     removed, kept, fails = [], 0, []
     for show in shows:
@@ -1823,6 +1821,10 @@ def cmd_pathfix(args):
     return 0
 
 
+# cmd_py 临时脚本落地目录（生产固定 NAS 源码根；测试可 monkeypatch 到临时目录）
+PY_RUN_DIR = "/vol3/1000/code/movies"
+
+
 def cmd_py(args):
     """root 任意 Python 执行通道：reap --root py:<源码>"""
     src = (args.root or "")[3:]
@@ -1830,12 +1832,12 @@ def cmd_py(args):
         print("EMPTY_SRC")
         return 2
     ts = time.strftime("%Y%m%d-%H%M%S")
-    fpath = "/vol3/1000/code/movies/.py_run_%s.py" % ts
+    fpath = os.path.join(PY_RUN_DIR, ".py_run_%s.py" % ts)
     with open(fpath, "w", encoding="utf-8") as f:
         f.write(src)
     try:
         p = subprocess.run(["python3", fpath], capture_output=True, text=True, timeout=900,
-                           cwd="/vol3/1000/code/movies")
+                           cwd=PY_RUN_DIR)
         out = (p.stdout or "") + ("\n[STDERR]\n" + p.stderr if p.stderr else "")
         print("RC=%d\n%s" % (p.returncode, out[:12000]))
         return 0

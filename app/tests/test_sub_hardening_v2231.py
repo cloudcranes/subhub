@@ -494,7 +494,7 @@ def test_move_picks_skips_existing_episode_in_season_dir(monkeypatch):
     assert any("该集已存在" in s for s in res["skipped"])
 
 
-def test_list_dir_backs_off_longer_on_rate_limit(monkeypatch):
+def test_list_dir_backs_off_longer_on_rate_limit_retries_then_succeeds(monkeypatch):
     """123 限流（请勿频繁操作）时重试间隔要明显长于普通失败，否则高峰期直接放弃。"""
     from integrations import pan123
 

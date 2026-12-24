@@ -291,16 +291,6 @@ def delete_path(path, token=None):
     d = _msg_fields(r["data"][0]) if r["data"] else {}
     return {"status": r["status"], "success": bool(_i(d, 1)), "error": _s(d, 2), "errmsg": r.get("errmsg")}
 
-def backup_get_all(token=None):
-    r = grpc_web("BackupGetAll", b"", token)
-    out = []
-    if r["data"]:
-        d = _msg_fields(r["data"][0])
-        for bs in d.get(1, []):
-            f = _msg_fields(bs)
-            out.append({"raw_fields": list(f.keys()), "statusMessage": _s(f, 3)})
-    return {"status": r["status"], "backups": out}
-
 def rename_file(path, new_name, token=None):
     """重命名单个文件/目录。path=完整路径，new_name=新名字（不含目录）。"""
     msg = enc_str(1, path) + enc_str(2, new_name)
@@ -321,15 +311,6 @@ def move_file(paths, dest_path, token=None):
     return {"status": r["status"], "success": bool(_i(d, 1)), "error": _s(d, 2),
             "resultPaths": [x.decode("utf-8", "ignore") for x in d.get(3, [])],
             "errmsg": r.get("errmsg")}
-
-
-def find_file(path, parent_path="", token=None):
-    """按完整路径查找文件/目录。"""
-    msg = enc_str(1, parent_path) + enc_str(2, path)
-    r = grpc_web("FindFileByPath", msg, token)
-    d = _msg_fields(r["data"][0]) if r["data"] else {}
-    return {"status": r["status"], "found": bool(d), "file": _file(d) if d else None}
-
 
 
 # ================= 扩展：全面管理能力 =================
@@ -359,11 +340,6 @@ def get_all_tasks_count(token=None):
     d = _msg_fields(r["data"][0]) if r["data"] else {}
     return {"status": r["status"], "download": _i(d, 1), "upload": _i(d, 2), "copy": _i(d, 6)}
 
-def get_download_count(token=None):
-    r = grpc_web("GetDownloadFileCount", b"", token)
-    d = _msg_fields(r["data"][0]) if r["data"] else {}
-    return {"status": r["status"], "count": _i(d, 1)}
-
 def get_download_list(token=None):
     r = grpc_web("GetDownloadFileList", b"", token)
     out = []; gbps = 0.0
@@ -375,11 +351,6 @@ def get_download_list(token=None):
                         "threads": _i(f, 4), "detail": _s(f, 6), "lastError": _s(f, 7),
                         "bytesPerSecond": _dbl(f, 8)})
     return {"status": r["status"], "globalBps": gbps, "downloads": out}
-
-def get_upload_count(token=None):
-    r = grpc_web("GetUploadFileCount", b"", token)
-    d = _msg_fields(r["data"][0]) if r["data"] else {}
-    return {"status": r["status"], "count": _i(d, 1)}
 
 def get_upload_list(page=1, per=50, get_all=True, filt="", token=None):
     msg = enc_bool(1, get_all) + enc_int(2, per) + enc_int(3, page)
@@ -504,12 +475,6 @@ def list_offline_all(cloud_name="", cloud_acc="", page=1, path="", token=None):
     files = [_offline_file(_msg_fields(x)) for x in d.get(6, [])]
     return {"status": r["status"], "pageNo": _i(d, 1), "pageCount": _i(d, 3),
             "totalCount": _i(d, 4), "offlineFiles": files}
-
-def list_offline_by_path(path, token=None):
-    r = grpc_web("ListOfflineFilesByPath", enc_str(1, path), token)
-    d = _msg_fields(r["data"][0]) if r["data"] else {}
-    files = [_offline_file(_msg_fields(x)) for x in d.get(1, [])]
-    return {"status": r["status"], "offlineFiles": files}
 
 def offline_quota(cloud_name="", cloud_acc="", path="", token=None):
     r = grpc_web("GetOfflineQuotaInfo", enc_str(1, cloud_name) + enc_str(2, cloud_acc) + enc_str(3, path), token)

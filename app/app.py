@@ -873,11 +873,17 @@ class H(BaseHTTPRequestHandler):
                         (time.time() - _t0) * 1000.0)
 
 
-class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
-    allow_reuse_address = True
-    # 供 _is_unix_conn 识别网关转发路径（令牌下发闸门用）
-    is_unix = True
+if hasattr(socketserver, "UnixStreamServer"):
+    class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
+        allow_reuse_address = True
+        # 供 _is_unix_conn 识别网关转发路径（令牌下发闸门用）
+        is_unix = True
+else:
+    # Windows 等无 Unix 域套接字的平台：占位类让 `import app`（测试收集/本地单测）可用；
+    # 这些平台不会走到 _serve_unix()。
+    class _UnixHTTPServer(object):
+        is_unix = True
 
 
 class _TcpHTTPServer(ThreadingHTTPServer):

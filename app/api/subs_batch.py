@@ -83,6 +83,13 @@ def _bp_save(job, status=None, message=None):
          "error": job.get("error") or "", "subs": job.get("subs") or {},
          "owner": job.get("owner") or "",
          "status": status, "done": len(job.get("results") or {})}
+    if status != "running":
+        # 终态后不再需要整行订阅快照（重启恢复只用于 running）：subs 压缩为 id/name，
+        # 仍保留待完成项名称回显，避免 job.detail 长期占用上百 KB。
+        try:
+            d, _ = _T.db.compact_job_detail(_T._BATCH_JOB_KIND, d)
+        except Exception:
+            pass
     try:
         _T.db.update_job(int(job["id"]), status, message if message is not None else "", d)
     except Exception as e:
@@ -106,6 +113,10 @@ def _bp_cleanup(now_ts):
             if now_ts - ts > _T._BATCH_TTL:
                 d["error"] = "超时未完成（可能进程重启/线程丢失），已标记失败"
                 d["status"] = "error"
+                try:
+                    d, _ = _T.db.compact_job_detail(_T._BATCH_JOB_KIND, d)
+                except Exception:
+                    pass
                 _T.db.update_job(int(r["id"]), "error", d["error"], d)
         except Exception:
             continue
@@ -124,7 +135,8 @@ def _batch_plan_worker(job_id):
     try:
         for sid in order:
             j = _T._bp_load(job_id)
-            if not j or j.get("cancel"):
+            # 取消或已被清理为终态（error 等）即停止提交剩余项
+            if not j or j.get("cancel") or str(j.get("status") or "") not in ("running", ""):
                 break
             sub_ = j.get("subs", {}).get(int(sid))
             if not sub_:
@@ -132,8 +144,8 @@ def _batch_plan_worker(job_id):
             futs[ex.submit(_T._batch_plan_summary, sub_)] = int(sid)
         for f in _T._cf_as_completed(list(futs.keys())):
             j = _T._bp_load(job_id)
-            if not j or j.get("cancel"):
-                # 取消：不再计入剩余项，交由 finally 标记 cancelled
+            if not j or j.get("cancel") or str(j.get("status") or "") not in ("running", ""):
+                # 取消/终态：不再计入剩余项，交由 finally 标记 cancelled 或保留已有结论
                 break
             sid = futs[f]
             try:
@@ -143,7 +155,7 @@ def _batch_plan_worker(job_id):
                         "ok": False, "msg": str(e)}
             item["state"] = "done"
             j = _T._bp_load(job_id)
-            if not j or j.get("cancel"):
+            if not j or j.get("cancel") or str(j.get("status") or "") not in ("running", ""):
                 break
             j["results"][int(sid)] = item
             _T._bp_save(j, status="running",
@@ -157,10 +169,13 @@ def _batch_plan_worker(job_id):
                 j["error"] = str(err)
                 j["status"] = "error"
                 _T._bp_save(j, status="error", message="失败：%s" % err)
-            elif j.get("cancel"):
+            elif j.get("cancel") or str(j.get("status") or "") == "cancelled":
                 j["status"] = "cancelled"
                 _T._bp_save(j, status="cancelled",
                             message="已取消（完成 %d 项）" % len(j.get("results") or {}))
+            elif str(j.get("status") or "") not in ("running", ""):
+                # 已被清理/其它路径置为终态（如超时清理为 error）：保留已有结论，不覆盖
+                pass
             else:
                 j["status"] = "done"
                 _T._bp_save(j, status="done",

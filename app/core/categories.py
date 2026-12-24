@@ -103,10 +103,6 @@ def rel(cat):
     return p[len(_EMBY) + 1:] if p.startswith(_EMBY + "/") else p.lstrip("/")
 
 
-def default_of(cat):
-    return DEFAULT_PATHS.get(_key(cat), "")
-
-
 def save(new_paths):
     """保存分类位置（整体覆盖 10 个分类；与默认值相同的项不落盘）。"""
     full = paths()

@@ -86,6 +86,31 @@ function esc(s) {
     .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 const attr = esc;
+/* 共享转义助手（原在 subs.js）：onclick 内嵌 JS 字符串参数；media/organize 等懒加载页也依赖 */
+function attrJS(s) {
+  // 用于 onclick="fn('...')" 这类 JS 字符串参数：先做 JS 转义，再做 HTML 属性转义。
+  // 不能直接用 esc/attr：HTML 解析器会把 &#39; 解码回 '，从而破坏 JS 字符串。
+  return esc(String(s == null ? '' : s)
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029'));
+}
+
+/* 共享分类识别助手（原在 search.js）：搜索页与订阅表单共用 */
+async function guessCat(name, mediaType, tmdbId) {
+  name = (name || '').trim(); if (!name) return '';
+  try {
+    let u = '/api/pan/guess_category?name=' + encodeURIComponent(name);
+    if (mediaType) u += '&media_type=' + encodeURIComponent(mediaType);
+    if (tmdbId) u += '&tmdb_id=' + encodeURIComponent(tmdbId);
+    const r = await api(u);
+    return (r && r.category) || '';
+  } catch (e) { return ''; }
+}
+
 
 function clip(s, n) {
   s = String(s == null ? '' : s);

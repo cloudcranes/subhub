@@ -68,11 +68,6 @@ def _norm_key(name):
     return s
 
 
-def _catpath(category):
-    from core import categories
-    return categories.base(category)
-
-
 class EpisodeScanError(RuntimeError):
     """123 目录列举失败：调用方必须中止本次判缺/转存，不能当成空目录。"""
 

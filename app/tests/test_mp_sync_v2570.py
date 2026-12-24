@@ -254,7 +254,7 @@ def test_matching_season_zero_one_conflict_and_no_steal(fresh_db, monkeypatch):
     # 同名但 TMDB 冲突的旧行不应被误用
     conflict = fresh_db.add_pan_sub("剧C", "kwC", "日番", "tv", 8, season=1, tmdb_id=999)
     # 重复旧行：同一个 MP 只能占一行，另一行应归档
-    dup = fresh_db.add_pan_sub("剧D", "kwD", "日番", "tv", 3, season=1, tmdb_id=444)
+    fresh_db.add_pan_sub("剧D", "kwD", "日番", "tv", 3, season=1, tmdb_id=444)
     keep = fresh_db.add_pan_sub("剧D", "kwD", "日番", "tv", 4, season=1, tmdb_id=444)
     fresh_db.update_pan_sub(keep, enabled=1)
     items = [

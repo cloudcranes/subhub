@@ -61,7 +61,6 @@ def test_items_stats_merges_counters(fresh_db):
 
 
 def test_jobs_stage_and_review_helpers(fresh_db):
-    db = fresh_db
     from api import dashboard
     assert isinstance(dashboard._jobs_stage(), dict)
     assert dashboard._review_count() == 0

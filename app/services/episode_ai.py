@@ -203,11 +203,3 @@ def suggest(names, show="", model="", limit=50):
         out.append({"name": nm, "ai": got,
                     "reason": "AI 建议" if got else "AI 也无法判断"})
     return out
-
-
-def cache_stats():
-    d = _load_cache()
-    hit = sum(1 for v in d.values() if isinstance(v, dict))
-    return {"total": len(d), "hit": hit, "miss": len(d) - hit,
-            "enabled": enabled(), "accepted": accepted(),
-            "model": title_ai._llm_model(), "url": title_ai._llm_url()}

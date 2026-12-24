@@ -268,14 +268,3 @@ def trigger_and_wait(category, name, timeout=None):
             "delta": after - before, "response": resp, "elapsed_ms": round(ms, 1),
             "partial": True, "retry": "strm",
             "error": "strm 未增长（%d → %d）" % (before, after)}
-
-
-def _wait_strm(category, name, timeout=15):
-    """兼容旧调用：轮询等待 strm 出现，返回最终计数。"""
-    t = time.time()
-    while time.time() - t < timeout:
-        n = _strm_count_for(category, name)
-        if n > 0:
-            return n
-        time.sleep(2)
-    return _strm_count_for(category, name)

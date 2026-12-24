@@ -239,7 +239,7 @@ def cleanup_orphan_runs():
                         except Exception:
                             _alive_owner = False
                 else:
-                    # D-07：sid=0 的后台任务（本机 qBittorrent 磁力/CD2）没有订阅租约，改用 job.owner 判定。
+                    # D-07：sid=0 的后台任务（如 CD2 等历史任务）没有订阅租约，改用 job.owner 判定。
                     # 只有记录归属进程已退出时才处理；仍存活的其它进程任务保持 running（reattach）。
                     if _jowner:
                         try:
@@ -305,279 +305,389 @@ def touch_pan_sub_run(sid, owner):
                   (time.time(), int(sid), str(owner or "")))
 
 
-def init():
-    # C-P2-21：读 user_version 与 _SCHEMA_VERSION 比较，做 schema 漂移检测（此前只写不读，
-    # 每次 init 都全量跑迁移、无法发现版本不一致）。仅告警，不阻断（迁移本身仍幂等执行）。
-    try:
-        with connx() as _vc:
-            _uv = int((_vc.execute("PRAGMA user_version").fetchone() or [0])[0] or 0)
-        if _uv not in (0, _SCHEMA_VERSION):
-            log.warn("db.init.schema_version", "user_version=%d != _SCHEMA_VERSION=%d（继续幂等迁移）" % (_uv, _SCHEMA_VERSION))
-    except Exception as e:
-        log.warn("db.init.schema_version_probe", e)
-    # 包 _lock：init 会是唯一未持锁的写事务，与其他线程并发写会导致迁移与建表交错。
-    with _lock, connx() as c:
-        c.executescript("""
-        CREATE TABLE IF NOT EXISTS pan_sub (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT, keyword TEXT, category TEXT, media_type TEXT DEFAULT 'tv',
-            enabled INTEGER DEFAULT 1, interval_hours INTEGER DEFAULT 3,
-            quality TEXT DEFAULT '2160p',
-            last_run TEXT, last_status TEXT, created TEXT
-        );
-        CREATE TABLE IF NOT EXISTS job (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ts TEXT, kind TEXT, target TEXT, status TEXT, message TEXT, detail TEXT
-        );
-        CREATE TABLE IF NOT EXISTS download_task (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            created TEXT, updated TEXT,
-            source TEXT DEFAULT 'quark',
-            share_id TEXT, stoken TEXT, fid TEXT, share_fid_token TEXT,
-            file_name TEXT, size INTEGER DEFAULT 0, save_path TEXT,
-            status TEXT DEFAULT 'queued',
-            downloaded INTEGER DEFAULT 0, speed INTEGER DEFAULT 0, eta INTEGER DEFAULT 0,
-            err TEXT, msg TEXT
-        );
-        CREATE TABLE IF NOT EXISTS notif (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ts TEXT, level TEXT, text TEXT, kind TEXT, target TEXT,
-            read INTEGER DEFAULT 0
-        );
-        -- 阶段 A：文件级幂等台账（transferred_item）
-        -- 作用：记录"哪个分享的哪个规范名已落到哪个 cd2 路径"，作为已入库的审计与跨分类查重依据。
-        -- 注意：台账不替代 stat。台账命中但目标文件不存在时，按"被删需重入"处理并更新 ts。
-        CREATE TABLE IF NOT EXISTS transferred_item (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ts TEXT NOT NULL,
-            share_hash TEXT NOT NULL,
-            source TEXT DEFAULT '',
-            sid INTEGER DEFAULT 0,
-            name TEXT NOT NULL,
-            raw_name TEXT DEFAULT '',
-            season INTEGER DEFAULT 0,
-            episode INTEGER DEFAULT 0,
-            category TEXT DEFAULT '',
-            cd2_path TEXT DEFAULT '',
-            file_id TEXT DEFAULT '',
-            UNIQUE(share_hash, name)
-        );
-        CREATE INDEX IF NOT EXISTS idx_ti_path ON transferred_item(cd2_path);
-        CREATE INDEX IF NOT EXISTS idx_ti_sid ON transferred_item(sid);
-        CREATE INDEX IF NOT EXISTS idx_ti_name ON transferred_item(name);
-        -- v2.42.0：人工集号纠偏记忆（媒体库改名 / 人工复核 → 后续自动换算复用）
-        CREATE TABLE IF NOT EXISTS episode_correction (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ts TEXT NOT NULL,
-            show_key TEXT NOT NULL,
-            show_name TEXT DEFAULT '',
-            season INTEGER DEFAULT 0,
-            from_episode INTEGER DEFAULT 0,
-            to_season INTEGER DEFAULT 0,
-            to_episode INTEGER DEFAULT 0,
-            source TEXT DEFAULT '',
-            hits INTEGER DEFAULT 1,
-            enabled INTEGER DEFAULT 1,
-            UNIQUE(show_key, season, from_episode)
-        );
-        CREATE INDEX IF NOT EXISTS idx_ec_show ON episode_correction(show_key);
-        -- v2.57.0：服务级状态（如 MoviePilot 订阅同步上次结果），不随进程重启丢失
-        CREATE TABLE IF NOT EXISTS service_meta (
-            key TEXT PRIMARY KEY,
-            value TEXT DEFAULT '',
-            updated TEXT DEFAULT ''
-        );
-        """)
-        # 兼容 2.42.x 旧库：纠偏记录增加启用开关（停用后不再参与自动换算）。
-        try:
-            _ecols = {r[1] for r in c.execute("PRAGMA table_info(episode_correction)")}
-            if "enabled" not in _ecols:
-                c.execute("ALTER TABLE episode_correction ADD COLUMN enabled INTEGER DEFAULT 1")
-        except Exception as e:
-            log.err("db.init.ec_enabled", e)
-        try:  # WAL：读写并发更顺，降低「database is locked」
-            c.execute("PRAGMA journal_mode=WAL")
-        except Exception as e:
-            log.warn("db.wal_pragma", e)
-        # 阶段 A 尾巴：transferred_item 增加 job_id（关联产生该台账行的 job），幂等迁移 + 索引
-        _tcols = {r[1] for r in c.execute("PRAGMA table_info(transferred_item)")}
-        if "job_id" not in _tcols:
-            try:
-                c.execute("ALTER TABLE transferred_item ADD COLUMN job_id INTEGER DEFAULT 0")
-            except Exception as e:
-                log.warn("db.init.ti_job_id", e)
-        try:
-            c.execute("CREATE INDEX IF NOT EXISTS idx_ti_job ON transferred_item(job_id)")
-        except Exception as e:
-            log.warn("db.init.idx_ti_job", e)
-        # 兼容旧库：job 增加 sid 列，便于按订阅精确查运行历史（U3-06）
-        jcols = {r[1] for r in c.execute("PRAGMA table_info(job)")}
-        if "sid" not in jcols:
-            try:
-                c.execute("ALTER TABLE job ADD COLUMN sid INTEGER DEFAULT 0")
-            except Exception as e:
-                log.warn("db.init.job_sid", e)
-        # 阶段 A：job 增加 stage（4 态编排）与 review（人工复核标记）
-        # stage: queued → running → organizing → done；失败分支 failed / manual_review
-        if "stage" not in jcols:
-            try:
-                c.execute("ALTER TABLE job ADD COLUMN stage TEXT DEFAULT ''")
-            except Exception as e:
-                log.warn("db.init.job_stage", e)
-        if "review" not in jcols:
-            try:
-                c.execute("ALTER TABLE job ADD COLUMN review INTEGER DEFAULT 0")
-            except Exception as e:
-                log.warn("db.init.job_review", e)
-        # D-07：job 增加 remote_id（远端任务 id，如 cd2 slot / 123 task id）与 owner（进程租约），
-        # 供重启时对 sid=0 的后台下载任务 reattach / 标记 orphaned，避免"显示中断但远端仍在跑"。
-        if "remote_id" not in jcols:
-            try:
-                c.execute("ALTER TABLE job ADD COLUMN remote_id TEXT DEFAULT ''")
-            except Exception as e:
-                log.warn("db.init.job_remote_id", e)
-        if "owner" not in jcols:
-            try:
-                c.execute("ALTER TABLE job ADD COLUMN owner TEXT DEFAULT ''")
-            except Exception as e:
-                log.warn("db.init.job_owner", e)
-        # A-23：补齐高频过滤/排序索引（幂等）。list_jobs(按 sid/status/kind)、
-        # list_notifs(按 ts)、download_task(按 status) 均受益，避免全表扫描。
-        for _ddl in (
-            "CREATE INDEX IF NOT EXISTS idx_job_sid ON job(sid)",
-            "CREATE INDEX IF NOT EXISTS idx_job_status ON job(status)",
-            "CREATE INDEX IF NOT EXISTS idx_job_kind ON job(kind)",
-            "CREATE INDEX IF NOT EXISTS idx_notif_ts ON notif(ts)",
-            "CREATE INDEX IF NOT EXISTS idx_dt_status ON download_task(status)",
-        ):
-            try:
-                c.execute(_ddl)
-            except Exception as e:
-                log.warn("db.init.index", e, _ddl)
-        # 阶段 A 存量迁移：按 status 幂等回填 stage。
-        # 关键修复（FIX-P1-1）：旧实现只补 stage 为空的行，导致历史上 status=skip/interrupted
-        # 等未映射状态、却被 add_job 置为 'queued' 的行永远卡在 queued（实测 40 条脏数据）。
-        # 现改为「所有终态/可映射状态一律按 status 覆盖 stage」，把卡住的行纠正到正确阶段。
-        # D1-P2-26：先用一次廉价探测确认「是否存在需要纠正的行」，无则跳过整表重写，
-        # 避免每次启动都全表 UPDATE；脏数据仍能在运行期被纠正。
-        try:
-            _need = c.execute(
-                "SELECT 1 FROM job WHERE "
-                "(status IN ('done','ok','uptodate','partial','dry') AND stage IS NOT 'done') OR "
-                "(status IN ('fail','error','timeout','stopped','interrupted','nosource') AND stage IS NOT 'failed') OR "
-                "(status='skip' AND stage IS NOT 'skipped') OR "
-                "(status='pending' AND stage IS NOT 'queued') OR "
-                "(status='manual_review' AND stage IS NOT 'manual_review') "
-                "LIMIT 1").fetchone()
-        except Exception as e:
-            log.warn("db.init.stage_probe", e)
-            _need = True  # 探测失败保守起见照常回填
-        if _need:
-            try:
-                _term = ("done", "ok", "uptodate", "partial", "dry",
-                         "fail", "error", "timeout", "stopped", "interrupted", "nosource",
-                         "skip", "pending", "manual_review")
-                c.execute(
-                    "UPDATE job SET stage = CASE "
-                    "WHEN status IN ('done','ok','uptodate','partial','dry') THEN 'done' "
-                    "WHEN status IN ('fail','error','timeout','stopped','interrupted','nosource') THEN 'failed' "
-                    "WHEN status='skip' THEN 'skipped' "
-                    "WHEN status='pending' THEN 'queued' "
-                    "WHEN status='manual_review' THEN 'manual_review' "
-                    "ELSE stage END "
-                    "WHERE status IN (%s)" % ",".join("?" * len(_term)),
-                    _term)
-            except Exception as e:
-                log.warn("db.init.stage_backfill", e)
-        # D-14：running 的 stage 跟随 status 归 'running'（含历史被写成 queued 的行就地修正，零迁移）。
-        try:
-            c.execute("UPDATE job SET stage='running' WHERE status='running' AND (stage IS NULL OR stage='' OR stage='queued')")
-        except Exception as e:
-            log.warn("db.init.running_stage", e)
-        # 兼容旧库：补充「重命名正则 / 替换模板」列（用户可自定义改名规则）
-        cols = {r[1] for r in c.execute("PRAGMA table_info(pan_sub)")}
+def _m_schema(c):
+    """迁移 1：基础表与索引（IF NOT EXISTS 幂等）。"""
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS pan_sub (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT, keyword TEXT, category TEXT, media_type TEXT DEFAULT 'tv',
+        enabled INTEGER DEFAULT 1, interval_hours INTEGER DEFAULT 3,
+        quality TEXT DEFAULT '2160p',
+        last_run TEXT, last_status TEXT, created TEXT
+    );
+    CREATE TABLE IF NOT EXISTS job (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT, kind TEXT, target TEXT, status TEXT, message TEXT, detail TEXT
+    );
+    CREATE TABLE IF NOT EXISTS download_task (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created TEXT, updated TEXT,
+        source TEXT DEFAULT 'quark',
+        share_id TEXT, stoken TEXT, fid TEXT, share_fid_token TEXT,
+        file_name TEXT, size INTEGER DEFAULT 0, save_path TEXT,
+        status TEXT DEFAULT 'queued',
+        downloaded INTEGER DEFAULT 0, speed INTEGER DEFAULT 0, eta INTEGER DEFAULT 0,
+        err TEXT, msg TEXT
+    );
+    CREATE TABLE IF NOT EXISTS notif (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT, level TEXT, text TEXT, kind TEXT, target TEXT,
+        read INTEGER DEFAULT 0
+    );
+    -- 阶段 A：文件级幂等台账（transferred_item）
+    -- 作用：记录"哪个分享的哪个规范名已落到哪个 cd2 路径"，作为已入库的审计与跨分类查重依据。
+    -- 注意：台账不替代 stat。台账命中但目标文件不存在时，按"被删需重入"处理并更新 ts。
+    CREATE TABLE IF NOT EXISTS transferred_item (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT NOT NULL,
+        share_hash TEXT NOT NULL,
+        source TEXT DEFAULT '',
+        sid INTEGER DEFAULT 0,
+        name TEXT NOT NULL,
+        raw_name TEXT DEFAULT '',
+        season INTEGER DEFAULT 0,
+        episode INTEGER DEFAULT 0,
+        category TEXT DEFAULT '',
+        cd2_path TEXT DEFAULT '',
+        file_id TEXT DEFAULT '',
+        UNIQUE(share_hash, name)
+    );
+    CREATE INDEX IF NOT EXISTS idx_ti_path ON transferred_item(cd2_path);
+    CREATE INDEX IF NOT EXISTS idx_ti_sid ON transferred_item(sid);
+    CREATE INDEX IF NOT EXISTS idx_ti_name ON transferred_item(name);
+    -- v2.42.0：人工集号纠偏记忆（媒体库改名 / 人工复核 → 后续自动换算复用）
+    CREATE TABLE IF NOT EXISTS episode_correction (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT NOT NULL,
+        show_key TEXT NOT NULL,
+        show_name TEXT DEFAULT '',
+        season INTEGER DEFAULT 0,
+        from_episode INTEGER DEFAULT 0,
+        to_season INTEGER DEFAULT 0,
+        to_episode INTEGER DEFAULT 0,
+        source TEXT DEFAULT '',
+        hits INTEGER DEFAULT 1,
+        enabled INTEGER DEFAULT 1,
+        UNIQUE(show_key, season, from_episode)
+    );
+    CREATE INDEX IF NOT EXISTS idx_ec_show ON episode_correction(show_key);
+    -- v2.57.0：服务级状态（如 MoviePilot 订阅同步上次结果），不随进程重启丢失
+    CREATE TABLE IF NOT EXISTS service_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT DEFAULT '',
+        updated TEXT DEFAULT ''
+    );
+    """)
 
-        def _add_pan_col(name, decl):
-            # FIX-P1-4：每个 ALTER 独立 try/except，避免并发/重复 init 时单条失败影响其余列迁移。
-            if name in cols:
-                return
-            try:
-                c.execute("ALTER TABLE pan_sub ADD COLUMN %s %s" % (name, decl))
-            except Exception as e:
-                # A-22：列迁移失败不再静默，记录以便排查 schema 漂移。
-                log.err("db.init.add_pan_col", e, name)
 
-        _add_pan_col("rename_regex", "TEXT")
-        _add_pan_col("rename_repl", "TEXT")
-        _add_pan_col("ep_template", "TEXT")
-        _add_pan_col("last_moved", "INTEGER")
-        # P1：cron 计划 / 失败计数 / 下次重试时间
-        _add_pan_col("cron", "TEXT")
-        _add_pan_col("fail_count", "INTEGER DEFAULT 0")
-        _add_pan_col("next_retry", "TEXT")
-        _add_pan_col("quality", "TEXT DEFAULT '2160p'")
-        # P1：单次运行集数上限 / 跨进程运行租约
-        _add_pan_col("max_episodes_per_run", "INTEGER DEFAULT 0")
-        _add_pan_col("episode_offset", "INTEGER DEFAULT 0")
-        _add_pan_col("season_map", "TEXT DEFAULT ''")
-        _add_pan_col("run_started_at", "REAL")
-        _add_pan_col("run_owner", "TEXT")
-        # v2.57.0：订阅来源改为 MoviePilot，记录 MP 身份/状态便于幂等同步
-        _add_pan_col("mp_id", "INTEGER DEFAULT 0")
-        _add_pan_col("mp_source", "TEXT DEFAULT ''")
-        _add_pan_col("mp_media_id", "TEXT DEFAULT ''")
-        _add_pan_col("mp_state", "TEXT DEFAULT ''")
-        _add_pan_col("mp_synced_at", "TEXT DEFAULT ''")
+def _m_episode_correction(c):
+    """迁移 2：兼容 2.42.x 旧库，纠偏记录增加启用开关（停用后不再参与自动换算）。"""
     try:
-        with connx() as c:
-            c.execute("CREATE INDEX IF NOT EXISTS idx_pan_sub_mp_id ON pan_sub(mp_id)")
+        _ecols = {r[1] for r in c.execute("PRAGMA table_info(episode_correction)")}
+        if "enabled" not in _ecols:
+            c.execute("ALTER TABLE episode_correction ADD COLUMN enabled INTEGER DEFAULT 1")
     except Exception as e:
-        log.warn("db.init.idx_pan_sub_mp_id", e)
+        log.err("db.init.ec_enabled", e)
+
+
+def _m_transferred_item(c):
+    """迁移 3：transferred_item 增加 job_id（关联产生该台账行的 job），幂等迁移 + 索引。"""
+    _tcols = {r[1] for r in c.execute("PRAGMA table_info(transferred_item)")}
+    if "job_id" not in _tcols:
+        try:
+            c.execute("ALTER TABLE transferred_item ADD COLUMN job_id INTEGER DEFAULT 0")
+        except Exception as e:
+            log.warn("db.init.ti_job_id", e)
+    try:
+        c.execute("CREATE INDEX IF NOT EXISTS idx_ti_job ON transferred_item(job_id)")
+    except Exception as e:
+        log.warn("db.init.idx_ti_job", e)
+
+
+def _m_job(c):
+    """迁移 4：job 增加 sid/stage/review/remote_id/owner 列与高频过滤索引。"""
+    # 兼容旧库：job 增加 sid 列，便于按订阅精确查运行历史（U3-06）
+    jcols = {r[1] for r in c.execute("PRAGMA table_info(job)")}
+    if "sid" not in jcols:
+        try:
+            c.execute("ALTER TABLE job ADD COLUMN sid INTEGER DEFAULT 0")
+        except Exception as e:
+            log.warn("db.init.job_sid", e)
+    # 阶段 A：job 增加 stage（4 态编排）与 review（人工复核标记）
+    # stage: queued → running → organizing → done；失败分支 failed / manual_review
+    if "stage" not in jcols:
+        try:
+            c.execute("ALTER TABLE job ADD COLUMN stage TEXT DEFAULT ''")
+        except Exception as e:
+            log.warn("db.init.job_stage", e)
+    if "review" not in jcols:
+        try:
+            c.execute("ALTER TABLE job ADD COLUMN review INTEGER DEFAULT 0")
+        except Exception as e:
+            log.warn("db.init.job_review", e)
+    # D-07：job 增加 remote_id（远端任务 id，如 cd2 slot / 123 task id）与 owner（进程租约），
+    # 供重启时对 sid=0 的后台下载任务 reattach / 标记 orphaned，避免"显示中断但远端仍在跑"。
+    if "remote_id" not in jcols:
+        try:
+            c.execute("ALTER TABLE job ADD COLUMN remote_id TEXT DEFAULT ''")
+        except Exception as e:
+            log.warn("db.init.job_remote_id", e)
+    if "owner" not in jcols:
+        try:
+            c.execute("ALTER TABLE job ADD COLUMN owner TEXT DEFAULT ''")
+        except Exception as e:
+            log.warn("db.init.job_owner", e)
+    # A-23：补齐高频过滤/排序索引（幂等）。list_jobs(按 sid/status/kind)、
+    # list_notifs(按 ts)、download_task(按 status) 均受益，避免全表扫描。
+    for _ddl in (
+        "CREATE INDEX IF NOT EXISTS idx_job_sid ON job(sid)",
+        "CREATE INDEX IF NOT EXISTS idx_job_status ON job(status)",
+        "CREATE INDEX IF NOT EXISTS idx_job_kind ON job(kind)",
+        "CREATE INDEX IF NOT EXISTS idx_notif_ts ON notif(ts)",
+        "CREATE INDEX IF NOT EXISTS idx_dt_status ON download_task(status)",
+    ):
+        try:
+            c.execute(_ddl)
+        except Exception as e:
+            log.warn("db.init.index", e, _ddl)
+
+
+def _m_pan_sub(c):
+    """迁移 5：pan_sub 补齐列（改名模板/cron/租约/MP 身份/归档等）+ mp_id 索引。"""
+    # 兼容旧库：补充「重命名正则 / 替换模板」列（用户可自定义改名规则）
+    cols = {r[1] for r in c.execute("PRAGMA table_info(pan_sub)")}
+
+    def _add_pan_col(name, decl):
+        # FIX-P1-4：每个 ALTER 独立 try/except，避免并发/重复 init 时单条失败影响其余列迁移。
+        if name in cols:
+            return
+        try:
+            c.execute("ALTER TABLE pan_sub ADD COLUMN %s %s" % (name, decl))
+        except Exception as e:
+            # A-22：列迁移失败不再静默，记录以便排查 schema 漂移。
+            log.err("db.init.add_pan_col", e, name)
+
+    _add_pan_col("rename_regex", "TEXT")
+    _add_pan_col("rename_repl", "TEXT")
+    _add_pan_col("ep_template", "TEXT")
+    _add_pan_col("last_moved", "INTEGER")
+    # P1：cron 计划 / 失败计数 / 下次重试时间
+    _add_pan_col("cron", "TEXT")
+    _add_pan_col("fail_count", "INTEGER DEFAULT 0")
+    _add_pan_col("next_retry", "TEXT")
+    _add_pan_col("quality", "TEXT DEFAULT '2160p'")
+    # P1：单次运行集数上限 / 跨进程运行租约
+    _add_pan_col("max_episodes_per_run", "INTEGER DEFAULT 0")
+    _add_pan_col("episode_offset", "INTEGER DEFAULT 0")
+    _add_pan_col("season_map", "TEXT DEFAULT ''")
+    _add_pan_col("run_started_at", "REAL")
+    _add_pan_col("run_owner", "TEXT")
+    # v2.57.0：订阅来源改为 MoviePilot，记录 MP 身份/状态便于幂等同步
+    _add_pan_col("mp_id", "INTEGER DEFAULT 0")
+    _add_pan_col("mp_source", "TEXT DEFAULT ''")
+    _add_pan_col("mp_media_id", "TEXT DEFAULT ''")
+    _add_pan_col("mp_state", "TEXT DEFAULT ''")
+    _add_pan_col("mp_synced_at", "TEXT DEFAULT ''")
     if "season" not in cols:
         try:
-            with connx() as c:
-                c.execute("ALTER TABLE pan_sub ADD COLUMN season INTEGER DEFAULT 0")
+            c.execute("ALTER TABLE pan_sub ADD COLUMN season INTEGER DEFAULT 0")
         except Exception as e:
             log.warn("db.init.pan_season", e)
     if "archived" not in cols:
         try:
-            with connx() as c:
-                c.execute("ALTER TABLE pan_sub ADD COLUMN archived INTEGER DEFAULT 0")
+            c.execute("ALTER TABLE pan_sub ADD COLUMN archived INTEGER DEFAULT 0")
         except Exception as e:
             log.warn("db.init.pan_archived", e)
     if "tmdb_id" not in cols:
         try:
-            with connx() as c:
-                c.execute("ALTER TABLE pan_sub ADD COLUMN tmdb_id INTEGER DEFAULT 0")
+            c.execute("ALTER TABLE pan_sub ADD COLUMN tmdb_id INTEGER DEFAULT 0")
         except Exception as e:
             log.warn("db.init.pan_tmdb_id", e)
     # P0-2：按订阅的规则集布尔过滤表达式（影子模式接入；默认空 = 不过滤）
     if "filter_expr" not in cols:
         try:
-            with connx() as c:
-                c.execute("ALTER TABLE pan_sub ADD COLUMN filter_expr TEXT DEFAULT ''")
+            c.execute("ALTER TABLE pan_sub ADD COLUMN filter_expr TEXT DEFAULT ''")
         except Exception as e:
             log.warn("db.init.pan_filter_expr", e)
+    try:
+        c.execute("CREATE INDEX IF NOT EXISTS idx_pan_sub_mp_id ON pan_sub(mp_id)")
+    except Exception as e:
+        log.warn("db.init.idx_pan_sub_mp_id", e)
+
+
+def _m_download_task(c):
+    """迁移 6：download_task 增加跨进程抢占 / 租约列（owner + 心跳时间戳），供下载调度 CAS 抢占。"""
     # A-04：download_task 增加跨进程抢占 / 租约列（owner + 心跳时间戳），供下载调度 CAS 抢占。
     try:
-        with connx() as _c:
-            _dcols = {r[1] for r in _c.execute("PRAGMA table_info(download_task)").fetchall()}
+        _dcols = {r[1] for r in c.execute("PRAGMA table_info(download_task)").fetchall()}
     except Exception as e:
         log.warn("db.init.dl_cols_probe", e)
         _dcols = set()
     for _dn, _dd in (("run_owner", "TEXT"), ("run_started_at", "REAL")):
         if _dn not in _dcols:
             try:
-                with connx() as c:
-                    c.execute("ALTER TABLE download_task ADD COLUMN %s %s" % (_dn, _dd))
+                c.execute("ALTER TABLE download_task ADD COLUMN %s %s" % (_dn, _dd))
             except Exception as e:
                 log.err("db.init.add_dl_col", e, _dn)
-    cleanup_orphan_runs()
+
+
+# detail 里会存整行订阅快照的重任务类型（批量预演）：单行可达上百 KB。
+_HEAVY_DETAIL_KINDS = ("subs_batch_plan",)
+
+
+def compact_job_detail(kind, detail):
+    """压缩重任务 detail 的整行订阅快照：subs 只保留 id/name。
+
+    返回 (new_detail, changed)。非重任务类型、detail 非 dict/JSON、无 subs 字典时
+    原样返回 (detail, False)。运行中的任务不调用本函数（需要完整快照以便重启恢复）；
+    终态任务与存量迁移调用，压缩后仍保留待完成项名称回显（_h_batch_plan_status）。
+    """
+    if str(kind or "") not in _HEAVY_DETAIL_KINDS:
+        return detail, False
+    if isinstance(detail, str):
+        try:
+            d = json.loads(detail or "{}")
+        except Exception:
+            return detail, False
+    else:
+        d = detail
+    if not isinstance(d, dict):
+        return detail, False
+    subs = d.get("subs")
+    if not isinstance(subs, dict):
+        return detail, False
+    slim = {}
+    for k, v in subs.items():
+        if isinstance(v, dict):
+            item = {"id": v.get("id", k)}
+            if v.get("name") is not None:
+                item["name"] = v.get("name")
+            slim[k] = item
+        else:
+            slim[k] = v
+    if slim == subs:
+        return d, False
+    out = dict(d)
+    out["subs"] = slim
+    return out, True
+
+
+def _m_compact_heavy_job_detail(c):
+    """迁移 7：存量终态 subs_batch_plan job 的 detail 压缩（subs 整行快照 → 仅 id/name）。
+
+    运行中的任务保留完整快照（重启后可继续预演）；终态任务不再需要整行订阅数据。
+    幂等：已压缩的行 slim == subs，不会重写。
+    """
     try:
-        with _lock, connx() as c:
-            c.execute("PRAGMA user_version=%d" % _SCHEMA_VERSION)
+        q = ("SELECT id, kind, detail FROM job WHERE kind IN (%s) AND status != 'running' "
+             "AND detail IS NOT NULL AND detail LIKE ?"
+             % ",".join("?" * len(_HEAVY_DETAIL_KINDS)))
+        rows = c.execute(q, list(_HEAVY_DETAIL_KINDS) + ['%"subs"%']).fetchall()
     except Exception as e:
-        log.err("db.init.user_version", e)
+        log.warn("db.migrate.compact_detail_probe", e)
+        return
+    for r in rows:
+        try:
+            nd, changed = compact_job_detail(r["kind"], r["detail"])
+            if not changed:
+                continue
+            c.execute("UPDATE job SET detail=? WHERE id=?",
+                      (json.dumps(nd, ensure_ascii=False, separators=(",", ":")), int(r["id"])))
+        except Exception as e:
+            log.warn("db.migrate.compact_detail", e, str(r["id"]) if r["id"] is not None else "")
+
+
+# 编号迁移步骤：下标 + 1 即 PRAGMA user_version 版本号。
+# 约定：只增不改；新增表/列/索引在末尾追加新步骤；每步必须幂等（旧库可能停留在任意
+# 旧版本，且中途崩溃后下次 init 会从已记录的版本重跑当前步）。
+_MIGRATIONS = (
+    _m_schema,
+    _m_episode_correction,
+    _m_transferred_item,
+    _m_job,
+    _m_pan_sub,
+    _m_download_task,
+    _m_compact_heavy_job_detail,
+)
+_SCHEMA_VERSION = len(_MIGRATIONS)
+
+
+def _repair_job_stage(c):
+    """存量修复（每次 init 都跑，不按版本跳过）：按 status 幂等回填 stage。
+
+    阶段 A 存量迁移：按 status 幂等回填 stage。
+    关键修复（FIX-P1-1）：旧实现只补 stage 为空的行，导致历史上 status=skip/interrupted
+    等未映射状态、却被 add_job 置为 'queued' 的行永远卡在 queued（实测 40 条脏数据）。
+    现改为「所有终态/可映射状态一律按 status 覆盖 stage」，把卡住的行纠正到正确阶段。
+    D1-P2-26：先用一次廉价探测确认「是否存在需要纠正的行」，无则跳过整表重写，
+    避免每次启动都全表 UPDATE；脏数据仍能在运行期被纠正。
+    """
+    try:
+        _need = c.execute(
+            "SELECT 1 FROM job WHERE "
+            "(status IN ('done','ok','uptodate','partial','dry') AND stage IS NOT 'done') OR "
+            "(status IN ('fail','error','timeout','stopped','interrupted','nosource') AND stage IS NOT 'failed') OR "
+            "(status='skip' AND stage IS NOT 'skipped') OR "
+            "(status='pending' AND stage IS NOT 'queued') OR "
+            "(status='manual_review' AND stage IS NOT 'manual_review') "
+            "LIMIT 1").fetchone()
+    except Exception as e:
+        log.warn("db.init.stage_probe", e)
+        _need = True  # 探测失败保守起见照常回填
+    if _need:
+        try:
+            _term = ("done", "ok", "uptodate", "partial", "dry",
+                     "fail", "error", "timeout", "stopped", "interrupted", "nosource",
+                     "skip", "pending", "manual_review")
+            c.execute(
+                "UPDATE job SET stage = CASE "
+                "WHEN status IN ('done','ok','uptodate','partial','dry') THEN 'done' "
+                "WHEN status IN ('fail','error','timeout','stopped','interrupted','nosource') THEN 'failed' "
+                "WHEN status='skip' THEN 'skipped' "
+                "WHEN status='pending' THEN 'queued' "
+                "WHEN status='manual_review' THEN 'manual_review' "
+                "ELSE stage END "
+                "WHERE status IN (%s)" % ",".join("?" * len(_term)),
+                _term)
+        except Exception as e:
+            log.warn("db.init.stage_backfill", e)
+    # D-14：running 的 stage 跟随 status 归 'running'（含历史被写成 queued 的行就地修正，零迁移）。
+    try:
+        c.execute("UPDATE job SET stage='running' WHERE status='running' AND (stage IS NULL OR stage='' OR stage='queued')")
+    except Exception as e:
+        log.warn("db.init.running_stage", e)
+
+
+def init():
+    # C-P2-21：读 user_version 与 _SCHEMA_VERSION 比较做 schema 漂移检测，并据此只执行
+    # 未应用过的编号迁移步骤（每步幂等；旧库升级/中途崩溃重跑均安全）。
+    _uv = 0
+    try:
+        with connx() as _vc:
+            _uv = int((_vc.execute("PRAGMA user_version").fetchone() or [0])[0] or 0)
+        if _uv > _SCHEMA_VERSION:
+            log.warn("db.init.schema_version",
+                     "user_version=%d > _SCHEMA_VERSION=%d（库由更新版本创建，继续幂等迁移）"
+                     % (_uv, _SCHEMA_VERSION))
+    except Exception as e:
+        log.warn("db.init.schema_version_probe", e)
+        _uv = 0
+    # 包 _lock：init 会是唯一未持锁的写事务，与其他线程并发写会导致迁移与建表交错。
+    with _lock, connx() as c:
+        _start = max(0, min(_uv, len(_MIGRATIONS)))
+        for _i in range(_start, len(_MIGRATIONS)):
+            _MIGRATIONS[_i](c)
+        try:  # WAL：读写并发更顺，降低「database is locked」（每次 init 确保，兼容备份还原）
+            c.execute("PRAGMA journal_mode=WAL")
+        except Exception as e:
+            log.warn("db.wal_pragma", e)
+        # 数据回填不随版本跳过：每次 init 都做廉价探测，脏数据仍能在运行期被纠正。
+        _repair_job_stage(c)
+        try:
+            c.execute("PRAGMA user_version=%d" % _SCHEMA_VERSION)
+        except Exception as e:
+            log.err("db.init.user_version", e)
+    cleanup_orphan_runs()
 
 
 def backup(dest=None):
@@ -1100,18 +1210,6 @@ def delete_jobs(jids):
         c.executemany("DELETE FROM job WHERE id=?", [(j,) for j in _js])
     return len(_js)
 
-def set_pan_sub_run(sid, status, moved=None):
-    with _lock, connx() as c:
-        if moved is None:
-            c.execute("UPDATE pan_sub SET last_run=?, last_status=? WHERE id=?", (now(), status, sid))
-        else:
-            try:
-                moved = int(moved)
-            except Exception:
-                moved = None
-            c.execute("UPDATE pan_sub SET last_run=?, last_status=?, last_moved=? WHERE id=?",
-                      (now(), status, moved, sid))
-
 def set_pan_sched(sid, **fields):
     """P1：更新调度相关字段（last_run/last_status/last_moved/fail_count/next_retry 等）。"""
     allowed = {"last_run", "last_status", "last_moved", "fail_count", "next_retry"}
@@ -1170,22 +1268,6 @@ def add_job(kind, target, status, message, detail=None, sid=0, stage="",
                          str(remote_id or ""), str(owner or "")))
         return cur.lastrowid
 
-
-def set_job_remote(jid, remote_id=None, owner=None):
-    """更新 job 的远端标识 / 归属进程租约（D-07）。None 表示该字段不变。"""
-    sets = []
-    vals = []
-    if remote_id is not None:
-        sets.append("remote_id=?")
-        vals.append(str(remote_id or ""))
-    if owner is not None:
-        sets.append("owner=?")
-        vals.append(str(owner or ""))
-    if not sets:
-        return
-    vals.append(int(jid))
-    with _lock, connx() as c:
-        c.execute("UPDATE job SET %s WHERE id=?" % ",".join(sets), vals)
 
 def update_job(jid, status, message, detail=None, guard=None):
     """更新 job 状态；stage 由 status 自动映射并「一律回写」，人工复核状态同时置 review=1。
@@ -1635,12 +1717,13 @@ def resolve_review(job_id, season=None, episode=None, name=None, path=None):
 
 
 def list_jobs(limit=100, offset=0, before_id=None, since=None, kind=None, status=None,
-              review=None):
+              review=None, light=False):
     """M-10：任务分页查询。limit 上限 500，支持 before_id(游标)/since(时间下界)/
     kind/status 过滤与 offset 偏移；默认按 id 倒序。向后兼容旧的 list_jobs(200) 位置参数。
 
     status 可为单个状态、逗号分隔的多个状态（status IN）或列表/元组；
     review 为真值时只取 review=1（待人工复核）的任务。
+    light=True 时不取 detail（大快照列），供运行态轮询等只读摘要的场景使用。
     """
     try:
         _limit = max(1, min(int(limit), 500))
@@ -1680,7 +1763,7 @@ def list_jobs(limit=100, offset=0, before_id=None, since=None, kind=None, status
             where.append("status IN (%s)" % ",".join("?" * len(_st))); args.extend(_st)
     if review:
         where.append("review = 1")
-    sql = "SELECT * FROM job"
+    sql = "SELECT %s FROM job" % (_JOB_LIGHT_COLS if light else "*")
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY id DESC LIMIT ? OFFSET ?"

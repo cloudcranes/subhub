@@ -185,6 +185,7 @@ def test_migrate_cd2_source_has_no_credential_export(mig):
 
 
 # ── B4-P0-3：spool copy 权限与 symlink ───────────────────────────────────
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 文件权限/符号链接语义，Windows 不适用")
 def test_safe_copy_file_writes_0644(mig, tmp_path):
     src = tmp_path / "a.mkv"
     src.write_bytes(b"hello")
@@ -196,6 +197,7 @@ def test_safe_copy_file_writes_0644(mig, tmp_path):
     assert stat.S_IMODE(os.stat(str(tgt)).st_mode) == 0o644
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 文件权限/符号链接语义，Windows 不适用")
 def test_safe_copy_file_rejects_symlink_target(mig, tmp_path):
     outside = tmp_path / "outside.txt"
     outside.write_text("SECRET", encoding="utf-8")
@@ -210,6 +212,7 @@ def test_safe_copy_file_rejects_symlink_target(mig, tmp_path):
     assert stat.S_IMODE(os.stat(str(outside)).st_mode) == 0o600
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 文件权限/符号链接语义，Windows 不适用")
 def test_safe_copy_file_rejects_symlink_source(mig, tmp_path):
     real = tmp_path / "real.bin"
     real.write_bytes(b"y")
@@ -220,6 +223,7 @@ def test_safe_copy_file_rejects_symlink_source(mig, tmp_path):
     assert not os.path.exists(str(tmp_path / "dst.bin"))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 文件权限/符号链接语义，Windows 不适用")
 def test_spool_copy_dir_0755_file_0644(mig, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(mig, "_guard_deploy_path",
                         lambda p, label="", allow_roots=None: (True, os.path.realpath(p), ""))
@@ -235,6 +239,7 @@ def test_spool_copy_dir_0755_file_0644(mig, tmp_path, monkeypatch, capsys):
     assert stat.S_IMODE(os.stat(str(dst / "a.mkv")).st_mode) == 0o644
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 文件权限/符号链接语义，Windows 不适用")
 def test_spool_copy_does_not_follow_symlink_in_dst(mig, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(mig, "_guard_deploy_path",
                         lambda p, label="", allow_roots=None: (True, os.path.realpath(p), ""))
@@ -278,6 +283,7 @@ def test_migrate_source_has_no_world_writable_chmod(mig):
 
 
 # ── B4-P2-9：cmd_pathfix 不再跟随 symlink ────────────────────────────────
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 文件权限/符号链接语义，Windows 不适用")
 def test_pathfix_skips_symlinks(mig, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(mig, "_guard_under_strm",
                         lambda p, label="": (True, os.path.realpath(p), ""))
@@ -327,6 +333,7 @@ def test_local_only_keys_blocked_from_unix(monkeypatch, tmp_path):
     assert h.obj["ok"] is False and "仅本机回环可修改" in h.obj["error"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 绝对路径（/ 开头）校验，Windows 路径不适用")
 def test_local_only_keys_allowed_from_loopback(monkeypatch, tmp_path):
     monkeypatch.setitem(config.ENV, "STRM_ROOT", "")
     new_root = str(tmp_path / "strm")

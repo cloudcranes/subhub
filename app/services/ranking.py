@@ -410,23 +410,6 @@ def rank_candidates(cands, topk=8, pref="quality", prefer_quality="", query=""):
     return valid, scored
 
 
-def fmt_ep_range(nums):
-    """[11,12,13,20] -> 'E11–E13,E20' 紧凑表示。"""
-    nums = sorted(set(int(n) for n in nums))
-    if not nums:
-        return ""
-    out = []
-    start = prev = nums[0]
-    for n in nums[1:]:
-        if n == prev + 1:
-            prev = n
-            continue
-        out.append(("E%02d" % start) if start == prev else ("E%02d–E%02d" % (start, prev)))
-        start = prev = n
-    out.append(("E%02d" % start) if start == prev else ("E%02d–E%02d" % (start, prev)))
-    return ",".join(out)
-
-
 def tree_features(tree):
     """从 preview 树(含嵌套文件夹)统计真实集数与清晰度。"""
     videos = []

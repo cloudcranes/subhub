@@ -34,3 +34,42 @@ def test_cleanup_orphan_runs(fresh_db):
     s = db.get_pan_sub(sid)
     assert not s["run_started_at"]
     assert s["last_status"] == "interrupted"
+
+
+def test_list_jobs_light_omits_detail(fresh_db):
+    """light=True 只取轻量列（不含 detail），字段语义与默认查询一致。"""
+    db = fresh_db
+    jid = db.add_job("subs_batch_plan", "t", "done", "ok", detail={"snapshot": "x" * 5000})
+    full = [j for j in db.list_jobs(10) if int(j["id"]) == int(jid)]
+    assert full and full[0].get("detail")
+    light = [j for j in db.list_jobs(10, light=True) if int(j["id"]) == int(jid)]
+    assert light and "detail" not in light[0]
+    assert light[0]["status"] == "done" and light[0]["message"] == "ok"
+
+
+def test_init_numbered_migrations_skip_applied(fresh_db, monkeypatch):
+    """init() 只跑 user_version 之后的编号迁移；版本内不重复执行，版本落后时补齐并推进。"""
+    db = fresh_db
+    with db.connx() as c:
+        uv = int(c.execute("PRAGMA user_version").fetchone()[0])
+    assert uv == db._SCHEMA_VERSION == len(db._MIGRATIONS)
+
+    calls = []
+    real = db._MIGRATIONS
+
+    def _wrap(i, fn):
+        def _step(c):
+            calls.append(i)
+            return fn(c)
+        return _step
+
+    monkeypatch.setattr(db, "_MIGRATIONS", tuple(_wrap(i, fn) for i, fn in enumerate(real)))
+    db.init()
+    assert calls == []
+
+    with db.connx() as c:
+        c.execute("PRAGMA user_version=1")
+    db.init()
+    assert calls == list(range(1, len(real)))
+    with db.connx() as c:
+        assert int(c.execute("PRAGMA user_version").fetchone()[0]) == db._SCHEMA_VERSION

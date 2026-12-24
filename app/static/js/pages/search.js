@@ -172,16 +172,6 @@ async function search123(kw) {
     return null;
   }
 }
-async function guessCat(name, mediaType, tmdbId) {
-  name = (name || '').trim(); if (!name) return '';
-  try {
-    let u = '/api/pan/guess_category?name=' + encodeURIComponent(name);
-    if (mediaType) u += '&media_type=' + encodeURIComponent(mediaType);
-    if (tmdbId) u += '&tmdb_id=' + encodeURIComponent(tmdbId);
-    const r = await api(u);
-    return (r && r.category) || '';
-  } catch (e) { return ''; }
-}
 async function searchPreview(i) {
   const l = SEARCH[i];
   if (!l) return;

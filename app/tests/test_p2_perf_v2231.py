@@ -99,7 +99,7 @@ def test_refresh_workers_returns_fast_and_cancels_queued(monkeypatch):
         gate.wait(3.0)  # 占住唯一 worker，模拟长任务
 
     try:
-        f_run = old.submit(_long)
+        old.submit(_long)
         assert started.wait(2.0), "长任务未启动"
         f_queued = old.submit(lambda: None)  # worker 被占用，此任务只能排队
         assert not f_queued.done()

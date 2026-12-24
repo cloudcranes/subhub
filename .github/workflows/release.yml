@@ -16,7 +16,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 先过 ci.yml 的同一套质量门禁（lint/compile/单测/前端语法/打包校验），失败则不构建发布。
+  test:
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: test
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout

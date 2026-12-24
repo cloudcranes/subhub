@@ -17,8 +17,12 @@ def _read(name):
         return f.read()
 
 
+def _read_subs():
+    return "\n".join(_read(n) for n in ("subs.js", "subs_ops.js", "subs_plan.js", "subs_form.js"))
+
+
 def test_subs_rename_preview_markers():
-    s = _read("subs.js")
+    s = _read_subs()
     assert "rename_preview" in s
     assert "命名预览" in s
     assert "subRenamePreview" in s
@@ -54,7 +58,7 @@ def test_media_strm_failed_toast():
     assert "strm 刷新失败，稍后会自动重试" in s
 
 
-@pytest.mark.parametrize("name", ["subs.js", "tasks.js", "media.js"])
+@pytest.mark.parametrize("name", ["subs.js", "subs_ops.js", "subs_plan.js", "subs_form.js", "tasks.js", "media.js"])
 def test_node_check(name):
     node = shutil.which("node")
     if not node:

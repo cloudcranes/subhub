@@ -37,7 +37,7 @@ _WIRING = [
      '<div class="kpi"><div class="kl">${esc(k)}</div><div class="kv">${Number(v)}</div></div>'),
     ("#42", "static/css/app.css", ".strong{font-weight:700}"),
     # 43 最近运行用中文徽标
-    ("#43", "static/js/pages/subs.js", "`<div class=\"detail-job\"><span class=\"jt\">${esc(fmtTime(j.ts) || '')}"
+    ("#43", "static/js/pages/subs_form.js", "`<div class=\"detail-job\"><span class=\"jt\">${esc(fmtTime(j.ts) || '')}"
      "</span><span>${badge(j.status)}"),
     # 44 详情轮询只替换本行
     ("#44", "static/js/pages/tasks.js", "function jobRowHTML(j)"),
@@ -48,10 +48,10 @@ _WIRING = [
     ("#45", "static/css/app.css", ".jobs-table .job-row:focus-visible,.jobrow:focus-visible"),
     ("#45", "static/css/app.css", ".mpcard:focus-visible{outline:2px solid var(--gold)"),
     # 46 必填校验绑定字段
-    ("#46", "static/js/pages/subs.js", "function _subValidateRequired()"),
-    ("#46", "static/js/pages/subs.js", 'aria-describedby="pnErr"'),
-    ("#46", "static/js/pages/subs.js", 'aria-describedby="pkErr"'),
-    ("#46", "static/js/pages/subs.js", "el.setAttribute('aria-invalid', 'true')"),
+    ("#46", "static/js/pages/subs_form.js", "function _subValidateRequired()"),
+    ("#46", "static/js/pages/subs_form.js", 'aria-describedby="pnErr"'),
+    ("#46", "static/js/pages/subs_form.js", 'aria-describedby="pkErr"'),
+    ("#46", "static/js/pages/subs_form.js", "el.setAttribute('aria-invalid', 'true')"),
     ("#46", "static/css/app.css", ".field-err{color:var(--err)"),
     # 47 移动端菜单 aria-expanded 跟 .sidebar.open
     ("#47", "static/js/boot.js", "mt.setAttribute('aria-label', open ? '关闭菜单' : '打开菜单');"),
@@ -59,7 +59,7 @@ _WIRING = [
     # 48 表格行保留 row 语义
     ("#48", "static/js/api.js", 'title="按 Enter 查看任务详情"'),
     # 49 去订阅直达具体订阅
-    ("#49", "static/js/pages/tasks.js", "setTimeout(function(){detailSub(${sid});},60)"),
+    ("#49", "static/js/pages/tasks.js", "whenPageReady('subs',function(){detailSub(${sid});})"),
     # 50 后退关抽屉
     ("#50", "static/js/boot.js", "if (typeof closeDrawer === 'function' && $('#drawerMask'))"),
     # 51 桌面 aria-current + 导航后焦点到标题
@@ -67,7 +67,7 @@ _WIRING = [
     ("#51", "static/js/boot.js", "title.focus({preventScroll: true})"),
     ("#51", "static/index.html", 'id="pagetitle" tabindex="-1"'),
     # 52 非订阅页不遍历卡片
-    ("#52", "static/js/pages/subs.js",
+    ("#52", "static/js/pages/subs_ops.js",
      "if (typeof _currentPage !== 'undefined' && _currentPage !== 'subs') return;"),
     # 53 缓存写入移到空闲回调
     ("#53", "static/js/pages/subs.js", "function _persistSubsCache()"),
@@ -79,7 +79,7 @@ _WIRING = [
     ("#54", "static/index.html", 'id="tasknote"'),
     # 55 运行中禁用执行 + 英文原因中文化
     ("#55", "static/js/pages/subs.js", "const _runNow = !!(pg && pg.running)"),
-    ("#55", "static/js/pages/subs.js", "'该订阅已在运行，请等本次结束'"),
+    ("#55", "static/js/pages/subs_plan.js", "'该订阅已在运行，请等本次结束'"),
     # 56–59 浅色主题与视觉
     ("#56", "static/css/app.css",
      "html.light button.ghost.on,html.light .vwbtn.on{background:rgba(141,81,249,.18)"),
@@ -115,7 +115,8 @@ def test_p3_old_code_gone(item):
     assert needle not in _read(rel), "%s 仍含旧写法：%s" % (rel, needle)
 
 
-@pytest.mark.parametrize("name", ["boot.js", "ui.js", "api.js", "pages/subs.js", "pages/tasks.js",
+@pytest.mark.parametrize("name", ["boot.js", "ui.js", "api.js", "pages/subs.js", "pages/subs_ops.js",
+                                  "pages/subs_plan.js", "pages/subs_form.js", "pages/tasks.js",
                                   "pages/organize.js"])
 def test_node_check(name):
     node = shutil.which("node")
@@ -169,6 +170,8 @@ function mkctx() {
 }
 function load(ctx, path) { vm.runInContext(fs.readFileSync(path, 'utf8'), ctx, { filename: path }); return ctx; }
 const run = (ctx, code) => vm.runInContext(code, ctx);
+const SUBS_FILES = ['subs.js', 'subs_ops.js', 'subs_plan.js', 'subs_form.js'];
+function loadSubs(ctx) { SUBS_FILES.forEach(f => load(ctx, js + '/' + f)); return ctx; }
 const J = x => JSON.parse(JSON.stringify(x));
 const out = {};
 
@@ -225,7 +228,7 @@ const out = {};
   out.note = 'ok';
 
   /* ---- subs.js #46：必填校验定位到字段 ---- */
-  const s = mkctx(); load(s, js + '/subs.js');
+  const s = loadSubs(mkctx());
   const fld = (name, v) => ({ value: v, attrs: {},
     setAttribute(k, x) { this.attrs[k] = x; }, removeAttribute(k) { delete this.attrs[k]; },
     focus() { fields.focused = name; } });
@@ -249,7 +252,7 @@ const out = {};
   out.require = 'ok';
 
   /* ---- subs.js #52：非订阅页不遍历卡片 ---- */
-  const g = mkctx(); load(g, js + '/subs.js');
+  const g = loadSubs(mkctx());
   const GS = g.__S;
   run(g, "renderSubs = function () { __S.rendered = (__S.rendered || 0) + 1; }; _currentPage = 'dash';");
   const q0 = GS.qsa;
@@ -261,7 +264,7 @@ const out = {};
   out.pageGuard = 'ok';
 
   /* ---- subs.js #53：缓存写入走空闲回调 ---- */
-  const c = mkctx(); load(c, js + '/subs.js');
+  const c = loadSubs(mkctx());
   let idle = 0; c.requestIdleCallback = fn => { idle++; fn(); };
   let writes = 0; c.Cache = { set: () => { writes++; }, get: () => null };
   run(c, "SUBS = [{id: 1}]; SUBARCH = []; _persistSubsCache();");

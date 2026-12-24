@@ -606,19 +606,6 @@ def _category_field(body, name="category", default="未分类"):
 _EP_TMPL_KEYS = ("show", "year", "season", "episode", "title", "quality", "ext")
 
 
-def _media_type_field(body, name="media_type", default="tv"):
-    """F-P2-4：媒体类型只允许 tv/movie（空值用默认）。
-
-    旧实现创建/更新/导入都直接透传：`media_type=""`/`Movie` 会让
-    `_mark_non_episode_trees` 不再走 tv 分支（电影合集可进拼图），substat 也按 TV 计算。
-    """
-    raw = body.get(name, default)
-    v = str(raw if raw not in (None, "") else default).strip().lower()
-    if v in ("tv", "movie"):
-        return v, None
-    return None, "无效媒体类型：%r（可选：tv、movie）" % (raw,)
-
-
 def _validate_rename_regex(v):
     """空值允许；非法正则返回错误文本，合法返回 ""。"""
     s = (v or "").strip()

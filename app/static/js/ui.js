@@ -11,6 +11,11 @@ function goPage(t) {
   if (location.hash === '#/' + t) { if (window.showPage) showPage(t); return; }
   location.hash = '#/' + t;
 }
+/* 待复核下钻：tasks.js 为懒加载脚本；脚本未就绪时先记意图，boot.js 载入任务页脚本后应用 review 筛选 */
+function goReview() {
+  window.__reviewIntent = true;
+  goPage('tasks');
+}
 const LOADERS = {
   dash: () => loadDash(), subs: () => loadSubs(), search: () => {}, discover: () => { if (window.loadDiscover) loadDiscover(); },
   media: () => loadMedia(), organize: () => loadOrganize(), tasks: () => loadTasks(), reap: () => loadReap(),
@@ -140,8 +145,6 @@ function promptDialog(message, value, opts) {
 }
 
 function setSubView(v) { SUBVIEW = v; renderSubs(); }
-function setSrView(v) { SRVIEW = v; renderSearch(); }
-
 /* 单选按钮组（筛选 / 视图 / 模式）：切换 .on 的同时同步 aria-pressed，读屏才能听出当前选中项 */
 function pressSync(nodes, onEl) {
   (nodes || []).forEach(x => { const on = x === onEl; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on ? 'true' : 'false'); });

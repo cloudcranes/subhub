@@ -430,7 +430,8 @@ async function gotoTask(id) {
   if (!id) { goPage('tasks'); return; }
   TASKFILTER = 'all';
   pressSync($$('#taskfilters .chip'), $$('#taskfilters .chip').find(x => x.dataset.s === 'all'));
-  goPage('tasks');
+  // 已在任务页（如懒加载回调里）时不再触发 showPage，避免重复加载
+  if (location.hash !== '#/tasks') goPage('tasks');
   await loadTasks(true);
   const idx = TASKS.findIndex(j => Number(j.id) === id);
   if (idx < 0) { toast('任务 #' + id + ' 暂不在任务列表', 'warn'); return; }
@@ -625,7 +626,7 @@ function jobDrawerParts(j) {
   const _dest = isPan || _toSubs ? 'subs' : (_pt ? 'search' : (j.kind === 'reap_apply' ? 'reap' : 'tasks'));
   const _destLabel = isPan || _toSubs ? '去订阅' : (_pt ? '去资源页' : (j.kind === 'reap_apply' ? '去清理' : '回任务列表'));
   // P3-49：pan_run / 订阅磁力子任务带上 sid 直达该订阅详情，不再落到未筛选的整页列表
-  if ((isPan || _toSubs) && sid) footer += `<button class="ghost" onclick="closeDrawer();goPage('subs');setTimeout(function(){detailSub(${sid});},60)">去订阅</button>`;
+  if ((isPan || _toSubs) && sid) footer += `<button class="ghost" onclick="closeDrawer();goPage('subs');whenPageReady('subs',function(){detailSub(${sid});})">去订阅</button>`;
   else footer += `<button class="ghost" onclick="closeDrawer();goPage('${_dest}')">${_destLabel}</button>`;
   footer += `<button class="ghost" data-close="1">关闭</button>`;
   return { v: v, body: body, footer: footer, active: active };

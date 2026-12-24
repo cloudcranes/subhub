@@ -40,14 +40,6 @@ def _is_video(name):
     return "." in n and n.rsplit(".", 1)[-1] in _VIDEO_EXT
 
 
-def _md5_file(path):
-    h = hashlib.md5()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def _norm_md5(v):
     # 统一交给 pan123.decode_md5：兼容 hex32 / base64-16字节，命中返回 s 否则 ""
     return pan123.decode_md5(v)

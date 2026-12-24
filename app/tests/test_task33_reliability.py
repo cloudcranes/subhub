@@ -159,7 +159,7 @@ def test_transfer_stop_by_id(fresh_db, monkeypatch):
     from api import subs as subsapi
     db = fresh_db
     j1 = db.add_job("pan_transfer", "n1", "running", "running")
-    j2 = db.add_job("pan_transfer", "n2", "running", "running")
+    db.add_job("pan_transfer", "n2", "running", "running")
     canceled = []
     monkeypatch.setattr(subsapi.transfer, "request_cancel_job", lambda jid: canceled.append(int(jid)))
     h = _H()
@@ -239,7 +239,7 @@ def test_db_list_jobs_filters_and_pagination(fresh_db):
 def test_tasks_jobs_pagination_and_get(fresh_db):
     from api import tasks as tasksapi
     db = fresh_db
-    a = db.add_job("pan_run", "a", "done", "a")
+    db.add_job("pan_run", "a", "done", "a")
     b = db.add_job("pan_run", "b", "running", "b")
     h = _H()
     tasksapi.handle(h, "/api/jobs", "GET", {"limit": ["1"]}, None)
