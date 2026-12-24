@@ -211,6 +211,7 @@ def test_settings_ui_exposes_keys():
     assert "禁止重新登录教父" in js
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 文件权限/符号链接语义，Windows 不适用")
 def test_login_state_file_is_private(tmp_path):
     J._write_login_state({"last_login": 1.0, "count": 1})
     p = J._login_state_path()

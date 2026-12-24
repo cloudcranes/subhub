@@ -125,41 +125,20 @@ def _read_js(name):
         return f.read()
 
 
-def test_frontend_sub_entries_prefill_year():
+def test_frontend_subscription_creation_entries_removed_mp_sync():
+    """v2.57.0：搜索/发现页不再提供建订阅入口，订阅页改为 MoviePilot 同步。"""
     s = _read_js("search.js")
-    assert "function subTitleWithYear(title, year)" in s
-    disc = s.split("function discSub(", 1)[1].split("\n}", 1)[0]
-    assert "subTitleWithYear(t, year || c.year)" in disc
-    assert "pk.value = t;" in disc
-    tmdb_fn = s.split("function tmdbSub(", 1)[1].split("\n}", 1)[0]
-    assert "subTitleWithYear(t, c.year)" in tmdb_fn
-    res = s.split("async function subFromResult(", 1)[1].split("\n}", 1)[0]
-    assert "SEARCH_CTX" in res and "subTitleWithYear(base, year)" in res
-    assert "SEARCH_CTX = c;" in s
+    for gone in ("subTitleWithYear", "function discSub(", "function tmdbSub(",
+                 "subFromResult(", "openAddSub", "订阅此条目", "建订阅"):
+        assert gone not in s, gone
     sub = _read_js("subs.js")
-    assert 'placeholder="例如：末路兼职 (2025)"' in sub
-    auto = sub.split("function autoPickCatFromForm()", 1)[1].split("\n}", 1)[0]
-    assert "#ptmdb" in auto
-
-
-def test_sub_title_with_year_js():
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node 不可用")
-    s = _read_js("search.js")
-    start = s.index("function subTitleWithYear(")
-    end = s.index("\n}", start) + 2
-    fn = s[start:end]
-    cases = [
-        ("卧底高中", "2025", "卧底高中 (2025)"),
-        ("沧元图 (2023)", "2023", "沧元图 (2023)"),
-        ("有药（2020）", "2021", "有药（2020）"),
-        ("1917", "2019", "1917 (2019)"),
-        ("某剧", "", "某剧"),
-        ("", "2025", ""),
-    ]
-    script = fn + "\nconst cases = " + json.dumps(cases, ensure_ascii=False) + ";\n" \
-             "for (const [t, y, want] of cases) { const got = subTitleWithYear(t, y);" \
-             " if (got !== want) { console.error(JSON.stringify({t, y, got, want})); process.exit(1); } }"
-    r = subprocess.run([node, "-e", script], capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
+    for gone in ("function openAddSub(", "archiveSub(", "panDel(", "batchEnable(",
+                 "batchDisable(", "batchDelete(", "importSubs", "upload"):
+        assert gone not in sub, gone
+    assert "async function syncMoviePilot(" in sub
+    assert "async function loadMpStatus(" in sub
+    assert "/api/mp/sync" in sub and "/api/mp/status" in sub
+    idx = open(os.path.join(os.path.dirname(_JS), "..", "index.html"), encoding="utf-8").read()
+    assert "syncMoviePilot(this)" in idx
+    assert "新增订阅" not in idx
+    assert "importSubs" not in idx and "batchEnable" not in idx and "batchDelete" not in idx

@@ -27,7 +27,6 @@ def test_rank_topk_respects_match_not_input_order(monkeypatch):
         {"title": "又一部无关 2160p", "shareCode": "d"},
     ]
     # 截获真正送去打分的候选序列
-    seen = []
     monkeypatch.setattr(ranking, "_info_list", lambda: (_ for _ in ()).throw(RuntimeError("stop")))
     # _info_list 会清缓存并抛错打断循环；改为直接测预排序：用 title_matches 判定 _hit
     import services.ranking as R
@@ -94,8 +93,12 @@ def test_pan123_truncation_flag():
     # 线程局部标志默认为 False
     pan123._LAST_TRUNCATED.v = False
     assert pan123.last_list_truncated() is False
-    pan123._LAST_TRUNCATED.v = True
-    assert pan123.last_list_truncated() is True
+    try:
+        pan123._LAST_TRUNCATED.v = True
+        assert pan123.last_list_truncated() is True
+    finally:
+        # 线程局部标志会泄漏给同线程后续用例（曾导致 test_sub_hardening 扫描误报截断），用完还原
+        pan123._LAST_TRUNCATED.v = False
 
 
 # ── transfer._dir_lock 同名目标互斥 ──────────────────────────────────

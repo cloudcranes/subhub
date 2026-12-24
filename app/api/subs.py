@@ -606,19 +606,6 @@ def _category_field(body, name="category", default="未分类"):
 _EP_TMPL_KEYS = ("show", "year", "season", "episode", "title", "quality", "ext")
 
 
-def _media_type_field(body, name="media_type", default="tv"):
-    """F-P2-4：媒体类型只允许 tv/movie（空值用默认）。
-
-    旧实现创建/更新/导入都直接透传：`media_type=""`/`Movie` 会让
-    `_mark_non_episode_trees` 不再走 tv 分支（电影合集可进拼图），substat 也按 TV 计算。
-    """
-    raw = body.get(name, default)
-    v = str(raw if raw not in (None, "") else default).strip().lower()
-    if v in ("tv", "movie"):
-        return v, None
-    return None, "无效媒体类型：%r（可选：tv、movie）" % (raw,)
-
-
 def _validate_rename_regex(v):
     """空值允许；非法正则返回错误文本，合法返回 ""。"""
     s = (v or "").strip()
@@ -664,127 +651,34 @@ def _season_map_field(v):
 
 
 def _h_sub_create(h, path, method, q, body, mg):
-    name = (body.get("name") or "").strip()
-    keyword = (body.get("keyword") or "").strip()
-    if not name or not keyword:
-        h._json(400, {"ok": False, "error": "name/keyword 必填"})
-        return True
-    quality = (body.get("quality") or "2160p").strip()
-    if quality not in ("2160p", "1080p", "auto"):
-        quality = "2160p"
-    cron = (body.get("cron") or "").strip()
-    if cron and not schedule.cron_valid(cron):
-        h._json(400, {"ok": False, "error": "cron 语法无效: " + cron})
-        return True
-    filter_expr = (body.get("filter_expr") or "").strip()
-    if filter_expr:
-        _ok, _err = rulesets.validate(filter_expr)
-        if not _ok:
-            h._json(400, {"ok": False, "error": "filter_expr 语法错误: " + _err})
-            return True
-    # A-15：分类白名单 + 数值字段安全校验（不再直接 int()）
-    for _f, _fn in (("rename_regex", _validate_rename_regex),
-                    ("ep_template", _validate_ep_template)):
-        _verr = _fn(body.get(_f))
-        if _verr:
-            h._json(400, {"ok": False, "error": _verr})
-            return True
-    cat, _e = _category_field(body)
-    if _e:
-        h._json(400, {"ok": False, "error": _e})
-        return True
-    mt, _e = _media_type_field(body)
-    if _e:
-        h._json(400, {"ok": False, "error": _e})
-        return True
-    rel_ovr = ""
-    if "release_override" in body:
-        rel_ovr, _re = release_calendar.validate_movie_date(body.get("release_override"))
-        if _re:
-            h._json(400, {"ok": False, "error": _re})
-            return True
-    interval, _e = _int_field(body, "interval_hours", 3, 1, 8760)
-    if _e:
-        h._json(400, {"ok": False, "error": _e})
-        return True
-    max_ep, _e = _int_field(body, "max_episodes_per_run", 0, 0, 100000)
-    if _e:
-        h._json(400, {"ok": False, "error": _e})
-        return True
-    season, _e = _int_field(body, "season", 0, 0, 10000)
-    if _e:
-        h._json(400, {"ok": False, "error": _e})
-        return True
-    archived, _e = _int_field(body, "archived", 0, 0, 1)
-    if _e:
-        h._json(400, {"ok": False, "error": _e})
-        return True
-    tmdb_id, _e = _int_field(body, "tmdb_id", 0, 0, 2147483647)
-    if _e:
-        h._json(400, {"ok": False, "error": _e})
-        return True
-    episode_offset, _e = _int_field(body, "episode_offset", 0, -100000, 100000)
-    if _e:
-        h._json(400, {"ok": False, "error": _e})
-        return True
-    season_map, _e = _season_map_field(body.get("season_map"))
-    if _e:
-        h._json(400, {"ok": False, "error": _e})
-        return True
-    # P0-2：创建期去重。同名同季/同 tmdb_id 同季的订阅会让调度把同一批集反复投递。
-    # 注意按季拆分的多条订阅（银魂 season 3..11）不算重复：season 必须参与比较，
-    # 否则新建第 4 季会被第 3 季那条 409 挡掉。
-    # allow_duplicate=true 可显式放行（用于多清晰度并行等真实需求）。
-    if not _flag(body.get("allow_duplicate")):
-        _dups = db.find_pan_sub_dups(name=name, category=cat,
-                                     media_type=mt,
-                                     tmdb_id=tmdb_id,
-                                     season=(body.get("season") if body.get("season") is not None else 0))
-        if _dups:
-            h._json(409, {"ok": False,
-                          "error": "已存在相同订阅：#%d %s" % (
-                              int(_dups[0].get("id") or 0), _dups[0].get("name") or ""),
-                          "existing_id": int(_dups[0].get("id") or 0),
-                          "duplicates": [{"id": int(d.get("id") or 0),
-                                          "name": d.get("name") or "",
-                                          "category": d.get("category") or "",
-                                          "media_type": d.get("media_type") or "",
-                                          "enabled": int(d.get("enabled") or 0),
-                                          "archived": int(d.get("archived") or 0),
-                                          "last_run": d.get("last_run") or ""}
-                                         for d in _dups[:20]],
-                          "hint": "确需并行可传 allow_duplicate=true"})
-            return True
-    sid = db.add_pan_sub(name, keyword, cat,
-                         mt, interval,
-                         (body.get("rename_regex") or None), (body.get("rename_repl") or None),
-                         (body.get("ep_template") or None), (cron or None),
-                         quality, max_ep, season, archived, tmdb_id, filter_expr,
-                         episode_offset, season_map)
-    if rel_ovr and mt == "movie":
-        _d, _oe = release_calendar.set_movie_override(sid, rel_ovr)
-        if _oe:
-            try:
-                db.del_pan_sub(int(sid))
-            except Exception:
-                pass
-            h._json(500, {"ok": False, "error": _oe})
-            return True
-    h._json(200, {"id": sid})
+    # v2.57.0：订阅唯一来源是 MoviePilot，SubHub 不再创建订阅。
+    h._json(403, {"ok": False,
+                  "error": "订阅统一由 MoviePilot 管理，SubHub 不再创建订阅；请在 MoviePilot 中添加后同步"})
     return True
 
 
 def _h_sub_delete(h, path, method, q, body, mg):
-    db.del_pan_sub(int(mg.group(1)))
-    h._json(200, {"ok": True})
+    # v2.57.0：本地行是 MoviePilot 订阅的镜像，不提供删除；MP 删除后同步会自动归档。
+    h._json(403, {"ok": False,
+                  "error": "订阅统一由 MoviePilot 管理，SubHub 不再删除订阅；请在 MoviePilot 中删除后同步"})
     return True
 
 
+_MP_MANAGED_FIELDS = ("name", "media_type", "season", "tmdb_id", "enabled", "archived",
+                      "mp_id", "mp_source", "mp_media_id", "mp_state", "mp_synced_at")
+
+
 def _h_sub_update(h, path, method, q, body, mg):
+    # v2.57.0：订阅身份/状态/季由 MoviePilot 管理，本地只允许调整网盘转存设置。
+    _blocked = [k for k in _MP_MANAGED_FIELDS if k in body]
+    if _blocked:
+        h._json(403, {"ok": False,
+                      "error": "订阅名称/类型/季/状态由 MoviePilot 管理，SubHub 仅可修改网盘转存设置（不支持修改：%s）"
+                               % "、".join(_blocked)})
+        return True
     fields = {k: body[k] for k in
-              ("name", "keyword", "category", "media_type", "enabled", "archived",
-               "interval_hours", "rename_regex", "rename_repl", "ep_template", "cron", "quality",
-               "max_episodes_per_run", "season", "tmdb_id", "filter_expr",
+              ("keyword", "category", "interval_hours", "rename_regex", "rename_repl",
+               "ep_template", "cron", "quality", "max_episodes_per_run", "filter_expr",
                "episode_offset", "season_map") if k in body}
     # A-15：数值字段安全校验（不再直接 int()）
     _numfields = {"interval_hours": (3, 1, 8760),
@@ -809,12 +703,6 @@ def _h_sub_update(h, path, method, q, body, mg):
             h._json(400, {"ok": False, "error": _e})
             return True
         fields["category"] = _cat
-    if "media_type" in fields:
-        _mt, _e = _media_type_field(fields)
-        if _e:
-            h._json(400, {"ok": False, "error": _e})
-            return True
-        fields["media_type"] = _mt
     has_rel_ovr = "release_override" in body
     rel_ovr = ""
     if has_rel_ovr:
@@ -848,9 +736,6 @@ def _h_sub_update(h, path, method, q, body, mg):
                 h._json(400, {"ok": False, "error": _verr})
                 return True
             fields[_f] = (fields.get(_f) or None)
-    if "name" in fields and not (fields.get("name") or "").strip():
-        h._json(400, {"ok": False, "error": "name 不能为空"})
-        return True
     if fields.get("cron") and not schedule.cron_valid(fields["cron"]):
         h._json(400, {"ok": False, "error": "cron 语法无效: " + fields["cron"]})
         return True
@@ -969,158 +854,9 @@ def _h_export(h, path, method, q, body, mg):
 
 
 def _h_import(h, path, method, q, body, mg):
-    items = body.get("items")
-    if not isinstance(items, list) or not items:
-        h._json(400, {"ok": False, "error": "items 为空"})
-        return True
-    if len(items) > 500:
-        h._json(400, {"ok": False, "error": "单次最多导入 500 条"})
-        return True
-    existing = set()
-    try:
-        for s in db.list_pan_subs():
-            existing.add(((s.get("name") or "").strip(), str(s.get("category") or ""),
-                          int(s.get("season") or 0), int(s.get("tmdb_id") or 0)))
-    except Exception:
-        pass
-    created, skipped, errors, adjusted = 0, 0, [], []
-    pending_ovr = []
-    # M-24：整批写入包在单个 connx() 事务里（一次提交/回滚），不再逐条独立提交；
-    # 顶层 ok 反映"零失败"——任一校验/写入出错即 ok=false，自动化不会误判成功。
-    _SQL = ("INSERT INTO pan_sub(name,keyword,category,media_type,interval_hours,created,"
-            "rename_regex,rename_repl,ep_template,cron,quality,max_episodes_per_run,"
-            "season,archived,tmdb_id,filter_expr,enabled,episode_offset,season_map) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-    try:
-        with db.connx() as _c:
-            for idx, it in enumerate(items):
-                if not isinstance(it, dict):
-                    errors.append({"index": idx, "msg": "非对象条目，已跳过"})
-                    continue
-                nm = (it.get("name") or "").strip()
-                kw = (it.get("keyword") or "").strip()
-                if not nm or not kw:
-                    errors.append({"name": nm, "msg": "缺少 name/keyword"})
-                    continue
-                try:
-                    # F-P2-4：导入逐条复用创建接口的校验（分类/媒体类型/数值范围/模板），
-                    # 非法条目记入 errors 并跳过——旧实现原样入库会生成 EMBY/<非法分类>
-                    # 目标目录，archived=2 等值也会让调度语义失真。
-                    category, _ce = _category_field(it)
-                    if _ce:
-                        errors.append({"name": nm, "msg": _ce})
-                        continue
-                    media_type, _me = _media_type_field(it)
-                    if _me:
-                        errors.append({"name": nm, "msg": _me})
-                        continue
-                    rel_ovr, _roe = release_calendar.validate_movie_date(
-                        it.get("release_override"))
-                    if _roe:
-                        errors.append({"name": nm, "msg": _roe})
-                        continue
-                    season, _se = _int_field(it, "season", 0, 0, 10000)
-                    if _se:
-                        errors.append({"name": nm, "msg": _se})
-                        continue
-                    tmdb_id, _te = _int_field(it, "tmdb_id", 0, 0, 2147483647)
-                    if _te:
-                        errors.append({"name": nm, "msg": _te})
-                        continue
-                    max_ep_v, _mpe = _int_field(it, "max_episodes_per_run", 0, 0, 100000)
-                    if _mpe:
-                        errors.append({"name": nm, "msg": _mpe})
-                        continue
-                    archived_v, _ar = _int_field(it, "archived", 0, 0, 1)
-                    if _ar:
-                        errors.append({"name": nm, "msg": _ar})
-                        continue
-                    episode_offset_v, _eo = _int_field(
-                        it, "episode_offset", 0, -100000, 100000)
-                    if _eo:
-                        errors.append({"name": nm, "msg": _eo})
-                        continue
-                    season_map_v, _sme = _season_map_field(it.get("season_map"))
-                    if _sme:
-                        errors.append({"name": nm, "msg": _sme})
-                        continue
-                    _rerr = _validate_rename_regex(it.get("rename_regex"))
-                    if _rerr:
-                        errors.append({"name": nm, "msg": _rerr})
-                        continue
-                    _eerr = _validate_ep_template(it.get("ep_template"))
-                    if _eerr:
-                        errors.append({"name": nm, "msg": _eerr})
-                        continue
-                    # 与单条创建同口径夹取：0/负值会让 is_due 恒真（每 tick 都跑），
-                    # 超大值等于永不重跑，都会让调度语义失真。
-                    try:
-                        _iv_val = it.get("interval_hours", 3)
-                        # 注意不要写成 `or 3`：0 是"非法值"需要被夹到 1 并上报，
-                        # 先被 or 吞成 3 就静默改了用户配置。
-                        _iv_raw = 3 if _iv_val is None or _iv_val == "" else int(_iv_val)
-                    except Exception:
-                        _iv_raw = 3
-                    interval_h = max(1, min(8760, _iv_raw))
-                    if _iv_raw != interval_h:
-                        adjusted.append({"name": nm, "field": "interval_hours",
-                                         "from": _iv_raw, "to": interval_h})
-                    key = (nm, str(category), season, tmdb_id)
-                    if key in existing:
-                        skipped += 1
-                        continue
-                    quality = it.get("quality") or "2160p"
-                    if quality not in ("2160p", "1080p", "auto"):
-                        quality = "2160p"
-                    cron = (it.get("cron") or "").strip()
-                    if cron and not schedule.cron_valid(cron):
-                        errors.append({"name": nm, "msg": "cron 语法无效: " + cron})
-                        continue
-                    _fe = (it.get("filter_expr") or "").strip()
-                    if _fe:
-                        _ok, _err = rulesets.validate(_fe)
-                        if not _ok:
-                            errors.append({"name": nm, "msg": "filter_expr 语法错误: " + _err})
-                            continue
-                    try:
-                        _enabled = 1 if int(it.get("enabled", 1)) else 0
-                    except Exception:
-                        _enabled = 1
-                    _cur = _c.execute(_SQL, (
-                        nm, kw, category, media_type,
-                        interval_h, db.now(),
-                        (it.get("rename_regex") or None), (it.get("rename_repl") or None),
-                        (it.get("ep_template") or None), (cron or None),
-                        quality, max_ep_v,
-                        season, archived_v, tmdb_id,
-                        _fe, _enabled, episode_offset_v, season_map_v))
-                    if media_type == "movie" and rel_ovr:
-                        try:
-                            _new_id = int(_cur.lastrowid or 0)
-                        except Exception:
-                            _new_id = 0
-                        if _new_id > 0:
-                            pending_ovr.append((_new_id, rel_ovr, nm))
-                    existing.add(key)
-                    created += 1
-                except Exception as e:
-                    errors.append({"name": nm, "msg": str(e)})
-    except Exception as e:
-        # 事务级失败：connx 已整体回滚，顶层 ok=false。
-        errors.append({"msg": "import transaction failed: %s" % e})
-    else:
-        for _osid, _odate, _oname in pending_ovr:
-            _d, _oe = release_calendar.set_movie_override(_osid, _odate)
-            if _oe:
-                # 覆盖写入失败时回滚新建的订阅，避免重复导入被去重跳过而永久丢失覆盖。
-                try:
-                    db.del_pan_sub(int(_osid))
-                    created -= 1
-                except Exception:
-                    pass
-                errors.append({"name": _oname, "msg": "release_override: " + _oe})
-    h._json(200, {"ok": len(errors) == 0, "created": created,
-                  "skipped": skipped, "adjusted": adjusted, "errors": errors})
+    # v2.57.0：订阅唯一来源是 MoviePilot，SubHub 不再导入订阅配置。
+    h._json(403, {"ok": False,
+                  "error": "订阅统一由 MoviePilot 管理，SubHub 不再导入订阅；请在 MoviePilot 中添加后同步"})
     return True
 
 

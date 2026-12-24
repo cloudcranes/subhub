@@ -49,7 +49,3 @@ def force_ipv4():
         return
     socket.getaddrinfo = _gai
     _patched = True
-
-
-def ipv4_only():
-    return _patched

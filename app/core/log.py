@@ -27,6 +27,51 @@ except Exception:  # pragma: no cover
 
 _LK = threading.Lock()          # 进程内线程串行化
 _LEVELS = {"debug": 10, "info": 20, "warn": 30, "warning": 30, "err": 40, "error": 40}
+_CTX = threading.local()        # 线程级日志上下文（sid / job_id 等），由 bind()/clear() 维护
+
+
+def current_context():
+    """返回当前线程的日志上下文字典副本。"""
+    try:
+        return dict(getattr(_CTX, "fields", None) or {})
+    except Exception:
+        return {}
+
+
+def bind(**fields):
+    """为当前线程设置日志上下文字段（如 sid=1, job_id=2），后续日志 extra 自动附带。
+
+    值为 None/""/0 时移除该字段；返回当前上下文字典副本。
+    """
+    try:
+        cur = getattr(_CTX, "fields", None)
+        if cur is None:
+            cur = {}
+            _CTX.fields = cur
+        for k, v in fields.items():
+            if v is None or v == "" or v == 0:
+                cur.pop(k, None)
+            else:
+                cur[k] = v
+        return dict(cur)
+    except Exception:
+        return {}
+
+
+def clear():
+    """清空当前线程日志上下文。"""
+    try:
+        _CTX.fields = {}
+    except Exception:
+        pass
+
+
+def restore(fields):
+    """恢复当前线程日志上下文为给定字典（供嵌套绑定场景还原）。"""
+    try:
+        _CTX.fields = dict(fields or {})
+    except Exception:
+        pass
 
 
 def _env_int(key, default):
@@ -240,6 +285,19 @@ def _emit(level, tag, exc=None, extra=""):
     try:
         if _resolve_level(level) < _resolve_level(_LEVEL):
             return
+    except Exception:
+        pass
+    try:
+        ctx = getattr(_CTX, "fields", None)
+        if ctx:
+            # 上下文字段自动附加；extra 里已含同名字段（如手工写的 sid=3）则不重复追加。
+            add = []
+            for k in sorted(ctx):
+                pair = "%s=%s" % (k, ctx[k])
+                if pair not in str(extra or ""):
+                    add.append(pair)
+            if add:
+                extra = (("%s %s" % (extra, " ".join(add))) if extra else " ".join(add))
     except Exception:
         pass
     line = _format(level, tag, exc, extra)

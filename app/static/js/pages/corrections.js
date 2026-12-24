@@ -25,18 +25,6 @@ function ecEp(season, episode) {
     + String(int(episode)).padStart(2, '0');
 }
 
-function ecMapText(raw) {
-  if (!raw) return '（空）';
-  try {
-    const o = JSON.parse(raw);
-    if (o && typeof o === 'object' && !Array.isArray(o)) {
-      return Object.keys(o).sort((a, b) => int(a) - int(b))
-        .map(k => int(k) + ':' + int(o[k])).join(', ');
-    }
-  } catch (e) {}
-  return String(raw);
-}
-
 function ecFilterPath(extra) {
   let p = '?limit=' + (extra || 1000);
   if (EC_FILTER.q) p += '&q=' + encodeURIComponent(EC_FILTER.q);

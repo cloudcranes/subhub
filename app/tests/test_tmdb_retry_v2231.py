@@ -19,6 +19,8 @@ class _H:
     def __init__(self):
         self.code = None
         self.obj = None
+        # _LOCAL_ONLY_KEYS（含 TMDB_API_BASE）变更需回环 TCP 直连：按本机来源模拟
+        self.client_address = ("127.0.0.1", 12345)
 
     def _json(self, code, obj):
         self.code = code

@@ -8,11 +8,10 @@ def _h_get(h, path, method, q, body):
 
 
 def _h_settings(h, path, method, q, body):
-    st, err = season_renew.save_settings(body or {})
-    if err:
-        h._json(400, {"ok": False, "error": err})
-        return True
-    h._json(200, {"ok": True, "settings": st})
+    # v2.57.0：上下季自动续订已停用，订阅生成统一归 MoviePilot。
+    h._json(403, {"ok": False,
+                  "error": "订阅统一由 MoviePilot 管理，SubHub 已停用上下季自动续订",
+                  "settings": season_renew.get_settings()})
     return True
 
 

@@ -1,0 +1,8 @@
+# Ruff 配置：仅启用 pyflakes（F）规则作为静态门禁。
+# F401（未使用导入）暂不启用：仓库多处刻意 re-export（如 services/transfer.py 的
+# facade 导出），由 *_facade 测试守护；其余 F 规则存量已清零，新增违规直接拦截。
+target-version = "py39"
+
+[lint]
+select = ["F"]
+ignore = ["F401"]

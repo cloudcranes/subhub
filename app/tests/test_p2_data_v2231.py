@@ -47,11 +47,9 @@ def test_a24_quota_lazy_and_refresh(monkeypatch):
 
 # ───────────────────────────── A-19b batch plan ─────────────────────────────
 def _mk_sub(subsapi, name):
-    h = _H()
-    subsapi.handle(h, "/api/pan/subscriptions", "POST", {},
-                   {"name": name, "keyword": name, "category": "日番"})
-    assert h.code == 200 and h.obj.get("id")
-    return int(h.obj["id"])
+    # v2.57.0: SubHub 不再创建订阅，测试直接种入 pan_sub 行。
+    from core import db
+    return int(db.add_pan_sub(name, name, "日番"))
 
 
 def test_a19b_batch_plan_empty_ids_returns_zero(fresh_db):

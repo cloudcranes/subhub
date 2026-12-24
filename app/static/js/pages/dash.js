@@ -100,9 +100,12 @@ function trendChart(tr, width) {
 /* T-44：KPI 下钻——跳转到对应页面并应用筛选 */
 function _drillTasks(f) {
   try { goPage('tasks'); } catch (e) {}
-  setTimeout(function () { try { var c = document.querySelector('#taskfilters .chip[data-s="' + f + '"]'); setTaskFilter(f, c); } catch (e) {} }, 0);
+  const run = function () { try { var c = document.querySelector('#taskfilters .chip[data-s="' + f + '"]'); setTaskFilter(f, c); } catch (e) {} };
+  // 页面脚本懒加载：脚本就绪后再应用筛选（whenPageReady 已就绪时同步执行）
+  if (typeof whenPageReady === 'function') whenPageReady('tasks', run); else setTimeout(run, 0);
 }
 function _drillSubs(f) {
   try { goPage('subs'); } catch (e) {}
-  setTimeout(function () { try { var c = document.querySelector('#subchips .chip[data-f="' + f + '"]'); setSubFilter(f, c); } catch (e) {} }, 0);
+  const run = function () { try { var c = document.querySelector('#subchips .chip[data-f="' + f + '"]'); setSubFilter(f, c); } catch (e) {} };
+  if (typeof whenPageReady === 'function') whenPageReady('subs', run); else setTimeout(run, 0);
 }

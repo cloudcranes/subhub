@@ -74,7 +74,7 @@ def _batch(h_env, subs, ids=None, apply=False):
 
 
 def test_db_exception_zero_threads_zero_rows_then_retry(env):
-    api, db = env["api"], env["db"]
+    db = env["db"]
     subs = _fake_subs(3)
     orig = db.add_pan_run_jobs
     flag = {"raise": True}
@@ -102,7 +102,7 @@ def test_db_exception_zero_threads_zero_rows_then_retry(env):
 
 
 def test_normal_three_queued_jobs_and_job_id(env):
-    api, db = env["api"], env["db"]
+    db = env["db"]
     subs = _fake_subs(3)
     h = _batch(env, subs, ids=[1000, 1001, 1002])
     assert h.obj["ok"] is True

@@ -140,7 +140,7 @@ if __name__ == "__main__":
     pytest.main([__file__, "-q"])
 
 
-def test_a18_cmd_py_cleans_temp_script(mig, monkeypatch):
+def test_a18_cmd_py_cleans_temp_script(mig, monkeypatch, tmp_path):
     """A-18：cmd_py 执行后必须删除落地临时脚本 .py_run_*.py（finally 清理）。"""
     import os as _os
     monkeypatch.setattr(mig, "subprocess", type("S", (), {
@@ -149,7 +149,9 @@ def test_a18_cmd_py_cleans_temp_script(mig, monkeypatch):
     })())
     ts = "TESTA18UNIQUE"
     monkeypatch.setattr(mig.time, "strftime", lambda fmt: ts)
-    expected = "/vol3/1000/code/movies/.py_run_%s.py" % ts
+    # 临时脚本目录改到 tmp_path：不依赖 NAS 上的 /vol3/1000/code/movies（GitHub runner 无此目录）
+    monkeypatch.setattr(mig, "PY_RUN_DIR", str(tmp_path))
+    expected = _os.path.join(str(tmp_path), ".py_run_%s.py" % ts)
     args = type("A", (), {"root": "py:print(1)"})()
     rc = mig.cmd_py(args)
     assert rc == 0

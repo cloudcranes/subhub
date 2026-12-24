@@ -35,23 +35,23 @@ _WIRING = [
     ("#7", "static/js/pages/subs.js",
      "if (SUBFILTER === 'archived') return int(x.archived) === 1 && subSearchHit(x);"),
     ("#7", "static/js/pages/subs.js", "function subVisibleList()"),
-    ("#8", "static/js/pages/subs.js",
+    ("#8", "static/js/pages/subs_form.js",
      "SUBS.find(s => int(s.id) === int(id)) || SUBARCH.find(s => int(s.id) === int(id)) || null;"),
-    ("#9", "static/js/pages/subs.js", "function subPruneSel()"),
-    ("#9", "static/js/pages/subs.js", "SUBSEL.clear(); _selBtnSync(); loadSubs();"),
-    ("#10", "static/js/pages/subs.js",
+    ("#9", "static/js/pages/subs_ops.js", "function subPruneSel()"),
+    ("#9", "static/js/pages/subs.js", "async function syncMoviePilot(btn)"),
+    ("#10", "static/js/pages/subs_ops.js",
      "_subSearchT = setTimeout(() => { subPruneSel(); renderSubs(); }, 200);"),
     ("#11", "static/js/pages/subs.js", '<button type="button" class="grp-card-head" aria-expanded="'),
     ("#11", "static/js/pages/subs.js", '<button type="button" class="grp-row-btn" aria-expanded="'),
     ("#13", "static/js/pages/subs.js", "aria-label=\"${esc('选择 ' + (x.name || '订阅'))}\""),
-    ("#15", "static/js/pages/subs.js",
+    ("#15", "static/js/pages/subs_plan.js",
      "role=\"img\" aria-label=\"${esc(e.label)} ${e.existing ? '已有' : '缺失'}\""),
     ("#21", "static/js/pages/subs.js", "'，缺 ' + missN + ' 集'"),
     ("#25", "static/js/pages/subs.js", "function subLeave()"),
-    ("#29", "static/js/pages/subs.js",
-     "const T = $('#drawerTitle'); if (T) T.textContent = '编辑订阅 · ' + (x.name || '');"),
+    ("#29", "static/js/pages/subs_form.js",
+     "const T = $('#drawerTitle'); if (T) T.textContent = '编辑转存设置 · ' + (x.name || '');"),
     ("#31", "static/js/pages/subs.js", "toast('刷新失败，当前显示缓存数据：' + e.message, 'warn');"),
-    ("#34", "static/js/pages/subs.js", "x.setAttribute('aria-pressed', on ? 'true' : 'false');"),
+    ("#34", "static/js/pages/subs_ops.js", "x.setAttribute('aria-pressed', on ? 'true' : 'false');"),
     ("#38", "static/js/pages/subs.js", '<span class="mtag off">已停用</span>'),
     # 资源 / 发现页
     ("#12", "static/js/pages/search.js",
@@ -151,7 +151,8 @@ def test_index_initial_aria_pressed():
     assert 'onclick="loadDiscover(true)">加载更多' in s
 
 
-@pytest.mark.parametrize("name", ["boot.js", "ui.js", "pages/subs.js", "pages/search.js", "pages/media.js",
+@pytest.mark.parametrize("name", ["boot.js", "ui.js", "pages/subs.js", "pages/subs_ops.js",
+                                  "pages/subs_plan.js", "pages/subs_form.js", "pages/search.js", "pages/media.js",
                                   "pages/tasks.js", "pages/organize.js", "pages/reap.js", "pages/dash.js"])
 def test_node_check(name):
     node = shutil.which("node")
@@ -192,6 +193,8 @@ function mkctx() {
 }
 function load(ctx, path) { vm.runInContext(fs.readFileSync(path, 'utf8'), ctx, { filename: path }); return ctx; }
 const run = (ctx, code) => vm.runInContext(code, ctx);
+const SUBS_FILES = ['subs.js', 'subs_ops.js', 'subs_plan.js', 'subs_form.js'];
+function loadSubs(ctx) { SUBS_FILES.forEach(f => load(ctx, js + '/' + f)); return ctx; }
 const live = S => S.timers.filter(Boolean);
 const last = a => a[a.length - 1];
 const J = x => JSON.parse(JSON.stringify(x));   // vm 上下文里的对象原型不同，先转成宿主对象再比
@@ -300,7 +303,7 @@ const out = {};
   out.press = 'ok';
 
   /* ---- subs.js #7 / #9：归档视图吃搜索词；筛选切换裁剪选择集 ---- */
-  const s = mkctx(); load(s, js + '/subs.js');
+  const s = loadSubs(mkctx());
   const SEED = "SUBS=[{id:1,name:'Alpha',category:'日番',enabled:1},{id:2,name:'Beta',category:'日番',enabled:1}];"
     + "SUBARCH=[{id:3,name:'Gamma',archived:1,enabled:0},{id:4,name:'Delta',archived:1,enabled:0}];";
   assert.deepStrictEqual(J(run(s, "(function(){" + SEED + " SUBFILTER='archived'; SUBQ='gam';"
@@ -414,8 +417,9 @@ def test_static_asset_gzip_etag_and_cache():
     h4._file("js/boot.js", None)
     assert _hdr(h4, "Content-Encoding") is None
     assert h4.wfile.getvalue() == raw
+    # 缓存里存的应与实际下发的 gzip 正文字节一致（_gzip_cached 返回压缩后的 bytes）
     assert A._gzip_cached(os.path.join(_ST, "js", "boot.js"), os.stat(os.path.join(_ST, "js", "boot.js")), raw) == \
-        gzip.decompress(h.wfile.getvalue())
+        h.wfile.getvalue()
 
 
 def test_index_html_stays_no_store_and_traversal_still_404():

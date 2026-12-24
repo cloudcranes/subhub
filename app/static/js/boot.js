@@ -19,6 +19,69 @@ const PAGE_ALIASES = {
   inspect: 'inspect', inspection: 'inspect', patrol: 'inspect', report: 'inspect',
   reports: 'inspect', healthcheck: 'inspect', audit: 'inspect',
 };
+/* ===== 页面脚本懒加载：首屏只加载核心 + 仪表盘，其余页面首次进入时按需加载 =====
+   PAGE_SCRIPTS 为各页脚本清单（同页多文件按顺序加载）；subs 页拆分见 subs.js 头注释。 */
+const PAGE_SCRIPTS = {
+  dash: [],
+  subs: ['js/pages/subs.js', 'js/pages/subs_ops.js', 'js/pages/subs_plan.js', 'js/pages/subs_form.js'],
+  search: ['js/pages/search.js'],
+  discover: ['js/pages/search.js'],
+  media: ['js/pages/media.js'],
+  organize: ['js/pages/organize.js'],
+  tasks: ['js/pages/tasks.js'],
+  reap: ['js/pages/reap.js'],
+  diagnosis: ['js/pages/diagnosis.js'],
+  corrections: ['js/pages/corrections.js'],
+  heal: ['js/pages/heal.js'],
+  sources: ['js/pages/sources.js'],
+  calendar: ['js/pages/calendar.js'],
+  inspect: ['js/pages/inspect.js'],
+  set: ['js/pages/settings.js'],
+};
+const _PAGE_STATE = {};   // 页 -> 'ready' | 'loading'（加载失败时清空以便下次重试）
+const _PAGE_WAITERS = {};
+function _pageScriptUrl(s) {
+  const p = (window.__P || '');
+  const v = (window.V || '');
+  return p + '/static/' + s + (v ? ('?v=' + v) : '');
+}
+function _loadPageScripts(t, cb) {
+  const list = PAGE_SCRIPTS[t];
+  if (!list || !list.length || _PAGE_STATE[t] === 'ready') { cb(); return; }
+  if (_PAGE_STATE[t] === 'loading') { (_PAGE_WAITERS[t] = _PAGE_WAITERS[t] || []).push(cb); return; }
+  _PAGE_STATE[t] = 'loading';
+  _PAGE_WAITERS[t] = [cb];
+  let i = 0, ok = true;
+  const next = () => {
+    if (i >= list.length) {
+      _PAGE_STATE[t] = ok ? 'ready' : '';
+      const ws = _PAGE_WAITERS[t] || []; _PAGE_WAITERS[t] = [];
+      ws.forEach(fn => { try { fn(); } catch (e) { console.error(e); } });
+      return;
+    }
+    const e = document.createElement('script');
+    e.src = _pageScriptUrl(list[i++]);
+    e.async = false;
+    e.onload = next;
+    e.onerror = () => { ok = false; console.error('页面脚本加载失败：' + e.src); next(); };
+    document.body.appendChild(e);
+  };
+  next();
+}
+/* 跨页调用懒加载页面的函数时使用：脚本就绪后执行 fn（已就绪则同步执行） */
+function whenPageReady(t, fn) { _loadPageScripts(t, fn); }
+/* 任务详情入口的懒加载占位：tasks.js 载入后会被其中的 async function openJobDetail 覆盖 */
+function openJobDetail(id) {
+  window.__openJob = Number(id) || 0;
+  goPage('tasks');
+}
+/* 任务跳转入口的懒加载占位：tasks.js 载入后会被其中的 async function gotoTask 覆盖 */
+function gotoTask(id) {
+  if (!Number(id)) { goPage('tasks'); return; }
+  window.__gotoTask = Number(id);
+  goPage('tasks');
+}
+
 let _currentPage = 'dash';
 let _navFocus = false, _routed = false;   // P3-51：仅用户导航（非首屏）移动焦点到页面标题
 
@@ -40,7 +103,29 @@ function showPage(t) {
   if (sub) sub.textContent = PAGESUB[t] || '';
   document.title = (PAGETITLE[t] || 'SubHub') + ' · SubHub';
   const fn = LOADERS[t];
-  if (fn) { try { fn(); } catch (e) { console.error(e); } }
+  _loadPageScripts(t, () => {
+    if (_currentPage !== t) return;   // 脚本加载期间用户已切到别页，放弃旧页初始化
+    let _handled = false;
+    if (t === 'tasks') {
+      // 懒加载意图：任务页脚本就绪后应用「待复核」筛选 / 打开指定任务详情抽屉
+      if (window.__reviewIntent) {
+        window.__reviewIntent = false;
+        try {
+          TASKFILTER = 'review';
+          pressSync($$('#taskfilters .chip'), $$('#taskfilters .chip').find(x => x.dataset.s === 'review'));
+        } catch (e) { console.error(e); }
+      }
+      if (window.__openJob) {
+        const _jid = window.__openJob; window.__openJob = 0;
+        if (typeof openJobDetail === 'function') { try { openJobDetail(_jid); _handled = true; } catch (e) { console.error(e); } }
+      }
+      if (window.__gotoTask) {
+        const _gid = window.__gotoTask; window.__gotoTask = 0;
+        if (typeof gotoTask === 'function') { try { gotoTask(_gid); _handled = true; } catch (e) { console.error(e); } }
+      }
+    }
+    if (fn && !_handled) { try { fn(); } catch (e) { console.error(e); } }
+  });
   // 离开订阅页：中止在途 meta / 海报 / 归档请求并停掉详情轮询，免得后台继续同步和重绘
   if (prev === 'subs' && t !== 'subs' && typeof subLeave === 'function') { try { subLeave(); } catch (e) {} }
   const sb = $('#sidebar'); if (sb) sb.classList.remove('open');
@@ -297,10 +382,10 @@ function _cmdkBuild(q) {
     const nm = x.name || ('#' + x.id);
     const kw = String(x.keyword || '').toLowerCase();
     if (q && nm.toLowerCase().indexOf(q) < 0 && kw.indexOf(q) < 0) return;
-    items.push({ label: nm, hint: '订阅 · ' + (x.category || '未分类'), ic: '📺', run: () => { closeCmdk(); goPage('subs'); detailSub(int(x.id)); } });
-    items.push({ label: '预演 · ' + nm, hint: '聚合候选（不转存）', ic: '🔍', run: () => { closeCmdk(); goPage('subs'); panPlan(int(x.id)); } });
-    items.push({ label: '执行 · ' + nm, hint: '补缺转存', ic: '▶', run: () => { closeCmdk(); goPage('subs'); runSub(int(x.id)); } });
-    if (int(x.enabled) === 1) items.push({ label: '停止 · ' + nm, hint: '中断运行', ic: '⏹', run: () => { closeCmdk(); goPage('subs'); stopSub(int(x.id)); } });
+    items.push({ label: nm, hint: '订阅 · ' + (x.category || '未分类'), ic: '📺', run: () => { closeCmdk(); goPage('subs'); whenPageReady('subs', () => detailSub(int(x.id))); } });
+    items.push({ label: '预演 · ' + nm, hint: '聚合候选（不转存）', ic: '🔍', run: () => { closeCmdk(); goPage('subs'); whenPageReady('subs', () => panPlan(int(x.id))); } });
+    items.push({ label: '执行 · ' + nm, hint: '补缺转存', ic: '▶', run: () => { closeCmdk(); goPage('subs'); whenPageReady('subs', () => runSub(int(x.id))); } });
+    if (int(x.enabled) === 1) items.push({ label: '停止 · ' + nm, hint: '中断运行', ic: '⏹', run: () => { closeCmdk(); goPage('subs'); whenPageReady('subs', () => stopSub(int(x.id))); } });
   });
   if (q) return items.filter(it => it.label.toLowerCase().indexOf(q) >= 0 || it.hint.toLowerCase().indexOf(q) >= 0);
   return items;

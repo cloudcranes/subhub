@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from core import config, db, quota, log
 from core.state import AUTO_STATE, HERE
-from services import transfer, schedule, guards, substat, release_calendar, inspection
+from services import transfer, schedule, guards, substat, release_calendar, inspection, mp_sync
 
 try:
     _MAX = max(1, int(config.g("SCHED_MAX_WORKERS", "3") or 3))
@@ -31,6 +31,18 @@ def _log(msg):
         print("sched " + str(msg), flush=True)
     except Exception:
         pass
+
+
+def persist_metrics_tick(tick):
+    """每 5 个 tick 把进程内指标快照落库一次（重启后仍可查看上次启动累计）。"""
+    if tick % 5 != 1:
+        return False
+    try:
+        from core import metrics as _mx
+        return bool(_mx.persist())
+    except Exception as e:
+        _log("metrics persist error: %r" % (e,))
+        return False
 
 
 def _tick_seconds():
@@ -197,6 +209,9 @@ def _scheduler():
                 except Exception as e:
                     _log("cleanup_orphan_runs error: %r" % (e,))
 
+            # 可观测性：定期把进程内指标快照落库（service_meta），重启后保留上次启动累计
+            persist_metrics_tick(_tick)
+
             # v2.45.0：定期订阅自愈检查（只生成计划，不自动改库；由用户在页面确认执行）
             try:
                 from services import sub_heal as _heal
@@ -215,6 +230,12 @@ def _scheduler():
                 inspection.maybe_run_scheduled()
             except Exception as e:
                 _log("inspection tick error: %r" % (e,))
+
+            # v2.57.0：从 MoviePilot 同步订阅（唯一订阅来源；按间隔节流，不阻塞）
+            try:
+                mp_sync.maybe_run_scheduled()
+            except Exception as e:
+                _log("mp_sync tick error: %r" % (e,))
 
             if AUTO_STATE["auto"]:
                 now = time.time()

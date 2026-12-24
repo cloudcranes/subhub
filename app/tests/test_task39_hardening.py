@@ -5,6 +5,7 @@
 """
 import os
 import stat
+import sys
 
 import pytest
 
@@ -49,6 +50,7 @@ def test_state_port_is_int():
 
 
 # ── A-16 权限 0600 / 0700 ────────────────────────────────────────────────────
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 0600 权限位断言，Windows 不适用")
 def test_accesstoken_file_mode_0600(tmp_path, monkeypatch):
     from core import accesstoken
     tf = tmp_path / "access_token.txt"
@@ -59,6 +61,7 @@ def test_accesstoken_file_mode_0600(tmp_path, monkeypatch):
     assert tf.read_text().strip() == "s3cret"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 0600/0700 权限位断言，Windows 不适用")
 def test_atomic_write_lines_mode_0600_dir_0700(tmp_path):
     from api import settings
     sub = tmp_path / "envdir"

@@ -260,7 +260,8 @@ async function inspAction(idx, ai) {
     const sid = int(a.sid || (it && it.sid));
     if (sid <= 0) return;
     if (typeof goPage === 'function') goPage('subs');
-    if (typeof detailSub === 'function') { try { detailSub(sid); } catch (e) {} }
+    const _open = () => { if (typeof detailSub === 'function') { try { detailSub(sid); } catch (e) {} } };
+    if (typeof whenPageReady === 'function') whenPageReady('subs', _open); else _open();
     return;
   }
   if (a.type === 'open_page') {

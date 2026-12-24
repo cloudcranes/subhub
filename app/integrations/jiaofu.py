@@ -236,10 +236,6 @@ def _probe_logged_in(s):
     return st
 
 
-def _logged_in_html(text):
-    return ('"u":{"n":' in (text or "")) or ("未登录，访问受限" not in (text or "") and "退出登录" in (text or ""))
-
-
 def _login(s):
     user = (g("JIAOFU_USER", "") or "").strip()
     pwd = (g("JIAOFU_PASS", "") or "").strip()

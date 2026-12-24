@@ -77,8 +77,6 @@ function openFeiniuLib(guid, title, el) {
   loadFeiniuItems(false);
 }
 
-function backToLibs() { openFeiniuLib('all', '全部'); }
-
 async function loadFeiniuItems(more) {
   if (!FEINIU_LIB) FEINIU_LIB = { guid: 'all', title: '全部' };
   const box = $('#fitemgrid');

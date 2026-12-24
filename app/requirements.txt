@@ -1,3 +1,5 @@
 # Runtime dependencies for SubHub (Python 3.9+)
 # Keep pinned so fnOS/Python upgrades cannot silently change behavior.
-requests==2.28.1
+# 2.32.5：修复 CVE-2023-32681（2.31.0 起不再随重定向转发 Proxy-Authorization）、
+# CVE-2024-35195（2.32.0）、CVE-2024-47081（2.32.4）；API 与 2.28.1 用法兼容。
+requests==2.32.5

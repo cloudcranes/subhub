@@ -21,6 +21,9 @@ const SET_META = {
   SUBHUB_SOCK_TIMEOUT: {label:'HTTP 连接超时（秒）', desc:'HTTP 服务单连接读写超时，避免慢请求长期占用线程（5–300）', ph:'30'},
   SUBHUB_BIND: {label:'监听地址', desc:'默认 127.0.0.1 仅本机；局域网访问改为 0.0.0.0，保存后需重启应用', ph:'127.0.0.1'},
   TMDB_API_KEY: {label:'TMDB API Key', desc:'用于搜索/详情/榜单；仅保存在本机 .env', type:'password'},
+  MOVIEPILOT_URL: {label:'MoviePilot 地址', desc:'MoviePilot 根地址（例如 http://192.168.1.170:3000）；仅本机回环可改，也可写入 .env', ph:'http://192.168.1.170:3000'},
+  MOVIEPILOT_API_TOKEN: {label:'MoviePilot API 令牌', desc:'MoviePilot 的 API_TOKEN；仅保存在本机 .env，页面不回显', type:'password'},
+  MOVIEPILOT_SYNC_INTERVAL: {label:'订阅同步间隔（秒）', desc:'定期从 MoviePilot 拉取订阅的间隔（0 = 仅手动同步）', ph:'300'},
   TMDB_API_BASE: {label:'TMDB API 地址', desc:'默认 https://api.themoviedb.org/3；出站 HTTPS 不稳时可临时改为 http://api.themoviedb.org/3', ph:'https://api.themoviedb.org/3'},
   JIAOFU_COOKIE_FILE: {label:'教父 Cookie 文件', desc:'登录态统一保存到这一个文件，多进程/多环境共用，避免重复登录；留空默认用 .env 同目录的 jiaofu_cookies.json', ph:'/vol1/@appcenter/subhub/jiaofu_cookies.json'},
   JIAOFU_LOGIN_MIN_INTERVAL: {label:'教父登录最小间隔（秒）', desc:'两次真实登录之间的最小间隔；冷却期内 Cookie 失效会直接报错而不是继续登录，避免后台登录设备堆积（0 = 不限制）', ph:'900'},
@@ -35,6 +38,7 @@ const NOTIFY_TYPES = [
 ];
 const COMMON_ACCOUNT = ['PAN123_USER','PAN123_PASS','CLOUDSAVER_USER','CLOUDSAVER_PASS','JIAOFU_USER','JIAOFU_PASS'];
 const COMMON_OPTIONS = ['PAN_PREF'];
+const MP_KEYS = ['MOVIEPILOT_URL','MOVIEPILOT_API_TOKEN','MOVIEPILOT_SYNC_INTERVAL'];
 const ADV_CONNECT = ['PANSOU_BASE','PANSOU_EXCLUDE_SOURCES','PANSOU_HEALTH_TTL','CLOUDSAVER_BASE','SMARTSTRM_BASE','SMARTSTRM_USER','SMARTSTRM_PASS','JIAOFU_BASE','TMDB_API_KEY','TMDB_API_BASE','JIAOFU_COOKIE_FILE','JIAOFU_LOGIN_MIN_INTERVAL','JIAOFU_LOGIN_DISABLED'];
 const RUN_KEYS = ['SUBHUB_BATCH_PLAN_WAIT','SUBHUB_META_WARM_INTERVAL','STRM_WAIT_TIMEOUT','SUBHUB_SOCK_TIMEOUT','SUBHUB_BIND'];
 const DL_KEYS = ['SUBHUB_ENABLE_LEGACY_DOWNLOADER'];
@@ -73,7 +77,7 @@ async function loadSet() {
     if (_gen !== _SET_GEN) return;
     $('#setbody').innerHTML = `
       <div class="section-head"><div><p class="small">常用账号与开关在前；服务地址和内部参数收在高级设置</p></div></div>
-      <div class="set-anchors"><a href="#set-update" onclick="setAnchor(event,'set-update')">更新</a><a href="#set-cat" onclick="setAnchor(event,'set-cat')">分类</a><a href="#set-renew" onclick="setAnchor(event,'set-renew')">续订</a><a href="#set-common" onclick="setAnchor(event,'set-common')">常用</a><a href="#set-notify" onclick="setAnchor(event,'set-notify')">通知</a><a href="#set-account" onclick="setAnchor(event,'set-account')">账号</a><a href="#set-advanced" onclick="setAnchor(event,'set-advanced')">高级</a></div>
+      <div class="set-anchors"><a href="#set-update" onclick="setAnchor(event,'set-update')">更新</a><a href="#set-cat" onclick="setAnchor(event,'set-cat')">分类</a><a href="#set-mp" onclick="setAnchor(event,'set-mp')">MoviePilot</a><a href="#set-common" onclick="setAnchor(event,'set-common')">常用</a><a href="#set-notify" onclick="setAnchor(event,'set-notify')">通知</a><a href="#set-account" onclick="setAnchor(event,'set-account')">账号</a><a href="#set-advanced" onclick="setAnchor(event,'set-advanced')">高级</a></div>
       <div class="card"><div class="card-head"><h3>网盘登录状态</h3><button class="ghost" onclick="loadCloudStatus()">重新检测</button></div><div id="statusbody" class="small">检测中…</div></div>
       <div class="card"><div class="card-head"><h3>资源站源</h3></div><p class="small">教父资源站用于搜索站点内的 123 网盘资源。</p><div id="srcbody" class="small">加载中…</div></div>
       <div class="card"><div class="card-head"><h3>局域网访问</h3><button class="ghost" id="showTokBtn" onclick="loadToken()">显示令牌</button></div>
@@ -84,17 +88,12 @@ async function loadSet() {
         <p class="small">从 GitHub Release 获取自动构建的飞牛安装包，可在应用内直接升级；升级会短暂重启应用，失败会自动回滚。</p>
         <div id="updbody" class="small">正在读取版本…</div></div>
       <div class="card" id="set-cat"><div class="card-head"><h3>分类设置</h3><button class="ghost" onclick="loadCats()">重新加载</button></div>
-        <p class="small">为 10 个分类指定 123 云盘目标位置（需位于 /123云盘/EMBY 下）。新增订阅、手动转存和补集都按这里的位置入库。</p>
+        <p class="small">为 10 个分类指定 123 云盘目标位置（需位于 /123云盘/EMBY 下）。同步的订阅、手动转存和补集都按这里的位置入库。</p>
         <div id="catbody" class="small">加载中…</div>
         <div class="form-actions"><button class="act" onclick="saveCats(this)">保存分类位置</button></div></div>
-      <div class="card" id="set-renew" data-local-save="1"><div class="card-head"><h3>上下季自动续订</h3><button class="ghost" id="renewSave" onclick="saveRenewSettings(this)">保存设置</button></div>
-        <p class="small">当前季补齐后按 TMDB 季表判断后续季：有下一季且尚未订阅时，复制本订阅配置自动创建下一季订阅；剧集仍在连载或存在未开播季时暂不自动归档，避免提前停更。</p>
-        <div class="setgrid">
-          <label class="setcheck"><input type="checkbox" id="renewenabled">启用上下季自动续订</label>
-          <label class="setcheck"><input type="checkbox" id="renewauto">自动创建下一季订阅</label>
-          <label class="setcheck"><input type="checkbox" id="renewprevent">防止提前归档（等待下一季或完结）</label>
-        </div>
-        <div class="small" id="renewhint" style="margin-top:8px">加载中…</div></div>
+      <div class="card" id="set-mp"><div class="card-head"><h3>MoviePilot 订阅来源</h3><span class="small" id="mphint"></span></div>
+        <p class="small">订阅的唯一来源是 MoviePilot：MoviePilot 负责 PT 磁力补全，SubHub 定期拉取订阅并负责 123 网盘转存补全。SubHub 不再创建/导入/删除订阅，也不自动续订下一季。</p>
+        <div class="setgrid">${setFields(MP_KEYS, s)}</div></div>
       <div class="card" id="set-common"><div class="card-head"><h3>常用设置</h3></div><div class="setgrid">
         <div class="setrow" style="grid-column:1/-1"><div><b>自动调度</b><div class="small">按订阅设定的周期自动搜索并转存</div></div><button id="autobtn" class="ghost" onclick="toggleAutoSetting()">加载中…</button></div>
         <div class="setrow" style="grid-column:1/-1"><div><b>订阅周期（小时）</b><div class="small">自动调度按此周期运行全部订阅；保存后会立即更新现有订阅</div></div><div style="display:flex;align-items:center;gap:8px;flex:0 0 auto"><input id="subcycle" type="number" min="1" max="168" step="1" style="width:86px" aria-label="订阅周期小时"><button class="ghost" onclick="saveCycle(this)">保存周期</button></div></div>
@@ -115,7 +114,7 @@ async function loadSet() {
           <div class="form-actions"><button class="ghost" onclick="restartApp()">重启应用（端口变更后需要）</button></div></div>
       </details>
       <div class="sticky-save"><button class="act" id="setSaveBtn" onclick="saveSet(this)">保存修改</button><span class="small">保存后立即生效，只有端口变更需要重启</span><span class="small dirty-flag hidden" id="setDirty">● 未保存更改</span></div>`;
-    loadSources(); loadCloudStatus(); loadAuto(); loadCycle(); loadRenew(); loadAuth(); loadCats(); loadUpdate();
+    loadSources(); loadCloudStatus(); loadAuto(); loadCycle(); loadMpHint(); loadAuth(); loadCats(); loadUpdate();
     initSetDirty();
   } catch (e) { if (_gen === _SET_GEN) $('#setbody').innerHTML = `<div class="notice warn">设置加载失败：${esc(e.message)}</div>`; }
 }
@@ -169,39 +168,14 @@ async function saveCycle(btn) {
   } catch (e) { toast('保存失败：' + e.message, 'err'); }
   finally { if (btn) setBusy(btn, false); }
 }
-async function loadRenew() {
-  const hint = $('#renewhint');
+async function loadMpHint() {
+  const el = $('#mphint'); if (!el) return;
   try {
-    const r = await api('/api/season_renew/settings');
-    const s = (r && r.settings) || {};
-    const set = (id, v) => { const el = $('#' + id); if (el) el.checked = !!v; };
-    set('renewenabled', s.enabled);
-    set('renewauto', s.auto_create_next);
-    set('renewprevent', s.prevent_early_archive);
-    if (hint) hint.textContent = s.enabled ? '已启用；设置保存后立即生效。' : '当前未启用。';
-  } catch (e) { if (hint) hint.textContent = '加载失败：' + (e.message || e); }
-}
-async function saveRenewSettings(btn) {
-  const chk = id => { const el = $('#' + id); return !!(el && el.checked); };
-  const body = {
-    enabled: chk('renewenabled'),
-    auto_create_next: chk('renewauto'),
-    prevent_early_archive: chk('renewprevent'),
-  };
-  if (btn) setBusy(btn, true, '保存中…');
-  try {
-    const r = await api('/api/season_renew/settings', {method: 'POST', body: JSON.stringify(body)});
-    if (!r || !r.ok) throw new Error((r && r.error) || '保存失败');
-    const s = r.settings || body;
-    const set = (id, v) => { const el = $('#' + id); if (el) el.checked = !!v; };
-    set('renewenabled', s.enabled);
-    set('renewauto', s.auto_create_next);
-    set('renewprevent', s.prevent_early_archive);
-    const hint = $('#renewhint');
-    if (hint) hint.textContent = s.enabled ? '已启用；设置保存后立即生效。' : '当前未启用。';
-    toast('续订设置已保存', 'ok');
-  } catch (e) { toast('保存失败：' + (e.message || e), 'err'); }
-  finally { if (btn) setBusy(btn, false); }
+    const r = await api('/api/mp/status', {timeout: 8000});
+    if (!r || !r.configured) { el.textContent = '未配置'; return; }
+    if (r.last_ok === false) { el.textContent = '已配置 · 上次同步失败：' + (r.last_error || '未知错误'); return; }
+    el.textContent = r.last_ok === true ? ('已配置 · 上次同步 ' + (r.last_sync ? ago(r.last_sync) : '') + ' · ' + int(r.last_count) + ' 条') : '已配置 · 尚未同步';
+  } catch (e) { el.textContent = '状态未知'; }
 }
 async function toggleAutoSetting() {
   // P2-27：in-flight 守卫，避免 dataset.on 尚未刷新时连点重复 POST

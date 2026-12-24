@@ -62,14 +62,6 @@ def set_progress(sid, **kw):
         _PROGRESS[sid] = d
 
 
-def clear_progress(sid):
-    try:
-        with _PROGRESS_LK:
-            _PROGRESS.pop(int(sid), None)
-    except Exception:
-        pass
-
-
 def get_progress(sid=None):
     with _PROGRESS_LK:
         if sid is None:
@@ -961,259 +953,10 @@ from services.transfer_plan import (  # noqa: E402
 
 
 
-def _sub_target_name(sub, fallback="未命名"):
-    """订阅目标目录名：`剧名 (年份)`（已有尾部年份保留，缺失时按 tmdb_id 补全）。"""
-    sub = sub if isinstance(sub, dict) else {}
-    nm = str(sub.get("name") or "").strip()
-    if not nm:
-        return str(fallback or "").strip()
-    try:
-        from services import normalize
-        return normalize.subscription_show_name(sub, nm) or nm
-    except Exception:
-        return nm
-
-
-def _plan_compute(sub, apply=False):
-    """拼图式预演：聚合多个候选分享的每集文件，按(季,集)比对库中已有，算可补/仍缺。"""
-    from services import ranking, episodes
-    try:
-        _episodes.set_plan_context(sub, int(sub.get("season") or 0))
-    except Exception:
-        pass
-    _qp_fb = None
-    if _quark_primary():
-        _tn0 = _sub_target_name(sub)
-        _qp0 = _clouds.get("quark").plan_payload(sub, _tn0, apply, [])
-        if _qp0 and _qp0.get("ok") and int(_qp0.get("missing_count") or 0) > 0:
-            return _qp0
-        if _qp0:
-            # 夸克只能秒传：本次无可搬的哈希（或一集都认不出），先留作兜底，继续尝试迅雷/阿里源
-            _qp_fb = _qp0
-    cands = _clouds.dest().candidates(sub)
-    if not cands:
-        _tn = _sub_target_name(sub)
-        _qp = _clouds.get("quark").plan_payload(sub, _tn, apply, [])
-        if _qp and _qp.get("ok") and int(_qp.get("missing_count") or 0) > 0:
-            return _qp
-        if _qp:
-            _qp_fb = _qp
-        _xt, _xs = _xl_stage_trees(sub, _tn, None)
-        try:
-            if _xt:
-                _pz = episodes.plan_puzzle(_xt, sub["category"], _tn)
-                _cov, _miss, _ex = _pz["covered"], _pz["still_missing"], _pz["existing"]
-                _msg = "迅雷源 · 已有 %d 集；本次可补 %d 集（%s）%s（聚合 %d 个分享）" % (
-                    len(_ex), len(_cov), ", ".join(_cov[:12]),
-                    ("；仍缺 %d 集" % len(_miss)) if _miss else "", len(_xt))
-                return {"ok": True, "dry": not apply, "target_name": _tn,
-                        "shares": _pz["picks_by_share"], "shares_count": len(_pz["picks_by_share"]),
-                        "covered": _cov, "missing": _cov, "missing_count": len(_cov),
-                        "still_missing": _miss, "existing": _ex, "existing_count": len(_ex),
-                        "msg": _msg, "ranking": [], "via": "xunlei"}
-        finally:
-            for _s in _xs:
-                try: cd2x.cleanup(_s)
-                except Exception: pass
-        _ap = _clouds.get("aliyun").plan_payload(sub, _tn, apply, [])
-        adv, _st = _source_advice(_sub_keyword(sub))
-        _chn = _chan_report(0, _st, _qp_fb or _qp, len(_xt or []), _ap)
-        if _ap:
-            _ap.setdefault("channels", _chn)
-            return _ap
-        if _qp_fb:
-            _qp_fb.setdefault("channels", _chn)
-            return _qp_fb
-        msg = "123 无可用候选"
-        if adv:
-            msg += "；来源统计：" + adv
-        return source_error_result({"msg": msg, "stats": _st, "channels": _chn, "ranking": []})
-    topk = int(config.g("PAN_TOP_K", "8") or 8)
-    pref = config.g("PAN_PREF", "quality") or "quality"
-    qpref = str(sub.get("quality") or "2160p").strip()
-    valid, scored = ranking.rank_candidates(cands, topk=topk, pref=pref, prefer_quality=qpref, query=_sub_keyword(sub))
-    # share-info 探测期的上游异常（CloudSaver 500 / 123 超时等）在 ranking 内部被吞掉，
-    # 这里补记到源状态：否则"上游挂了"会被当成"候选都失效"记 12 小时 no_source 退避。
-    _flush_info_errors("shareinfo")
-    ranking_pub = [{k: v for k, v in r.items() if k != "lst"} for r in scored]
-    if not valid:
-        _tn = _sub_target_name(sub)
-        _qp = _clouds.get("quark").plan_payload(sub, _tn, apply, ranking_pub)
-        if _qp and _qp.get("ok") and int(_qp.get("missing_count") or 0) > 0:
-            return _qp
-        if _qp:
-            _qp_fb = _qp
-        _xt, _xs = _xl_stage_trees(sub, _tn, None)
-        try:
-            if _xt:
-                _pz = episodes.plan_puzzle(_xt, sub["category"], _tn)
-                _cov, _miss, _ex = _pz["covered"], _pz["still_missing"], _pz["existing"]
-                _msg = "迅雷源 · 已有 %d 集；本次可补 %d 集（%s）%s（聚合 %d 个分享）" % (
-                    len(_ex), len(_cov), ", ".join(_cov[:12]),
-                    ("；仍缺 %d 集" % len(_miss)) if _miss else "", len(_xt))
-                return {"ok": True, "dry": not apply, "target_name": _tn,
-                        "shares": _pz["picks_by_share"], "shares_count": len(_pz["picks_by_share"]),
-                        "covered": _cov, "missing": _cov, "missing_count": len(_cov),
-                        "still_missing": _miss, "existing": _ex, "existing_count": len(_ex),
-                        "msg": _msg, "ranking": ranking_pub, "via": "xunlei"}
-        finally:
-            for _s in _xs:
-                try: cd2x.cleanup(_s)
-                except Exception: pass
-        _ap = _clouds.get("aliyun").plan_payload(sub, _tn, apply, ranking_pub)
-        adv, _st = _source_advice(_sub_keyword(sub))
-        _chn = _chan_report(len(cands), _st, _qp_fb or _qp, len(_xt or []), _ap)
-        if _ap:
-            _ap.setdefault("channels", _chn)
-            return _ap
-        if _qp_fb:
-            _qp_fb.setdefault("channels", _chn)
-            return _qp_fb
-        reasons = sorted({(r.get("err") or "") for r in scored})
-        msg = "123 无可用源"
-        if _has_dead_candidate(reasons):
-            msg += "（候选多为空分享或已失效）"
-        if adv:
-            msg += "；来源统计：" + adv
-        return source_error_result({"msg": msg, "stats": _st, "channels": _chn, "ranking": ranking_pub})
-    target_name = _sub_target_name(sub, (valid[0].get("title") if valid else "") or "未命名")
-    n_scan = int(config.g("PAN_SCAN_N", "5") or 5)
-    if valid and all((not v.get("is_pack")) and int(v.get("episodes") or 1) <= 1 for v in valid[:n_scan]):
-        n_scan = max(n_scan, int(config.g("PAN_SCAN_SINGLE", "24") or 24))
-    trees = []
-    for c in valid[:n_scan]:
-        pv, via = _preview_candidate(c, keep=False)
-        if pv.get("success") and pv.get("tree"):
-            trees.append({"shareCode": c["shareCode"], "receiveCode": c.get("receiveCode", ""),
-                          "tree": pv.get("tree", []), "quality": c.get("quality"),
-                          "channel": c.get("channel"), "via": via,
-                          "items": {n.get("rel"): n for n in pv.get("tree", []) if not n.get("isDir")}})
-    trees = _mark_non_episode_trees(trees, ranking_pub, sub.get("media_type"))
-    if not trees:
-        _qp = _clouds.get("quark").plan_payload(sub, target_name, apply, ranking_pub)
-        if _qp and _qp.get("ok") and int(_qp.get("missing_count") or 0) > 0:
-            return _qp
-        if _qp:
-            _qp_fb = _qp
-        _xt2, _xs2 = _xl_stage_trees(sub, target_name, None)
-        try:
-            if _xt2:
-                _pz = episodes.plan_puzzle(_xt2, sub["category"], target_name)
-                _cov, _miss, _ex = _pz["covered"], _pz["still_missing"], _pz["existing"]
-                _msg = "迅雷源 · 已有 %d 集；本次可补 %d 集（%s）%s（聚合 %d 个分享）" % (
-                    len(_ex), len(_cov), ", ".join(_cov[:12]),
-                    ("；仍缺 %d 集" % len(_miss)) if _miss else "", len(_xt2))
-                return {"ok": True, "dry": not apply, "target_name": target_name,
-                        "shares": _pz["picks_by_share"], "shares_count": len(_pz["picks_by_share"]),
-                        "covered": _cov, "missing": _cov, "missing_count": len(_cov),
-                        "still_missing": _miss, "existing": _ex, "existing_count": len(_ex),
-                        "msg": _msg, "ranking": ranking_pub, "via": "xunlei"}
-        finally:
-            for _s in _xs2:
-                try: cd2x.cleanup(_s)
-                except Exception: pass
-        _ap = _clouds.get("aliyun").plan_payload(sub, target_name, apply, ranking_pub)
-        adv, _st = _source_advice(_sub_keyword(sub))
-        _chn = _chan_report(len(cands), _st, _qp_fb or _qp, len(_xt2 or []), _ap)
-        if _ap:
-            _ap.setdefault("channels", _chn)
-            return _ap
-        if not _qp_fb:
-            _flush_info_errors("preview")
-        if _qp_fb:
-            _qp_fb.setdefault("channels", _chn)
-            return _qp_fb
-        msg = "预览失败：候选分享均不可用"
-        if adv:
-            msg += "；来源统计：" + adv
-        return source_error_result({"msg": msg, "stats": _st, "channels": _chn, "ranking": ranking_pub})
-    if _is_movie_sub(sub):
-        _mpv = _movie_plan_payload(sub, trees, target_name, ranking_pub, apply)
-        if _mpv:
-            return _mpv
-    pz = episodes.plan_puzzle(trees, sub["category"], target_name)
-    cov, miss, ex = pz["covered"], pz["still_missing"], pz["existing"]
-    shares = list(pz["picks_by_share"])
-    quark_note = ""
-    if miss and _quark_enabled():
-        try:
-            q_trees = _quark_stage_trees(sub, target_name, miss)
-            if q_trees:
-                pzq = episodes.plan_puzzle(q_trees, sub["category"], target_name)
-                need = set(miss)
-                qreuse, _qnr = _quark_reuse_probe(sub, q_trees, pzq, target_name)
-                qset = set(qreuse or [])
-                qcov = [x for x in pzq["covered"] if x in need and x in qset]
-                for g in pzq["picks_by_share"]:
-                    g2 = _filter_group(None, g, set(qcov))
-                    if g2:
-                        shares.append(g2)
-                if qcov:
-                    cov = sorted(set(cov) | set(qcov))
-                    miss = sorted(need - set(qcov))
-                    quark_note = "；夸克源可秒传补 %d 集" % len(qcov)
-                else:
-                    quark_note = "；夸克源无可秒传"
-        except Exception as e:
-            # F-P2-9：补缺阶段上游失败不再静默吞掉，note 里记录，便于排障（不臆造为成功）
-            from core import errtext as _et
-            quark_note = "；夸克源补缺异常(%s)" % _et.safe_err(e, 80)
-    xl_note, xl_slots = "", []
-    if miss and _xl_enabled():
-        try:
-            xl_trees, xl_slots = _xl_stage_trees(sub, target_name, miss)
-            if xl_trees:
-                pzx = episodes.plan_puzzle(xl_trees, sub["category"], target_name)
-                need = set(miss)
-                xcov = [x for x in pzx["covered"] if x in need]
-                for g in pzx["picks_by_share"]:
-                    g2 = _filter_group(None, g, need)
-                    if g2:
-                        shares.append(g2)
-                if xcov:
-                    cov = sorted(set(cov) | set(xcov))
-                    miss = sorted(need - set(xcov))
-                    xl_note = "；迅雷源补 %d 集" % len(xcov)
-        except Exception as e:
-            from core import errtext as _et
-            xl_note = "；迅雷源补缺异常(%s)" % _et.safe_err(e, 80)
-        finally:
-            for _s in xl_slots:
-                try: cd2x.cleanup(_s)
-                except Exception: pass
-    ali_note = ""
-    if miss and _ali_enabled():
-        try:
-            ali_trees = _ali_stage_trees(sub, target_name, miss)
-            if ali_trees:
-                pza = episodes.plan_puzzle(ali_trees, sub["category"], target_name)
-                need = set(miss)
-                acov = [x for x in pza["covered"] if x in need]
-                for g in pza["picks_by_share"]:
-                    g2 = _filter_group(None, g, need)
-                    if g2:
-                        shares.append(g2)
-                if acov:
-                    cov = sorted(set(cov) | set(acov))
-                    miss = sorted(need - set(acov))
-                    ali_note = "；阿里云盘补 %d 集" % len(acov)
-        except Exception as e:
-            from core import errtext as _et
-            ali_note = "；阿里云盘补缺异常(%s)" % _et.safe_err(e, 80)
-    rng = ", ".join(cov[:12]) + (" …" if len(cov) > 12 else "")
-    mrng = ", ".join(miss[:12]) + (" …" if len(miss) > 12 else "")
-    parts = ["已有 %d 集" % len(ex)]
-    parts.append(("本次可补 %d 集（%s）" % (len(cov), rng)) if cov else "本次无可补")
-    if miss:
-        parts.append("仍缺 %d 集（%s）" % (len(miss), mrng))
-    msg = "拼图 · " + "；".join(parts) + "（聚合 %d 个分享%s%s%s）" % (len(trees), quark_note, xl_note, ali_note)
-    return {"ok": True, "dry": not apply, "target_name": target_name,
-            "shares": shares, "shares_count": len(shares),
-            "covered": cov, "missing": cov, "missing_count": len(cov),
-            "still_missing": miss, "existing": ex, "existing_count": len(ex),
-            "msg": msg, "ranking": ranking_pub,
-            "remapped": pz.get("remapped") or [],
-            "candidate": {"shareCode": trees[0]["shareCode"] if trees else None}}
+# A-32 Phase D：预演规划（_sub_target_name/_plan_compute）迁出到
+# services/transfer_plan_compute.py；此处显式 re-export，保持 transfer.<name> 的旧调用点
+# 与 monkeypatch 语义完全不变。
+from services.transfer_plan_compute import _sub_target_name, _plan_compute
 
 
 def _enter_season_ctx(season, sub=None):
@@ -1671,6 +1414,7 @@ def _run_pan(sid, apply, job_id=None):
     except Exception:
         pass
     jid = job_id or 0  # A-12：进入 try 前先初始化，避免 add_job 抛异常时外层 except 引用未定义 jid
+    _log_prev = {}
     try:
         try:
             db.set_pan_sched(sid, last_status="running")
@@ -1686,6 +1430,12 @@ def _run_pan(sid, apply, job_id=None):
                 jid = 0  # A-12：建 job 失败不中断本次执行，也不掩盖后续真实错误
         _set_cur_jobid(jid)
         try:
+            # 可观测性：日志上下文自动带 sid / job_id（extra 已有同名字段时不重复）
+            _log_prev = log.current_context()
+            log.bind(sid=sid, job_id=jid)
+        except Exception:
+            _log_prev = {}
+        try:
             # （M-03）把真正的 _transfer 放进可等待超时的子线程里跑：一旦超过
             # RUN_MAX_SECONDS 仍未返回，则置取消位让其在检查点协作退出，并把本次
             # 运行标记为 timeout、释放租约 / 心跳 / 并发槽，避免一个卡死任务永久占坑
@@ -1699,6 +1449,10 @@ def _run_pan(sid, apply, job_id=None):
                 try:
                     _CUR.tok = _tok_sid(sid)   # 子线程内继承取消键，is_cancelled() 才可见
                     _CUR.jid = int(jid or 0)   # A-03：子线程内同步 job 上下文
+                    try:
+                        log.bind(sid=sid, job_id=jid)   # 可观测性：子线程日志同样带 sid/job_id
+                    except Exception:
+                        pass
                     _episodes.set_plan_context(sub, _season)  # A-03：限定季/订阅上下文在本 worker 线程内生效
                     # A-14：job_id 显式贯穿 _run_pan→_worker→_transfer→_apply_best/stage/ledger。
                     # 兼容既有 2 参签名/测试桩：仅当目标函数接受 job_id 时才传入。
@@ -1745,6 +1499,10 @@ def _run_pan(sid, apply, job_id=None):
                             pass
                     try:
                         _set_cur_jobid(0)   # A-14：worker 结束时清理线程级 job 上下文
+                    except Exception:
+                        pass
+                    try:
+                        log.clear()
                     except Exception:
                         pass
                     try:
@@ -2005,30 +1763,11 @@ def _run_pan(sid, apply, job_id=None):
             _set_cur_jobid(0)   # A-14：主线程结束清理 job 上下文，避免残留影响后续
         except Exception:
             pass
+        try:
+            log.restore(_log_prev)
+        except Exception:
+            pass
         lk.release()
-
-
-def _enrich_links(links, limit=6):
-    """把 PanSou 候选预览前 N 条：解析 shareCode + 查 share-info 拿文件名/大小。"""
-    out = []
-    for l in links[:limit]:
-        item = {"url": l.get("url"), "pwd": l.get("pwd", ""), "note": l.get("note", "")}
-        ps = pan.parse_share(l.get("url", ""), l.get("pwd"))
-        if ps:
-            item["shareCode"] = ps["shareCode"]
-            item["receiveCode"] = ps["receiveCode"]
-            try:
-                info = pan.cs_share_info(ps["shareCode"], ps["receiveCode"])
-                data = info.get("data") if isinstance(info, dict) else None
-                lst = data.get("list") if isinstance(data, dict) else None
-                if lst:
-                    item["files"] = [{"fileName": x.get("fileName"), "fileSize": x.get("fileSize"),
-                                      "isFolder": x.get("isFolder")} for x in lst[:5]]
-                    item["totalSize"] = sum(int(x.get("fileSize") or 0) for x in lst)
-            except Exception as e:
-                item["err"] = str(e)[:80]
-        out.append(item)
-    return out
 
 
 def _season_for(picked_name, base, rel=None, default=None):
@@ -2347,6 +2086,11 @@ def _run_share_transfer_impl(share_code, receive_code, category, target_name, ap
     # 分享整包转存也接入统一取消机制：以 -jid 作为线程级 sid，使 _save_pan123_group
     # 内部的 is_cancelled() 检查点生效。每次 jid 唯一，事件键天然新鲜，无需预清（R-04）。
     _set_cur_job(int(jid))
+    _log_prev = log.current_context()
+    try:
+        log.bind(job_id=jid)
+    except Exception:
+        pass
     try:
         res = _transfer_share(share_code, receive_code, category, target_name, apply)
         if res.get("stopped") or is_cancelled():
@@ -2369,6 +2113,10 @@ def _run_share_transfer_impl(share_code, receive_code, category, target_name, ap
                              kind="pan_transfer", target=str(jid))
             except Exception:
                 pass
+        try:
+            log.restore(_log_prev)
+        except Exception:
+            pass
 
 
 def _cd2_existing(tgt):
@@ -3483,6 +3231,11 @@ def _run_selective_transfer_impl(share_code, receive_code, category, target_name
                          "选择性转存开始 (apply=%s, %d picks)" % (apply, len(picks or [])))
     # 同 _run_share_transfer：用 -jid 作为线程级 sid，接入统一取消检查点（R-04）。
     _set_cur_job(int(jid))
+    _log_prev = log.current_context()
+    try:
+        log.bind(job_id=jid)
+    except Exception:
+        pass
     try:
         res = _selective_transfer(share_code, receive_code, category, target_name, picks, apply)
         if res.get("stopped") or is_cancelled():
@@ -3505,6 +3258,10 @@ def _run_selective_transfer_impl(share_code, receive_code, category, target_name
                              kind="pan_transfer", target=str(jid))
             except Exception:
                 pass
+        try:
+            log.restore(_log_prev)
+        except Exception:
+            pass
 
 
 def _plan_ctx_scoped(fn):

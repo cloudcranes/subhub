@@ -331,5 +331,6 @@ async function calSaveSettings() {
 function calOpenSub(sid) {
   if (typeof goPage !== 'function') return;
   goPage('subs');
-  if (typeof detailSub === 'function') { try { detailSub(int(sid)); } catch (e) {} }
+  const open = () => { if (typeof detailSub === 'function') { try { detailSub(int(sid)); } catch (e) {} } };
+  if (typeof whenPageReady === 'function') whenPageReady('subs', open); else open();
 }

@@ -146,7 +146,7 @@ eq(run(s, "typeof patchSubCards(['1'])"), 'undefined', 'patch without DOM is a n
 /* ---- subs.js：增量替换只动有变化的卡片 ---- */
 const box = mkCards();
 const d = load(subsPath, { __box: box, $: sel => (sel === '#subcards' ? box : null),
-  esc: v => String(v), attr: v => String(v), clip: (v, n) => String(v).slice(0, n),
+  esc: v => String(v), attr: v => String(v), attrJS: v => String(v), clip: (v, n) => String(v).slice(0, n),
   normStatus: v => String(v == null ? '' : v).trim(), fmtTime: v => String(v || ''), ago: v => String(v || '') });
 const SEED = "SUBS=[1,2,3].map(function(i){return {id:i,name:'S'+i,category:(i===2?'国漫':'日番'),enabled:1,last_status:'done',_metaPending:true};});"
            + "SUBARCH=[];SUBFILTER='all';SUBVIEW='card';SUBCATGROUP=false;SUBSORT='default';COLLAPSE.clear();";

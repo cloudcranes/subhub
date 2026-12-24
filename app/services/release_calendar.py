@@ -468,11 +468,6 @@ def _effective_seasons(sub, detail):
     return out, sm
 
 
-def effective_seasons(sub, detail):
-    """公开给上下季自动续订等模块复用：返回 (有效季列表, {季号: 集数})。"""
-    return _effective_seasons(sub, detail)
-
-
 class _CalendarEpisodes:
     """把有效季（含 season_map/季结构覆盖）的集映射回 TMDB 原始分集流。
 

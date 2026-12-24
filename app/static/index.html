@@ -10,12 +10,13 @@
   var p = location.pathname.indexOf('/app/')===0 ? location.pathname.replace(/\/$/,'') : '';
   window.__P = p;
   try { var _tm = localStorage.getItem('subhub.theme'); var _lt = _tm === 'light' || (_tm === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches); if (_lt) { document.documentElement.classList.add('light'); } } catch (e) {}
-  var V='2.56.1'; window.V=V;
+  var V='2.58.0'; window.V=V;
   /* 令牌层必须先于 app.css：app.css 不再声明任何自定义属性，所有 token 与材质开关都来自 tokens.css */
   var tk=document.createElement('link'); tk.rel='stylesheet'; tk.href=p+'/static/css/tokens.css?v='+V; document.head.appendChild(tk);
   var l=document.createElement('link'); l.rel='stylesheet'; l.href=p+'/static/css/app.css?v='+V; document.head.appendChild(l);
   function boot(){
-    ['js/cache.js','js/api.js','js/ui.js','js/pages/dash.js','js/pages/subs.js','js/pages/search.js','js/pages/media.js','js/pages/organize.js','js/pages/tasks.js','js/pages/reap.js','js/pages/diagnosis.js','js/pages/corrections.js','js/pages/heal.js','js/pages/sources.js','js/pages/calendar.js','js/pages/inspect.js','js/pages/settings.js','js/boot.js'].forEach(function(s){
+    /* 首屏只加载核心 + 仪表盘；其余页面脚本由 boot.js 在首次进入该页时按需加载（PAGE_SCRIPTS） */
+    ['js/cache.js','js/api.js','js/ui.js','js/pages/dash.js','js/boot.js'].forEach(function(s){
       var e=document.createElement('script'); e.src=p+'/static/'+s+'?v='+V; e.async=false; document.body.appendChild(e);
     });
   }
@@ -82,7 +83,7 @@
           <div id="dashtrend" class="trendwrap"></div>
         </details>
         <div class="quick-grid">
-          <button class="quick" onclick="goPage('subs')"><b>管理订阅</b><span>查看/新增/预演</span></button>
+          <button class="quick" onclick="goPage('subs')"><b>管理订阅</b><span>同步/预演/执行</span></button>
           <button class="quick" onclick="goPage('search')"><b>资源搜索</b><span>搜索 123 分享</span></button>
           <button class="quick" onclick="goPage('tasks')"><b>任务中心</b><span>运行日志与详情</span></button>
           <button class="quick" onclick="goReview()"><b>待复核</b><span>处理命名/集号异常</span></button>
@@ -95,8 +96,8 @@
       </section>
 
       <section id="subs">
-        <div class="section-head sub-head"><div><p class="small">管理搜索关键词、转存计划和命名规则</p></div><div class="sub-head-side"><span class="small" id="subcount"></span><button type="button" class="act sub-add-btn" onclick="openAddSub()" aria-label="新增订阅">＋ 新增订阅</button></div></div>
-        <button class="fab" id="addSubFab" onclick="openAddSub()" aria-label="新增订阅" title="新增订阅">＋</button>
+        <div class="section-head sub-head"><div><p class="small">订阅从 MoviePilot 同步（PT 磁力补全）· 本程序负责 123 网盘转存补全</p></div><div class="sub-head-side"><span class="small" id="mpSyncState"></span><span class="small" id="subcount"></span><button type="button" class="act sub-add-btn" onclick="syncMoviePilot(this)" aria-label="同步 MoviePilot">↻ 同步 MoviePilot</button></div></div>
+        <button class="fab" id="addSubFab" onclick="syncMoviePilot(this)" aria-label="同步 MoviePilot" title="同步 MoviePilot">↻</button>
         <div class="toolbar sub-toolbar">
           <div class="tb-row tb-filters">
             <div class="chips" id="subchips">
@@ -130,8 +131,6 @@
                 <div class="more-menu">
                   <button class="ghost" id="subCatGroupBtn" aria-pressed="false" onclick="toggleCatGroup(this)">分组折叠</button>
                   <button class="ghost" onclick="exportSubs()">导出</button>
-                  <button class="ghost" onclick="importSubs(this)">导入</button>
-                  <input type="file" id="subImportFile" accept="application/json,.json" hidden onchange="importSubsFile(this)">
                 </div>
               </details>
             </div>
@@ -143,13 +142,10 @@
             <span class="small bulk-count" id="subBulkCount">未选择订阅</span>
             <button class="ghost" id="batchPlanBtn" onclick="batchPlan(this)">批量预演</button>
             <button class="act danger" onclick="batchRun(this)">批量执行</button>
-            <button class="ghost" onclick="batchEnable(this)">批量启用</button>
-            <button class="ghost" onclick="batchDisable(this)">批量停用</button>
-            <button class="ghost danger" onclick="batchDelete(this)">批量删除</button>
           </div>
         </div>
         <div id="subcards" class="subgrid subcards-grid"></div>
-        <!-- display:none 必须保留为内联：js/pages/subs.js:239 直接写 table.style.display 切换，换成 .hidden 会被 !important 压住 -->
+        <!-- display:none 必须保留为内联：js/pages/subs.js renderSubs() 直接写 table.style.display 切换，换成 .hidden 会被 !important 压住 -->
         <div id="subtableWrap" class="table-wrap" style="display:none"><table class="sub-table"><thead><tr><th>名称</th><th>分类</th><th>计划</th><th>状态</th><th>操作</th></tr></thead><tbody id="suball"></tbody></table></div>
         <div id="submenu"></div>
       </section>
@@ -172,7 +168,7 @@
 
       <section id="discover">
     <div class="card mt-4">
-      <div class="card-head"><h2>发现榜单</h2><span class="small">TMDB 实时榜单 · 一键订阅</span></div>
+      <div class="card-head"><h2>发现榜单</h2><span class="small">TMDB 实时榜单 · 订阅请到 MoviePilot</span></div>
       <div class="toolbar toolbar-wrap-lg">
         <div class="chips flex-none" id="discTypes">
           <button type="button" class="chip on" data-m="all" aria-pressed="true" onclick="setDiscoverMedia('all',this)">全部</button>

@@ -211,10 +211,6 @@ def _find_canonical(audit, folder_id):
     return None
 
 
-def _action_types(entry):
-    return {a.get("type") for a in (entry.get("actions") or [])}
-
-
 def _preview_one(entry, actions=None, reorganize_fn=None, pan=None):
     m = entry.get("match") or {}
     if m.get("status") != "matched":

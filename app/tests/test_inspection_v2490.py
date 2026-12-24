@@ -725,7 +725,6 @@ def test_frontend_and_docs_wired():
         assert os.path.exists(os.path.join(app_dir, rel)), rel
 
     index = open(os.path.join(app_dir, "static", "index.html"), encoding="utf-8").read()
-    assert "js/pages/inspect.js" in index
     assert 'data-t="inspect"' in index
     assert '<section id="inspect">' in index
     from core.version import VERSION
@@ -737,6 +736,8 @@ def test_frontend_and_docs_wired():
         assert ("changelog = %s " % VERSION) in txt
 
     boot = open(os.path.join(app_dir, "static", "js", "boot.js"), encoding="utf-8").read()
+    # 页面脚本懒加载：inspect.js 由 boot.js 的 PAGE_SCRIPTS 登记，不再写死在 index.html
+    assert "js/pages/inspect.js" in boot
     assert "'inspect'" in boot.split("PAGE_IDS = [", 1)[1].split("]", 1)[0]
     assert "inspect: 'inspect'" in boot
     assert "inspection: 'inspect'" in boot

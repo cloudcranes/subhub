@@ -573,13 +573,6 @@ def save_share(share_key, pwd, item, parent_id, timeout=90):
     return False, "", "转存任务超时"
 
 
-def find_file_id(parent_id, name):
-    for it in _list_dir(parent_id):
-        if int(it.get("Type") or 0) == 0 and it.get("FileName") == name:
-            return str(it.get("FileId"))
-    return ""
-
-
 def decode_md5(v):
     """把各种形式的 MD5/etag 归一化成 32 位小写 hex；无法识别返回 ""。
 

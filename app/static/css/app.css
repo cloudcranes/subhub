@@ -1040,7 +1040,7 @@ html.light .notice.warn{color:#92400e;background:rgba(251,191,36,.14);border-col
 /* #18 焦点环：不透明高对比（令牌 --ring：深色 #a78bfa ≈7:1，浅色 #7c3aed ≈5.7:1），2px */
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,.chip:focus-visible{outline:none;box-shadow:0 0 0 2px var(--ring)}
 
-/* #19 磁力可疑结果：警示文字走主题色（浅色 #92400e），整卡不再降透明 */
+/* #19 来源可疑结果：警示文字走主题色（浅色 #92400e），整卡不再降透明 */
 .sr-warn{color:#f5b544;font-weight:600}
 html.light .sr-warn{color:#92400e}
 .srcard.susp{border-style:dashed;border-color:rgba(245,181,68,.45)}

@@ -154,20 +154,15 @@ def test_merge_parts_success(tmp_path):
     assert out.read_bytes() == b"A" * 1000 + b"B" * 500
 
 
-def test_merge_parts_failure_no_final(tmp_path, monkeypatch):
+def test_merge_parts_failure_no_final(tmp_path):
     from services import downloader
     p1 = tmp_path / "b.part0"
-    p2 = tmp_path / "b.part1"
     p1.write_bytes(b"A" * 1000)
-    p2.write_bytes(b"B" * 500)
     out = tmp_path / "final2.mkv"
-
-    def boom(src, dst, length=0):
-        raise IOError("disk full")
-
-    monkeypatch.setattr(downloader.shutil, "copyfileobj", boom)
+    # 分片缺失：模拟合并中途读取失败（_merge_parts 现在直接分块读写，不再走 shutil.copyfileobj）
+    missing = tmp_path / "b.part1"
     with pytest.raises(Exception):
-        downloader._merge_parts([str(p1), str(p2)], str(out))
+        downloader._merge_parts([str(p1), str(missing)], str(out))
     # 不残留最终文件，也不残留 .tmp
     assert not out.exists()
     assert not (tmp_path / "final2.mkv.tmp").exists()

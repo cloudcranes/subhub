@@ -246,15 +246,23 @@ def test_rename_saved_success_marks_renamed(monkeypatch):
 
 # ── R5 订阅校验 + 预览接口 ────────────────────────────────────────────────
 def test_sub_create_rejects_bad_template():
+    # v2.57.0：创建入口已停用，非法模板不再经由创建接口返回 400。
     h = _call_api("/api/pan/subscriptions", "POST", {},
               {"name": "银魂", "keyword": "银魂", "ep_template": "{nope}"})
-    assert h.code == 400 and "ep_template" in h.obj["error"]
+    assert h.code == 403 and "MoviePilot" in h.obj["error"]
 
 
 def test_sub_create_rejects_bad_regex():
     h = _call_api("/api/pan/subscriptions", "POST", {},
               {"name": "银魂", "keyword": "银魂", "rename_regex": "([a-"})
-    assert h.code == 400 and "rename_regex" in h.obj["error"]
+    assert h.code == 403 and "MoviePilot" in h.obj["error"]
+
+
+def test_sub_update_rejects_bad_template(fresh_db):
+    sid = fresh_db.add_pan_sub("银魂", "银魂", "剧集")
+    h = _call_api("/api/pan/subscriptions/%d" % sid, "POST", {},
+              {"ep_template": "{nope}"})
+    assert h.code == 400 and "ep_template" in h.obj["error"]
 
 
 def test_sub_update_rejects_bad_regex(fresh_db):
@@ -290,10 +298,10 @@ def test_rename_preview_500_on_exception(monkeypatch, fresh_db):
 # ── P1b：查询参数覆盖未保存的模板/正则 ─────────────────────────────────────
 def _cap_reorganize(monkeypatch, calls):
     def _fake(cat, name, year=None, apply=True, template=None,
-              rename_regex=None, rename_repl=None):
+              rename_regex=None, rename_repl=None, sub=None):
         calls.append({"cat": cat, "name": name, "apply": apply,
                       "template": template, "rename_regex": rename_regex,
-                      "rename_repl": rename_repl})
+                      "rename_repl": rename_repl, "sub": sub})
         return {"ok": True, "msg": "预演：0 个文件待整理", "plans": []}
 
     monkeypatch.setattr(normalize, "reorganize_show", _fake)

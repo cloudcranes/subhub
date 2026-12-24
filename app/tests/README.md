@@ -16,5 +16,11 @@ cd app && ./run_tests.sh                # 或 python3 -m pytest tests
 - `test_cancel.py`：取消 token 命名空间（r:/j:）+ 取消请求计数
 - `test_api_subs.py`：创建订阅参数校验（缺字段/非法 cron → 400，正常 → 200）
 
-CI 已执行 `make test`（根目录 `.gitea/workflows/ci.yml`）；本地同样可用
-`python3 -m pytest tests -q` 作为合并前门槛。
+CI 执行 `make lint` / `make compile` / `make test` / 前端 `node --check` / `build_clean.py --check`：
+- GitHub Actions：`.github/workflows/ci.yml`（PR 与手动触发）；`.github/workflows/release.yml`
+  推 main 时先调用同一套门禁，通过后才构建发布。
+- Gitea 镜像：`.gitea/workflows/ci.yml`（步骤一致）。
+
+本地同样可用 `python3 -m pytest tests -q` 与 `make lint` 作为合并前门槛；Windows 开发机
+可运行除 Unix 域套接字相关外的全部用例（`app.py` 在无 `UnixStreamServer` 的平台以占位类降级，
+测试可正常收集）。

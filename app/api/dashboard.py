@@ -192,6 +192,10 @@ def handle(h, path, method, q, body):
             "auto": bool(AUTO_STATE["auto"]),
         })
         return True
+    if path == "/api/metrics/prometheus" and method == "GET":
+        from core import metrics as _mx
+        h._html(200, _mx.prometheus(), "text/plain; version=0.0.4; charset=utf-8")
+        return True
     if path == "/api/metrics" and method == "GET":
         from core import metrics as _mx
         snap = _mx.snapshot()
@@ -221,6 +225,8 @@ def handle(h, path, method, q, body):
             # P0-2：候选规则过滤影子观测（pass/fail/expr_error + 影子标记）
             "rule": _rule_stats(snap),
             "fast": _fast_stats(snap),
+            # 可观测性：上次落库的进程内指标快照（重启后仍可查看上次启动累计）
+            "persisted": _mx.last_persisted(),
         })
         return True
     return False

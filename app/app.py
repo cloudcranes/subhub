@@ -17,6 +17,7 @@ from api import source_pick as source_pick_api
 from api import calendar as calendar_api
 from api import season_renew as season_renew_api
 from api import inspection as inspection_api
+from api import mp_sync
 from services import downloader
 
 # D4-P2：/__auth 登录失败限速（内存滑动窗口，按来源 IP）。
@@ -89,7 +90,7 @@ except Exception as _e:
     except Exception:
         pass
 
-_API_GROUPS = (cd2api, overview, search, subs, cloud, feiniu, tasks, settings, reap_api, dashboard, downloads, review, runtime, library, update, heal, source_pick_api, calendar_api, season_renew_api, inspection_api)
+_API_GROUPS = (cd2api, overview, search, subs, cloud, feiniu, tasks, settings, reap_api, dashboard, downloads, review, runtime, library, update, heal, source_pick_api, calendar_api, season_renew_api, inspection_api, mp_sync)
 
 # M-11：请求体上限，防止超大 body 打满内存/阻塞处理线程。
 _MAX_BODY = 8 * 1024 * 1024  # 8MB
@@ -872,11 +873,17 @@ class H(BaseHTTPRequestHandler):
                         (time.time() - _t0) * 1000.0)
 
 
-class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
-    allow_reuse_address = True
-    # 供 _is_unix_conn 识别网关转发路径（令牌下发闸门用）
-    is_unix = True
+if hasattr(socketserver, "UnixStreamServer"):
+    class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
+        allow_reuse_address = True
+        # 供 _is_unix_conn 识别网关转发路径（令牌下发闸门用）
+        is_unix = True
+else:
+    # Windows 等无 Unix 域套接字的平台：占位类让 `import app`（测试收集/本地单测）可用；
+    # 这些平台不会走到 _serve_unix()。
+    class _UnixHTTPServer(object):
+        is_unix = True
 
 
 class _TcpHTTPServer(ThreadingHTTPServer):

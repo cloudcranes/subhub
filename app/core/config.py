@@ -69,6 +69,11 @@ _DEFAULTS = {
     # BASE 可改 http:// 以绕开某些环境下的出站 HTTPS 抖动（SSL_ERROR_SYSCALL）。
     "TMDB_API_KEY": "",
     "TMDB_API_BASE": "https://api.themoviedb.org/3",
+    # MoviePilot（v2.57.0）：订阅唯一来源。URL 为 MoviePilot 根地址（如 http://192.168.1.170:3000），
+    # TOKEN 为其 API_TOKEN（仅存 .env / 设置页掩码回显）；SYNC_INTERVAL 为自动同步秒数（0=仅手动）。
+    "MOVIEPILOT_URL": "",
+    "MOVIEPILOT_API_TOKEN": "",
+    "MOVIEPILOT_SYNC_INTERVAL": "300",
     # 通知渠道（core/alert.py + services/notify.py）：留空=不启用，告警降级为 warn 日志。
     "NOTIFY_FEISHU_WEBHOOK": "",
     "NOTIFY_TG_TOKEN": "",

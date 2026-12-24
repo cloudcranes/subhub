@@ -1,7 +1,7 @@
 /* ui.js — 页面切换 / 抽屉 / 对话框 / 分享预览 */
 const PAGETITLE = {dash:'仪表盘',subs:'订阅',search:'资源',discover:'发现',media:'媒体库',organize:'库整理',tasks:'任务',reap:'本地清理',diagnosis:'季结构诊断',corrections:'纠偏记忆',heal:'订阅自愈',sources:'片源优选',calendar:'追更日历',inspect:'智能巡检',set:'设置'};
 const PAGESUB = {
-  dash:'订阅与任务总览', subs:'管理网盘订阅与转存计划', search:'搜索 123 分享 · 转存与任务', discover:'TMDB 实时榜单 · 一键订阅',
+  dash:'订阅与任务总览', subs:'从 MoviePilot 同步订阅 · 管理网盘转存计划', search:'搜索 123 分享 · 转存与任务', discover:'TMDB 实时榜单 · 订阅请到 MoviePilot',
   media:'飞牛影视媒体墙 + 123 云盘文件', organize:'按 TMDB 审计与整理 123 媒体库', tasks:'实时任务与运行日志', reap:'本地热缓存清理',
   diagnosis:'TMDB 与库内季集结构比对 · season_map 建议', corrections:'人工集号纠偏记录 · 季图建议', heal:'错集、重复集、越界集号检查与修复计划',
   sources:'候选打分、渠道健康与优选偏好', calendar:'开播感知调度 · 本周追更与逾期缺集', inspect:'订阅、季结构、纠偏、任务、片源与磁盘巡检 · 异常清单与一键处理', set:'账号、云盘源与连接'
@@ -10,6 +10,11 @@ const PAGESUB = {
 function goPage(t) {
   if (location.hash === '#/' + t) { if (window.showPage) showPage(t); return; }
   location.hash = '#/' + t;
+}
+/* 待复核下钻：tasks.js 为懒加载脚本；脚本未就绪时先记意图，boot.js 载入任务页脚本后应用 review 筛选 */
+function goReview() {
+  window.__reviewIntent = true;
+  goPage('tasks');
 }
 const LOADERS = {
   dash: () => loadDash(), subs: () => loadSubs(), search: () => {}, discover: () => { if (window.loadDiscover) loadDiscover(); },
@@ -140,8 +145,6 @@ function promptDialog(message, value, opts) {
 }
 
 function setSubView(v) { SUBVIEW = v; renderSubs(); }
-function setSrView(v) { SRVIEW = v; renderSearch(); }
-
 /* 单选按钮组（筛选 / 视图 / 模式）：切换 .on 的同时同步 aria-pressed，读屏才能听出当前选中项 */
 function pressSync(nodes, onEl) {
   (nodes || []).forEach(x => { const on = x === onEl; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on ? 'true' : 'false'); });
